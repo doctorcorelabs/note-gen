@@ -4226,7 +4226,9 @@
         "rateLimited": "Too many attempts. Please try again later.",
         "notFound": "That session no longer exists.",
         "unavailable": "The service is temporarily unavailable. Please try again later.",
-        "unknown": "Something went wrong. Please try again."
+        "unknown": "Something went wrong. Please try again.",
+        "invalidCurrent": "The current password is incorrect.",
+        "invalidNew": "The new password is not acceptable. Use 12 to 128 characters and a different password from the current one."
       },
       "totp": {
         "title": "Two-factor authentication",
@@ -4308,6 +4310,19 @@
         "recoveryCodeHelp": "Enter one unused recovery code. Each code works once.",
         "submit": "Confirm",
         "cancel": "Cancel"
+      },
+      "passwordChange": {
+        "title": "Change password",
+        "desc": "Change the password for this account. All other sessions will be signed out.",
+        "currentLabel": "Current password",
+        "newLabel": "New password",
+        "confirmLabel": "Confirm new password",
+        "hint": "Use at least 12 characters.",
+        "submit": "Change password",
+        "success": "Your password has been changed. All other sessions have been signed out.",
+        "tooShort": "New password must be 12 to 128 characters.",
+        "mismatch": "New passwords do not match.",
+        "sameAsCurrent": "New password must be different from the current password."
       }
     },
     "disabled": {

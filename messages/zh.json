@@ -4226,7 +4226,9 @@
         "rateLimited": "尝试次数过多，请稍后再试。",
         "notFound": "该会话已不存在。",
         "unavailable": "服务暂时不可用，请稍后再试。",
-        "unknown": "出现问题，请重试。"
+        "unknown": "出现问题，请重试。",
+        "invalidCurrent": "当前密码不正确。",
+        "invalidNew": "新密码不符合要求，请使用 12 至 128 个字符，且与当前密码不同。"
       },
       "totp": {
         "title": "双重验证",
@@ -4308,6 +4310,19 @@
         "recoveryCodeHelp": "输入一个未使用的恢复代码，每个代码只能使用一次。",
         "submit": "确认",
         "cancel": "取消"
+      },
+      "passwordChange": {
+        "title": "修改密码",
+        "desc": "修改此账户的密码，其他所有会话将被登出。",
+        "currentLabel": "当前密码",
+        "newLabel": "新密码",
+        "confirmLabel": "确认新密码",
+        "hint": "至少使用 12 个字符。",
+        "submit": "修改密码",
+        "success": "密码已修改，其他所有会话已被登出。",
+        "tooShort": "新密码必须为 12 至 128 个字符。",
+        "mismatch": "两次输入的新密码不一致。",
+        "sameAsCurrent": "新密码必须与当前密码不同。"
       }
     },
     "disabled": {

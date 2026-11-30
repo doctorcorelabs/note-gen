@@ -18,6 +18,7 @@ import {
   type SecurityStatus,
   type StepUpProof,
 } from '@/lib/web/security-settings'
+import { PasswordChangeSection } from './password-change-section'
 import { SessionsSection } from './sessions-section'
 import { StepUpDialog } from './step-up-dialog'
 import { TotpSection } from './totp-section'
@@ -165,6 +166,7 @@ export default function SecuritySettingsPage() {
             runSensitive={runSensitive}
             onTotpChanged={loadStatus}
           />
+          <PasswordChangeSection api={api} />
           <SessionsSection
             api={api}
             runSensitive={runSensitive}
