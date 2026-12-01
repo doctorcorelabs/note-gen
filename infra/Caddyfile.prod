@@ -30,11 +30,21 @@
 # header CSP per respons HTML; tidak ada <meta> CSP untuk halaman
 # utama (desain-h4-csp seksi 2.5).
 #
-# Asumsi skema: `upgrade-insecure-requests` dipertahankan karena
-# skema yang dihadapi browser di balik perimeter TLS adalah HTTPS.
-# Untuk deployment localhost non-HTTPS, hapus direktif itu
-# (desain-h4-csp seksi 2.3); jangan mengambil bukti K-12 dari
-# deployment http:// publik.
+# Penyetelan Report-Only 2026-12-01: script-src + 'unsafe-inline'
+# 'unsafe-eval' + https://static.cloudflareinsights.com, style-src +
+# 'unsafe-inline'. Log Tahap 1 menunjukkan pelanggaran itu adalah
+# perilaku normal aplikasi (inline script Next.js, inline style
+# React, eval di chunk, beacon Cloudflare); tanpa penyetelan ini
+# konsol banjir dan laporan hilang kena rate limit (429). Penegakan
+# (K-12) tetap terkunci; policy yang ditegakkan nanti perlu
+# allowances yang sama kecuali aplikasi diubah (nonce, hapus eval).
+#
+# Asumsi skema: `upgrade-insecure-requests` DIHAPUS dari Report-Only
+# 2026-12-01: direktif itu diabaikan browser dalam mode report-only
+# (peringatan konsol) dan tidak berpengaruh karena policy ini tidak
+# menegakkan apa pun. Kandidat penegakan di bawah tetap
+# mempertahankannya untuk saat K-12 diputus. Jangan mengambil bukti
+# K-12 dari deployment http:// publik (desain-h4-csp seksi 2.3).
 #
 # Nilai pendamping yang MASIH BUTUH KONFIRMASI gelombang 5
 # (desain-h4-csp seksi 2.4): nilai Strict-Transport-Security di
@@ -69,7 +79,7 @@
 	}
 
 	handle {
-		header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; media-src 'self' blob: data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; manifest-src 'self'; upgrade-insecure-requests; report-uri /api/csp-reports"
+		header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; media-src 'self' blob: data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; manifest-src 'self'; report-uri /api/csp-reports"
 		# Pelaporan memakai report-uri saja (AD-140 butir 5): report-to
 		# + Reporting-Endpoints menekan seluruh pengiriman di Chrome 159
 		# (W5-CSP seksi 5). Jangan kembalikan tanpa bukti pengiriman
