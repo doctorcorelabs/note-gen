@@ -20,7 +20,7 @@
 // exercised through the handler modules, inside one Drizzle
 // transaction per call, the way the route layer calls them.
 
-import postgres from 'postgres';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { ApiError } from '../../src/plugins/envelope.js';
@@ -76,11 +76,13 @@ async function ensureDatabaseExists(databaseUrl: string): Promise<void> {
   }
   const maintenance = new URL(databaseUrl);
   maintenance.pathname = '/postgres';
-  const admin = postgres(maintenance.toString(), { max: 1 });
+  const admin = new Pool({ connectionString: maintenance.toString(), max: 1 });
   try {
-    const found = await admin`select 1 as one from pg_database where datname = ${dbName}`;
-    if (found.length === 0) {
-      await admin.unsafe(`CREATE DATABASE "${dbName}"`);
+    const found = await admin.query('select 1 as one from pg_database where datname = $1', [
+      dbName,
+    ]);
+    if (found.rows.length === 0) {
+      await admin.query(`CREATE DATABASE "${dbName}"`);
     }
   } finally {
     await admin.end();

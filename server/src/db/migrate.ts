@@ -76,8 +76,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Sql } from 'postgres';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import type { Pool, PoolClient } from 'pg';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { createDb } from './index.js';
 
 export const MIGRATION_LOCK_NAME = 'notegen-migrations-v1';
@@ -362,10 +362,12 @@ function describeDrift(drift: DriftResult): string {
 // Reads the stored journal digests. A missing journal table or schema
 // means nothing has been applied yet and yields an empty list; any
 // other database error propagates to the caller.
-async function readAppliedHashes(client: Sql): Promise<string[]> {
+async function readAppliedHashes(pool: Pool): Promise<string[]> {
   try {
-    const rows = await client`SELECT "hash" FROM "drizzle"."__drizzle_migrations" ORDER BY "created_at" ASC, "hash" ASC`;
-    return rows.map((row) => String(row.hash));
+    const result = await pool.query(
+      'SELECT "hash" FROM "drizzle"."__drizzle_migrations" ORDER BY "created_at" ASC, "hash" ASC',
+    );
+    return result.rows.map((row) => String(row.hash));
   } catch (error: unknown) {
     const code =
       typeof error === 'object' && error !== null && 'code' in error
@@ -396,14 +398,18 @@ export async function checkMigrationDrift(options: CheckDriftOptions): Promise<C
 }
 
 async function acquireMigrationLock(
-  reserved: Awaited<ReturnType<Sql['reserve']>>,
+  reserved: PoolClient,
   lockTimeoutMs: number,
   lockRetryIntervalMs: number,
 ): Promise<void> {
   const { key1, key2 } = migrationAdvisoryLockKey();
   const deadline = Date.now() + lockTimeoutMs;
   for (;;) {
-    const rows = await reserved`SELECT pg_try_advisory_lock(${key1}, ${key2}) AS acquired`;
+    const result = await reserved.query('SELECT pg_try_advisory_lock($1, $2) AS acquired', [
+      key1,
+      key2,
+    ]);
+    const rows = result.rows;
     if (rows.length > 0 && rows[0]?.acquired === true) {
       return;
     }
@@ -449,10 +455,10 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<RunM
   const lockRetryIntervalMs = options.lockRetryIntervalMs ?? DEFAULT_MIGRATION_LOCK_RETRY_MS;
   const manifest = await readMigrationManifest(options.migrationsFolder);
   const handle = createDb(options.databaseUrl);
-  let reserved: Awaited<ReturnType<Sql['reserve']>> | null = null;
+  let reserved: PoolClient | null = null;
   let lockHeld = false;
   try {
-    reserved = await handle.client.reserve();
+    reserved = await handle.client.connect();
     await acquireMigrationLock(reserved, lockTimeoutMs, lockRetryIntervalMs);
     lockHeld = true;
     const beforeHashes = await readAppliedHashes(handle.client);
@@ -479,7 +485,7 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<RunM
       if (lockHeld) {
         const { key1, key2 } = migrationAdvisoryLockKey();
         try {
-          await reserved`SELECT pg_advisory_unlock(${key1}, ${key2})`;
+          await reserved.query('SELECT pg_advisory_unlock($1, $2)', [key1, key2]);
         } catch {
           // Best effort: closing the client releases the session-level
           // lock even when the explicit unlock fails.

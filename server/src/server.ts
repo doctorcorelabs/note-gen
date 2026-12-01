@@ -346,6 +346,41 @@ function safeLoadConfig(): ServerConfig {
 }
 
 async function main(): Promise<void> {
+  // Process safety net (Uji B finding 1, 1 Des 2026): an uncaught
+  // exception or unhandled rejection anywhere, including inside a
+  // driver callback the application cannot wrap, is recorded with a
+  // fixed template and exits 1. Only the error name and code are
+  // logged, and only when they are plain tokens; messages, stacks,
+  // queries, and URLs are never logged, because they can carry SQL
+  // or credential material. The process state after an uncaught
+  // exception is undefined by Node, so swallowing the error and
+  // continuing is forbidden; this net only makes the crash explicit.
+  // It does NOT keep the api alive: the dialect switch in db/index.ts
+  // (node-postgres on the shared pool) is the fix for that.
+  const safeErrorToken = (value: unknown): string | undefined => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 64) {
+      return undefined;
+    }
+    return /^[A-Za-z0-9_]+$/.test(value) ? value : undefined;
+  };
+  process.on('uncaughtException', (error: Error) => {
+    const name = safeErrorToken(error.name) ?? 'Error';
+    const code = safeErrorToken(
+      typeof error === 'object' && error !== null && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined,
+    );
+    console.error(
+      `Fatal uncaught exception (${name}${code !== undefined ? ` ${code}` : ''}); exiting.`,
+    );
+    process.exit(1);
+  });
+  process.on('unhandledRejection', (reason: unknown) => {
+    const name =
+      reason instanceof Error ? (safeErrorToken(reason.name) ?? 'Error') : 'unknown';
+    console.error(`Fatal unhandled rejection (${name}); exiting.`);
+    process.exit(1);
+  });
   const config = safeLoadConfig();
   const version = readServerVersion();
   const migration = await runStartupMigrationStep({
