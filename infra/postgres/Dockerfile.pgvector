@@ -14,9 +14,13 @@
 #
 # Diadaptasi dari kerangka DEP-11 (deploy-prep/dep-11/Dockerfile.pgvector-alpine);
 # delta dari kerangka: base dipin by digest (kerangka memakai placeholder),
-# label diperbarui ke M-1c. Build deps dan langkah verifikasi sama seperti
-# kerangka. Bila paket dev tidak ditemukan, build GAGAL eksplisit
-# (set -eux), bukan lanjut tanpa ekstensi.
+# label diperbarui ke M-1c, clang/llvm DIPIN ke versi 21 (clang21/llvm21).
+# Alasan pin 21: build Postgres di base image memakai LLVM 21 dan
+# Makefile pgvector memanggil clang-21; paket `clang` tanpa versi di
+# Alpine 3.24 menyelesaikan ke clang 22 sehingga build gagal
+# "clang-21: No such file or directory" (build test muse-2, 2 Des 2026).
+# Bila paket dev tidak ditemukan, build GAGAL eksplisit (set -eux),
+# bukan lanjut tanpa ekstensi.
 #
 # Tidak ada POSTGRES_* atau kredensial di image. Kredensial hanya lewat
 # env_file saat runtime. CREATE EXTENSION vector tetap wajib dijalankan
@@ -43,8 +47,8 @@ RUN set -eux; \
     apk add --no-cache --virtual .build-deps \
         build-base \
         git \
-        clang \
-        llvm \
+        clang21 \
+        llvm21 \
         "postgresql${PG_MAJOR}-dev"; \
     git clone --branch "v${PGVECTOR_VERSION}" --depth 1 \
         https://github.com/pgvector/pgvector.git /tmp/pgvector; \
