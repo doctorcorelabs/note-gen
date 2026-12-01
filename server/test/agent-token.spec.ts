@@ -16,7 +16,7 @@ import { createAuthContext } from '../src/auth/context.js';
 import { hashToken, newAgentToken, parseBearerToken } from '../src/auth/crypto.js';
 import { ApiError } from '../src/plugins/envelope.js';
 import { createAgentRequestGuard, createAgentTokenVerifier, isPathWithinPrefixes } from '../src/middleware/agent-token.js';
-import { parseCreateAgentTokenBody } from '../src/services/auth/agent-tokens.js';
+import { createAgentToken, parseCreateAgentTokenBody } from '../src/services/auth/agent-tokens.js';
 import { makeTestAuth, TEST_NOW_MS, USER_AGENT } from './auth/helpers.js';
 
 function fakeRequest(headers: Record<string, string> = {}): FastifyRequest {
@@ -168,10 +168,19 @@ describe('agent token helpers', () => {
   });
 
   it('validates the creation body', () => {
-    const parsed = parseCreateAgentTokenBody({ name: 'agent', scopes: ['notes.read'] }, TEST_NOW_MS);
-    expect(parsed.expiresAt.getTime()).toBe(TEST_NOW_MS + 90 * 24 * 60 * 60 * 1000);
-    expect(parsed.workspaceIds).toEqual([]);
-    expect(parsed.pathPrefixes).toBeNull();
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const parsed = parseCreateAgentTokenBody(
+      {
+        name: 'agent',
+        scopes: ['notes.read'],
+        workspaceIds: [workspaceId],
+        pathPrefixes: ['inbox'],
+      },
+      TEST_NOW_MS,
+    );
+    expect(parsed.expiresAt.getTime()).toBe(TEST_NOW_MS + 30 * 24 * 60 * 60 * 1000);
+    expect(parsed.workspaceIds).toEqual([workspaceId]);
+    expect(parsed.pathPrefixes).toEqual(['inbox']);
     expect(() =>
       parseCreateAgentTokenBody({ name: 'x', scopes: ['notes.read'], bogus: 1 }, TEST_NOW_MS),
     ).toThrowError(ApiError);
@@ -185,13 +194,146 @@ describe('agent token helpers', () => {
         TEST_NOW_MS,
       ),
     ).toThrowError(ApiError);
+    expect(() =>
+      parseCreateAgentTokenBody(
+        {
+          name: 'x',
+          scopes: ['notes.read'],
+          workspaceIds: [workspaceId],
+          pathPrefixes: ['inbox'],
+          expiresAt: new Date(TEST_NOW_MS + 31 * 24 * 60 * 60 * 1000).toISOString(),
+        },
+        TEST_NOW_MS,
+      ),
+    ).toThrowError(ApiError);
     const withPrefixes = parseCreateAgentTokenBody(
-      { name: 'x', scopes: ['notes.read'], pathPrefixes: ['/inbox/', 'notes'] },
+      { name: 'x', scopes: ['notes.read'], workspaceIds: [workspaceId], pathPrefixes: ['/inbox/', 'notes'] },
       TEST_NOW_MS,
     );
     expect(withPrefixes.pathPrefixes).toEqual(['inbox', 'notes']);
     expect(() =>
-      parseCreateAgentTokenBody({ name: 'x', scopes: ['notes.read'], pathPrefixes: ['../etc'] }, TEST_NOW_MS),
+      parseCreateAgentTokenBody(
+        { name: 'x', scopes: ['notes.read'], workspaceIds: [workspaceId], pathPrefixes: ['../etc'] },
+        TEST_NOW_MS,
+      ),
     ).toThrowError(ApiError);
+    // Prod rule 10A: exactly one workspace and at least one path
+    // prefix are mandatory; neither may be omitted or empty.
+    expect(() =>
+      parseCreateAgentTokenBody({ name: 'x', scopes: ['notes.read'], pathPrefixes: ['inbox'] }, TEST_NOW_MS),
+    ).toThrowError(ApiError);
+    expect(() =>
+      parseCreateAgentTokenBody(
+        { name: 'x', scopes: ['notes.read'], workspaceIds: [], pathPrefixes: ['inbox'] },
+        TEST_NOW_MS,
+      ),
+    ).toThrowError(ApiError);
+    expect(() =>
+      parseCreateAgentTokenBody(
+        {
+          name: 'x',
+          scopes: ['notes.read'],
+          workspaceIds: [workspaceId, '22222222-2222-4222-8222-222222222222'],
+          pathPrefixes: ['inbox'],
+        },
+        TEST_NOW_MS,
+      ),
+    ).toThrowError(ApiError);
+    expect(() =>
+      parseCreateAgentTokenBody(
+        { name: 'x', scopes: ['notes.read'], workspaceIds: [workspaceId] },
+        TEST_NOW_MS,
+      ),
+    ).toThrowError(ApiError);
+    expect(() =>
+      parseCreateAgentTokenBody(
+        { name: 'x', scopes: ['notes.read'], workspaceIds: [workspaceId], pathPrefixes: [] },
+        TEST_NOW_MS,
+      ),
+    ).toThrowError(ApiError);
+  });
+});
+
+describe('agent token creation limit', () => {
+  it('refuses a sixth active token per user', async () => {
+    const fixture = makeTestAuth();
+    const user = fixture.store.seedUser({
+      email: 'limit@example.invalid',
+      passwordHash: 'fixture-hash',
+      credentialEpoch: 1,
+      status: 'active',
+    });
+    const workspace = fixture.store.seedWorkspace(user.id);
+    const body = parseCreateAgentTokenBody(
+      {
+        name: 'agent',
+        scopes: ['notes.read'],
+        workspaceIds: [workspace.id],
+        pathPrefixes: ['inbox'],
+      },
+      TEST_NOW_MS,
+    );
+    for (let i = 0; i < 5; i += 1) {
+      await createAgentToken(fixture.auth, {
+        userId: user.id,
+        credentialEpoch: 1,
+        body: { ...body, name: `agent-${i}` },
+        ip: null,
+        userAgent: null,
+        nowMs: TEST_NOW_MS,
+      });
+    }
+    await expect(
+      createAgentToken(fixture.auth, {
+        userId: user.id,
+        credentialEpoch: 1,
+        body: { ...body, name: 'agent-5' },
+        ip: null,
+        userAgent: null,
+        nowMs: TEST_NOW_MS,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('counts revoked and expired tokens as inactive', async () => {
+    const fixture = makeTestAuth();
+    const user = fixture.store.seedUser({
+      email: 'limit-2@example.invalid',
+      passwordHash: 'fixture-hash',
+      credentialEpoch: 1,
+      status: 'active',
+    });
+    const workspace = fixture.store.seedWorkspace(user.id);
+    const body = parseCreateAgentTokenBody(
+      {
+        name: 'agent',
+        scopes: ['notes.read'],
+        workspaceIds: [workspace.id],
+        pathPrefixes: ['inbox'],
+      },
+      TEST_NOW_MS,
+    );
+    for (let i = 0; i < 5; i += 1) {
+      const generated = newAgentToken();
+      fixture.store.seedAgentToken({
+        userId: user.id,
+        tokenHash: hashToken(generated.raw),
+        scopes: ['notes.read'],
+        workspaceIds: [workspace.id],
+        pathPrefixes: ['inbox'],
+        credentialEpoch: 1,
+        expiresAt: new Date(TEST_NOW_MS + 30 * 24 * 60 * 60 * 1000),
+        revokedAt: new Date(TEST_NOW_MS),
+      });
+    }
+    const created = await createAgentToken(fixture.auth, {
+      userId: user.id,
+      credentialEpoch: 1,
+      body,
+      ip: null,
+      userAgent: null,
+      nowMs: TEST_NOW_MS,
+    });
+    expect(created.row.name).toBe('agent');
   });
 });

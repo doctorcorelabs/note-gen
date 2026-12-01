@@ -241,6 +241,13 @@ export interface DeepSearchRepository {
   // enforced by the collector before spending.
   addJobCost(jobId: string, costUsd: string): Promise<SearchJobRow>;
 
+  // Total recorded Exa cost (decimal string, 4 places, '0.0000'
+  // when the token has no jobs) of all jobs created by one agent
+  // token. Prod rule 10A (1 Dec 2026): the agent create route
+  // rejects a new job whose budget would push the token past
+  // AGENT_TOKEN_MAX_EXA_SPEND_USD.
+  sumExaCostByTokenId(tokenId: string): Promise<string>;
+
   // Executor surface (G-F2-2d). Claim the oldest queued job whose
   // collector_pubmed step completed, whose collector_exa step is
   // resolved (completed, skipped, or failed), and whose assessor

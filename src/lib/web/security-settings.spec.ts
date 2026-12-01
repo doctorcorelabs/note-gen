@@ -12,9 +12,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  classifyPasswordChangeError,
   classifySecurityError,
   createSecuritySettingsApi,
   createShowOnce,
+  isNewPasswordShape,
   isRecoveryCodeInput,
   isStepUpFresh,
   isTotpCode,
@@ -174,10 +176,59 @@ describe("classifySecurityError", () => {
   });
 });
 
+describe("isNewPasswordShape", () => {
+  it("accepts 12 to 128 code points without NUL", () => {
+    expect(isNewPasswordShape("abcdefghijkl")).toBe(true);
+    expect(isNewPasswordShape("a".repeat(128))).toBe(true);
+  });
+
+  it("rejects short, long, NUL, and non-string values", () => {
+    expect(isNewPasswordShape("abcdefghijk")).toBe(false);
+    expect(isNewPasswordShape("a".repeat(129))).toBe(false);
+    expect(isNewPasswordShape("abcdefghijkl\0")).toBe(false);
+    expect(isNewPasswordShape("")).toBe(false);
+    expect(isNewPasswordShape(null)).toBe(false);
+    expect(isNewPasswordShape(123456789012)).toBe(false);
+  });
+
+  it("counts code points, not UTF-16 units", () => {
+    expect(isNewPasswordShape("😀".repeat(12))).toBe(true);
+    expect(isNewPasswordShape("😀".repeat(11))).toBe(false);
+  });
+});
+
+describe("classifyPasswordChangeError", () => {
+  it("maps a wrong current password and a rejected new password", () => {
+    expect(
+      classifyPasswordChangeError({
+        status: 401,
+        code: "invalid_credentials",
+      }),
+    ).toBe("invalid_current");
+    expect(
+      classifyPasswordChangeError({
+        status: 400,
+        code: "validation_failed",
+      }),
+    ).toBe("invalid_new");
+  });
+
+  it("delegates other failures to the shared classifier", () => {
+    expect(
+      classifyPasswordChangeError({ status: 429, code: "rate_limited" }),
+    ).toBe("rate_limited");
+    expect(
+      classifyPasswordChangeError({ status: 401, code: "unauthenticated" }),
+    ).toBe("session_expired");
+  });
+});
+
 describe("securityErrorMessageKey", () => {
   it("maps every error kind to its camelCase message key", () => {
     expect(securityErrorMessageKey("step_up_required")).toBe("stepUpRequired");
     expect(securityErrorMessageKey("invalid_code")).toBe("invalidCode");
+    expect(securityErrorMessageKey("invalid_current")).toBe("invalidCurrent");
+    expect(securityErrorMessageKey("invalid_new")).toBe("invalidNew");
     expect(securityErrorMessageKey("session_expired")).toBe("sessionExpired");
     expect(securityErrorMessageKey("rate_limited")).toBe("rateLimited");
     expect(securityErrorMessageKey("not_found")).toBe("notFound");
@@ -189,6 +240,8 @@ describe("securityErrorMessageKey", () => {
     const kinds = [
       "step_up_required",
       "invalid_code",
+      "invalid_current",
+      "invalid_new",
       "session_expired",
       "rate_limited",
       "not_found",
@@ -389,6 +442,42 @@ describe("createSecuritySettingsApi", () => {
         kind: "recoveryCode",
         recoveryCode: "short",
       }),
+    ).rejects.toThrow(TypeError);
+    expect(calls).toEqual([]);
+  });
+
+  it("changes the password with exactly the two password fields", async () => {
+    const { transport, calls, seeded } = createFakeTransport(() => ({
+      csrfToken: "rotated-token",
+    }));
+    const api = createSecuritySettingsApi(transport);
+    await api.changePassword("old-password-value", "new-password-value");
+    expect(calls).toEqual([
+      {
+        method: "post",
+        path: "/api/auth/password/change",
+        body: {
+          currentPassword: "old-password-value",
+          newPassword: "new-password-value",
+        },
+      },
+    ]);
+    expect(seeded).toEqual(["rotated-token"]);
+  });
+
+  it("validates password-change input locally and sends nothing invalid", async () => {
+    const { transport, calls } = createFakeTransport(() => ({
+      csrfToken: "rotated-token",
+    }));
+    const api = createSecuritySettingsApi(transport);
+    await expect(api.changePassword("", "new-password-value")).rejects.toThrow(
+      TypeError,
+    );
+    await expect(
+      api.changePassword("old-password-value", "short"),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      api.changePassword("same-password-value", "same-password-value"),
     ).rejects.toThrow(TypeError);
     expect(calls).toEqual([]);
   });

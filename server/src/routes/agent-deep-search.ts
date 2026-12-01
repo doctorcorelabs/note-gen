@@ -28,12 +28,14 @@
 // route, so writingApproved in the body is rejected there too.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { AGENT_TOKEN_MAX_EXA_SPEND_USD } from '../auth/values.js';
 import { isUuid } from '../auth/crypto.js';
 import type { AuthStore } from '../auth/store.js';
 import { unavailableOnDbError } from '../auth/service.js';
 import { getAgentPrincipal, type AgentPrincipal } from '../middleware/auth-hook.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import type { DeepSearchRepository } from '../services/deep-search/repository.js';
+import { parseUsdToUnits } from '../services/deep-search/represent.js';
 import {
   JOB_STATUSES,
   toApiCandidate,
@@ -181,6 +183,26 @@ export async function registerAgentDeepSearchRoutes(
       const principal = agentPrincipal(request);
       const workspaceId = await resolveAgentWorkspaceId(request, principal, deps.store);
       const input = parseCreateJobBody(request.body);
+      // Prod rule 10A (1 Dec 2026): cumulative Exa spend per token
+      // is capped. The per-job ceiling (0.15 USD) is already
+      // enforced by parseCreateJobBody; this rejects a new job
+      // whose budget would push the token past
+      // AGENT_TOKEN_MAX_EXA_SPEND_USD in total. Jobs without an
+      // Exa budget are PubMed-only and cost nothing.
+      if (input.budgetExaUsd !== undefined) {
+        const spent = await unavailableOnDbError(() =>
+          deps.deepSearch.sumExaCostByTokenId(principal.tokenId),
+        );
+        if (
+          parseUsdToUnits(spent) + parseUsdToUnits(input.budgetExaUsd) >
+          parseUsdToUnits(AGENT_TOKEN_MAX_EXA_SPEND_USD)
+        ) {
+          throw ApiError.validation(
+            'This token has reached its total Exa spend cap. Revoke it and create a new token to continue deep search.',
+            { field: 'budgetExaUsd' },
+          );
+        }
+      }
       const row = await deps.deepSearch.createJob(workspaceId, null, input, principal.tokenId);
       reply.code(202);
       return successEnvelope(toApiJob(row));

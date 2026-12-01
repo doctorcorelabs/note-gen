@@ -18,6 +18,7 @@ import { requireStore } from '../../auth/context.js';
 import type { AgentTokenRow } from '../../auth/store.js';
 import {
   AGENT_TOKEN_DEFAULT_TTL_MS,
+  AGENT_TOKEN_MAX_ACTIVE_PER_USER,
   AGENT_TOKEN_MAX_TTL_MS,
   AGENT_TOKEN_NAME_MAX_LENGTH,
   AUDIT_EVENT_TYPES,
@@ -42,11 +43,13 @@ function validationError(field: string): never {
 }
 
 // Validates the POST /api/agent/tokens body (desain-auth section
-// 11.5): name up to 128 characters, at least one known scope,
-// workspace ids as UUIDs, expiresAt defaulting to 90 days and
-// capped at 365 days, optional path prefixes. Unknown fields are
-// rejected. Workspace ownership is checked in createAgentToken,
-// where the store is available.
+// 11.5, prod rule 10A 1 Dec 2026): name up to 128 characters, at
+// least one known scope, exactly one workspace id (a token is
+// bound to a single workspace), expiresAt defaulting to 30 days
+// and capped at 30 days, and at least one path prefix (mandatory,
+// so a token can never roam the whole workspace). Unknown fields
+// are rejected. Workspace ownership is checked in
+// createAgentToken, where the store is available.
 export function parseCreateAgentTokenBody(body: unknown, nowMs: number): CreateAgentTokenBody {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw ApiError.validation('The request body must be an object.');
@@ -83,18 +86,19 @@ export function parseCreateAgentTokenBody(body: unknown, nowMs: number): CreateA
 
   const workspaceIds: string[] = [];
   const rawWorkspaces = record['workspaceIds'];
-  if (rawWorkspaces !== undefined) {
-    if (!Array.isArray(rawWorkspaces)) {
+  if (!Array.isArray(rawWorkspaces) || rawWorkspaces.length !== 1) {
+    validationError('workspaceIds');
+  }
+  for (const entry of rawWorkspaces as unknown[]) {
+    if (typeof entry !== 'string' || !isUuid(entry)) {
       validationError('workspaceIds');
     }
-    for (const entry of rawWorkspaces as unknown[]) {
-      if (typeof entry !== 'string' || !isUuid(entry)) {
-        validationError('workspaceIds');
-      }
-      if (!workspaceIds.includes(entry)) {
-        workspaceIds.push(entry);
-      }
+    if (!workspaceIds.includes(entry)) {
+      workspaceIds.push(entry);
     }
+  }
+  if (workspaceIds.length !== 1) {
+    validationError('workspaceIds');
   }
 
   let expiresAt = new Date(nowMs + AGENT_TOKEN_DEFAULT_TTL_MS);
@@ -115,10 +119,10 @@ export function parseCreateAgentTokenBody(body: unknown, nowMs: number): CreateA
 
   let pathPrefixes: string[] | null = null;
   const rawPrefixes = record['pathPrefixes'];
-  if (rawPrefixes !== undefined && rawPrefixes !== null) {
-    if (!Array.isArray(rawPrefixes) || rawPrefixes.length > PATH_PREFIX_MAX_COUNT) {
-      validationError('pathPrefixes');
-    }
+  if (!Array.isArray(rawPrefixes) || rawPrefixes.length === 0 || rawPrefixes.length > PATH_PREFIX_MAX_COUNT) {
+    validationError('pathPrefixes');
+  }
+  {
     pathPrefixes = [];
     for (const entry of rawPrefixes as unknown[]) {
       if (typeof entry !== 'string') {
@@ -138,7 +142,7 @@ export function parseCreateAgentTokenBody(body: unknown, nowMs: number): CreateA
       }
     }
     if (pathPrefixes.length === 0) {
-      pathPrefixes = null;
+      validationError('pathPrefixes');
     }
   }
 
@@ -185,8 +189,11 @@ export interface CreatedAgentToken {
 // Creates a token for the authenticated owner. Every workspace id
 // must belong to the owner; any foreign or unknown id answers the
 // generic 404 without naming which one (desain-auth section
-// 11.5). The audit event is written in the same transaction as
-// the token row by the store.
+// 11.5). Prod rule 10A (1 Dec 2026): at most
+// AGENT_TOKEN_MAX_ACTIVE_PER_USER active (unrevoked, unexpired)
+// tokens per user; the limit is checked here so it applies to
+// every creation path. The audit event is written in the same
+// transaction as the token row by the store.
 export async function createAgentToken(
   context: AuthContext,
   input: {
@@ -199,6 +206,15 @@ export async function createAgentToken(
   },
 ): Promise<CreatedAgentToken> {
   const store = requireStore(context);
+  const existing = await unavailableOnDbError(() => store.listAgentTokensByUser(input.userId));
+  const activeCount = existing.filter(
+    (row) => row.revokedAt === null && row.expiresAt.getTime() > input.nowMs,
+  ).length;
+  if (activeCount >= AGENT_TOKEN_MAX_ACTIVE_PER_USER) {
+    throw ApiError.validation(
+      `The account already has the maximum of ${AGENT_TOKEN_MAX_ACTIVE_PER_USER} active agent tokens. Revoke one before creating another.`,
+    );
+  }
   for (const workspaceId of input.body.workspaceIds) {
     const workspace = await unavailableOnDbError(() => store.findWorkspaceById(workspaceId));
     if (workspace === null || workspace.ownerUserId !== input.userId) {

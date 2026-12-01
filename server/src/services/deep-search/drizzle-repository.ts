@@ -676,6 +676,18 @@ export function createDrizzleDeepSearchRepository(db: Database): DeepSearchRepos
       });
     },
 
+    async sumExaCostByTokenId(tokenId: string): Promise<string> {
+      const rows = await db
+        .select({ costExaUsd: searchJobs.costExaUsd })
+        .from(searchJobs)
+        .where(eq(searchJobs.createdByTokenId, tokenId));
+      let totalUnits = 0;
+      for (const row of rows) {
+        totalUnits += parseUsdToUnits(String(row.costExaUsd));
+      }
+      return formatUsdUnits(totalUnits);
+    },
+
     async claimNextAssessorJob(): Promise<SearchJobRow | null> {
       return db.transaction(async (tx) => {
         const busyRows = await tx

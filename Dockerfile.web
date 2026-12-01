@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: GPL-3.0-only
 # Dockerfile WEB: situs statis hasil static export Next.js (output: export).
 #
@@ -66,6 +67,19 @@
 # - Konteks build (argumen `.`) WAJIB root repo, karena Dockerfile
 #   menyalin package.json, pnpm-lock.yaml, dan seluruh sumber dari
 #   konteks. Perintah di atas dijalankan dari root repo.
+# - Di muse-2, host memakai proxy MITM dengan CA kustom, sehingga
+#   corepack dan pnpm install gagal verifikasi TLS tanpa CA itu
+#   (bukti: build penuh 1 Des 2026, rc 1, langkah 2/7, sebelum
+#   install apa pun). Teruskan CA ke build lewat BuildKit secret:
+#   docker build -f Dockerfile.web --secret id=proxy-ca,src=/usr/local/share/ca-certificates/instabox-proxy.crt --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen -t <nama-image>:<tag> .
+#   Secret hanya dipakai di stage build (lihat blok PROXY CA di bawah),
+#   tidak pernah masuk ke image hasil, dan tidak pernah menjadi ENV.
+# - Di luar muse-2 (tanpa proxy MITM), perintah build pertama di atas
+#   TETAP JALAN TANPA --secret: mount secret bersifat opsional
+#   (required=false), sehingga build tidak gagal bila secret tidak
+#   diteruskan, dan tidak ada path CA muse-2 yang di-hardcode sebagai
+#   satu-satunya jalan. Jangan menambahkan --secret di CI yang tidak
+#   memakai proxy MITM.
 # - Nama image final mengikuti keputusan K-15; usulan nama DEP-13
 #   adalah ghcr.io/doctorcorelabs/note-gen-web (USULAN, bukan
 #   keputusan). Jangan memakai tag mutable dev/main/latest untuk produksi.
@@ -118,20 +132,45 @@
 # trunk, DEP-13, dan smoke. Keputusan standalone tetap milik
 # koordinator sebagai pekerjaan terpisah.
 #
-# TANPA SECRET: berkas ini tidak memuat nilai secret, tidak memakai ARG
-# rahasia, dan tidak membaca env_file. Satu-satunya variabel NEXT_PUBLIC_
-# di sumber (NEXT_PUBLIC_MICROSOFT_CLIENT_ID) punya nilai default di
-# dalam kode, sehingga build tidak membutuhkan ARG/ENV dari luar. Bila
-# kebutuhan itu berubah, koordinator memutuskan mekanismenya; jangan
-# menambahkan ARG rahasia diam-diam ke berkas ini.
+# TANPA SECRET DALAM BERKAS: berkas ini tidak memuat nilai secret,
+# tidak memakai ARG rahasia, dan tidak membaca env_file. Satu-satunya
+# variabel NEXT_PUBLIC_ di sumber (NEXT_PUBLIC_MICROSOFT_CLIENT_ID)
+# punya nilai default di dalam kode, sehingga build tidak membutuhkan
+# ARG/ENV dari luar. Satu pengecualian yang disengaja: BuildKit secret
+# `proxy-ca` (lihat blok PROXY CA di stage build). Secret itu hanya
+# mount build-time yang diteruskan pemanggil lewat --secret; nilainya
+# tidak pernah tertulis di berkas ini, tidak pernah menjadi ENV di
+# image, dan tidak pernah disalin ke layer mana pun. Bila kebutuhan
+# itu berubah, koordinator memutuskan mekanismenya; jangan menambahkan
+# ARG rahasia diam-diam ke berkas ini.
 
 # ---------- Stage build ----------
 FROM node:24.22-bookworm-slim AS build
 
+# PROXY CA (opsional, hanya untuk host dengan proxy MITM seperti
+# muse-2): corepack dan pnpm mengunduh lewat fetch Node, yang hanya
+# mempercayai CA sistem. Di muse-2, CA proxy kustom harus diteruskan
+# lewat BuildKit secret `proxy-ca` (lihat CARA BUILD PERSIS di atas).
+# Setiap RUN yang memakai jaringan memakai pola yang sama:
+#   --mount=type=secret,id=proxy-ca,required=false, lalu di dalam
+#   shell yang sama: bila /run/secrets/proxy-ca ada, setel
+#   NODE_EXTRA_CA_CERTS ke berkas mount itu untuk perintah itu saja.
+# Sifat-sifat yang dijaga pola ini:
+# - required=false: build TIDAK gagal bila secret tidak diteruskan
+#   (di luar muse-2, tanpa proxy MITM, build jalan normal tanpa CA).
+# - Tidak ada ENV NODE_EXTRA_CA_CERTS permanen di image, tidak ada
+#   COPY sertifikat ke layer, dan tidak ada path CA muse-2 yang
+#   di-hardcode: bila secret tidak ada, perintah jalan persis seperti
+#   sebelum perbaikan ini.
+# - Secret hanya hidup selama RUN itu; stage runtime tidak pernah
+#   melihatnya.
+
 # pnpm dipin eksak 9.15.9 lewat corepack, sesuai preseden compose dev
 # (komentar service api, laporan toolchain W04) dan perintah tugas.
 # corepack dibundel bersama Node 24; tanpa instalasi global tambahan.
-RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    corepack enable && corepack prepare pnpm@9.15.9 --activate
 
 WORKDIR /app
 
@@ -144,7 +183,11 @@ COPY package.json pnpm-lock.yaml ./
 # package.json, agar build tidak diam-diam memakai versi lain.
 # DevDependencies DIBUTUHKAN saat build (next, esbuild, typescript),
 # sehingga NODE_ENV TIDAK disetel ke production sebelum install.
-RUN pnpm install --frozen-lockfile
+# Mount secret proxy-ca sama seperti langkah corepack di atas, karena
+# pnpm install mengunduh dari registry lewat fetch Node.
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    pnpm install --frozen-lockfile
 
 # Salinan sumber. Mengandalkan .dockerignore di root konteks (A4).
 COPY . .
@@ -154,7 +197,11 @@ COPY . .
 # di lapisan sebelumnya tidak terpengaruh. Telemetri Next dimatikan.
 # Asersi akhir membuktikan out/ ada dan tak kosong; tanpa itu image
 # runtime akan menyajikan direktori kosong secara diam-diam.
-RUN NEXT_TELEMETRY_DISABLED=1 NODE_ENV=production pnpm build \
+# Mount secret proxy-ca sama seperti langkah sebelumnya, untuk jaga-jaga
+# bila ada langkah build yang menyentuh jaringan.
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    NEXT_TELEMETRY_DISABLED=1 NODE_ENV=production pnpm build \
   && test -d out \
   && test -n "$(ls -A out)"
 

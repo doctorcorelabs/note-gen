@@ -62,7 +62,7 @@ describePg('workspace writes against Postgres', () => {
     await runMigrations({ databaseUrl: url });
     handle = createDb(url);
     db = handle.db;
-    await handle.client.unsafe(
+    await handle.client.query(
       'TRUNCATE TABLE file_events, files, idempotency_keys, workspace_members, workspaces, users RESTART IDENTITY CASCADE',
     );
     await db.insert(users).values({

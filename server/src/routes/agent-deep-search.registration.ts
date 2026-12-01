@@ -89,6 +89,9 @@ const UNAVAILABLE_DEEP_SEARCH: DeepSearchRepository = {
   async addJobCost(): Promise<never> {
     return unavailable();
   },
+  async sumExaCostByTokenId(): Promise<never> {
+    return unavailable();
+  },
   async claimNextAssessorJob(): Promise<never> {
     return unavailable();
   },

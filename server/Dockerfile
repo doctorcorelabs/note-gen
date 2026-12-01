@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: GPL-3.0-only
 # This file is part of the NoteGen web fork, licensed under the GNU General Public License v3.
 # See LICENSE and FORK.md.
@@ -154,7 +155,9 @@ RUN apt-get update \
 # `corepack prepare --activate` saja TIDAK membuat shim pnpm di PATH pada
 # image ini (build gagal exit 127 "pnpm: not found" di langkah 6/10);
 # `corepack enable` wajib mendahului, sama seperti Dockerfile.web yang jalan.
-RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    corepack enable && corepack prepare pnpm@9.15.9 --activate
 
 WORKDIR /app
 
@@ -165,7 +168,9 @@ COPY package.json pnpm-lock.yaml ./
 
 # Tanpa --ignore-scripts: install server di CI juga tanpa flag itu,
 # sehingga skrip install binding native berjalan.
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    pnpm install --frozen-lockfile
 
 # Berkas build TypeScript. drizzle.config.ts tidak dibutuhkan build
 # (hanya untuk drizzle-kit generate) dan tidak di-COPY.
@@ -174,7 +179,9 @@ COPY src/ ./src/
 
 # Build: tsc -p tsconfig.build.json, output ke dist/ (script build di
 # server/package.json). Entry runtime: dist/server.js.
-RUN pnpm build
+RUN --mount=type=secret,id=proxy-ca,required=false \
+    if [ -f /run/secrets/proxy-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy-ca; fi; \
+    pnpm build
 
 # Pangkas devDependencies (typescript, drizzle-kit, vitest, @types)
 # sehingga node_modules yang disalin ke runtime hanya produksi.

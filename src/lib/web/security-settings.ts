@@ -118,11 +118,34 @@ export type StepUpProof =
 export type SecurityErrorKind =
   | "step_up_required"
   | "invalid_code"
+  | "invalid_current"
+  | "invalid_new"
   | "session_expired"
   | "rate_limited"
   | "not_found"
   | "unavailable"
   | "unknown";
+
+/** Password shape the server pins (12-128 code points, no NUL). */
+export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_MAX_LENGTH = 128;
+
+/**
+ * True when the value is a well-formed new password: 12-128 code
+ * points, no NUL. This mirrors server passwordShapeIssue; the
+ * server is authoritative, so a value passing here can still be
+ * rejected (for example when it equals the current password).
+ */
+export function isNewPasswordShape(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value.includes("\0")) {
+    return false;
+  }
+  const length = [...value].length;
+  return length >= PASSWORD_MIN_LENGTH && length <= PASSWORD_MAX_LENGTH;
+}
 
 /**
  * True when the value is a 6-digit TOTP code. Surrounding
@@ -201,6 +224,29 @@ function readErrorStatusCode(error: unknown): {
 }
 
 /**
+ * Classify a password-change failure. The shared classifier maps
+ * every 401 to session_expired, which is wrong here: POST
+ * /api/auth/password/change answers 401 invalid_credentials when
+ * the current password is wrong, while a dead session also
+ * answers 401. The two are indistinguishable on the wire, and
+ * the page is only reachable while signed in, so a 401 from this
+ * endpoint is reported as a wrong current password. A 400
+ * validation_failed means the new password was rejected.
+ */
+export function classifyPasswordChangeError(
+  error: unknown,
+): SecurityErrorKind {
+  const { status, code } = readErrorStatusCode(error);
+  if (status === 401 && code === "invalid_credentials") {
+    return "invalid_current";
+  }
+  if (status === 400 && code === "validation_failed") {
+    return "invalid_new";
+  }
+  return classifySecurityError(error);
+}
+
+/**
  * Classify a thrown request failure into a SecurityErrorKind.
  * A 403 step_up_required always wins: the UI must offer step-up
  * again rather than report a generic failure.
@@ -244,6 +290,10 @@ export function securityErrorMessageKey(kind: SecurityErrorKind): string {
       return "stepUpRequired";
     case "invalid_code":
       return "invalidCode";
+    case "invalid_current":
+      return "invalidCurrent";
+    case "invalid_new":
+      return "invalidNew";
     case "session_expired":
       return "sessionExpired";
     case "rate_limited":
@@ -414,6 +464,18 @@ export interface SecuritySettingsApi {
   revokeSession(sessionId: string): Promise<void>;
   logoutAll(): Promise<void>;
   stepUp(password: string, proof?: StepUpProof): Promise<void>;
+  /**
+   * POST /api/auth/password/change with exactly
+   * { currentPassword, newPassword }. No step-up gate: the
+   * current password IS the step-up for this action, so the
+   * route never answers step_up_required. Success rotates the
+   * CSRF token (seeded back) and kills every other session;
+   * the caller stays signed in on the fresh session.
+   */
+  changePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<void>;
   startTotpEnroll(): Promise<TotpEnrollStart>;
   confirmTotpEnroll(code: string): Promise<void>;
   disableTotp(proof: TotpDisableProof): Promise<void>;
@@ -493,6 +555,30 @@ export function createSecuritySettingsApi(
         }
       }
       const data = await transport.post<unknown>("/api/auth/step-up", body);
+      transport.seedCsrfToken(parseCsrfToken(data));
+    },
+
+    async changePassword(
+      currentPassword: string,
+      newPassword: string,
+    ): Promise<void> {
+      if (typeof currentPassword !== "string" || currentPassword === "") {
+        throw new TypeError("A current password is required.");
+      }
+      if (!isNewPasswordShape(newPassword)) {
+        throw new TypeError(
+          "A new password must be 12 to 128 characters.",
+        );
+      }
+      if (newPassword === currentPassword) {
+        throw new TypeError(
+          "A new password must be different from the current password.",
+        );
+      }
+      const data = await transport.post<unknown>(
+        "/api/auth/password/change",
+        { currentPassword, newPassword },
+      );
       transport.seedCsrfToken(parseCsrfToken(data));
     },
 
