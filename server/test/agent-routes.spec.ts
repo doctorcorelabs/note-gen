@@ -41,11 +41,16 @@ async function createToken(
   h: Harness,
   body: Record<string, unknown>,
 ): Promise<{ status: number; raw?: string; tokenId?: string }> {
+  // Prod rule 10A (1 Dec 2026): a token needs exactly one
+  // workspace and at least one path prefix. The helper supplies
+  // both by default; a test that needs a different workspace
+  // passes its own workspaceIds.
+  const payload = { workspaceIds: [h.workspaceId], pathPrefixes: ['notes'], ...body };
   const res = await h.app.inject({
     method: 'POST',
     url: '/api/agent/tokens',
     headers: sessionHeaders(h.cookie, h.csrfToken),
-    payload: body,
+    payload,
   });
   const parsed = bodyOf(res);
   const data = parsed.data ?? {};

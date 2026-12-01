@@ -471,6 +471,16 @@ export function createFakeDeepSearchRepository(workspaceId: string): FakeDeepSea
       return { ...row };
     },
 
+    async sumExaCostByTokenId(tokenId: string): Promise<string> {
+      let totalUnits = 0;
+      for (const row of jobsStore.values()) {
+        if (row.createdByTokenId === tokenId) {
+          totalUnits += parseUsdToUnits(row.costExaUsd);
+        }
+      }
+      return formatUsdUnits(totalUnits);
+    },
+
     async claimNextAssessorJob(): Promise<SearchJobRow | null> {
       const running = [...jobsStore.values()].some(
         (row) =>

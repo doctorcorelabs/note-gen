@@ -150,6 +150,53 @@ describe('agent deep search scope matrix', () => {
     expect(res.statusCode).toBe(404);
   });
 
+  it('rejects a job whose budget would push the token past its Exa spend cap', async () => {
+    const { app, repository } = await setup();
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/agent/deep-search/jobs',
+      headers: bearer(WRITE_TOKEN),
+      payload: { projectKey: 'deck-hipospadia', topic: 'hypospadias repair', budgetExaUsd: 0.15 },
+    });
+    expect(first.statusCode).toBe(202);
+    const jobId = dataOf(first)['id'] as string;
+    await repository.addJobCost(jobId, '4.9000');
+    const over = await app.inject({
+      method: 'POST',
+      url: '/api/agent/deep-search/jobs',
+      headers: bearer(WRITE_TOKEN),
+      payload: { projectKey: 'deck-hipospadia', topic: 'hypospadias repair', budgetExaUsd: 0.15 },
+    });
+    expect(over.statusCode).toBe(400);
+    const fitting = await app.inject({
+      method: 'POST',
+      url: '/api/agent/deep-search/jobs',
+      headers: bearer(WRITE_TOKEN),
+      payload: { projectKey: 'deck-hipospadia', topic: 'hypospadias repair', budgetExaUsd: 0.1 },
+    });
+    expect(fitting.statusCode).toBe(202);
+  });
+
+  it('lets a PubMed-only job through when the token is at its Exa spend cap', async () => {
+    const { app, repository } = await setup();
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/agent/deep-search/jobs',
+      headers: bearer(WRITE_TOKEN),
+      payload: { projectKey: 'deck-hipospadia', topic: 'hypospadias repair', budgetExaUsd: 0.15 },
+    });
+    expect(first.statusCode).toBe(202);
+    const jobId = dataOf(first)['id'] as string;
+    await repository.addJobCost(jobId, '5.0000');
+    const pubmedOnly = await app.inject({
+      method: 'POST',
+      url: '/api/agent/deep-search/jobs',
+      headers: bearer(WRITE_TOKEN),
+      payload: { projectKey: 'deck-hipospadia', topic: 'hypospadias repair' },
+    });
+    expect(pubmedOnly.statusCode).toBe(202);
+  });
+
   it('answers the generic 404 when reading with only deepsearch.write', async () => {
     const { app } = await setup();
     const res = await app.inject({

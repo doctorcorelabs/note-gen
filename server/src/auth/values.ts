@@ -57,16 +57,25 @@ export const API_UPLOAD_LIMIT_PER_MINUTE = 20;
 export const API_EXPORT_LIMIT_PER_10_MINUTES = 5;
 
 // Agent token values (F2-1 wave G-F2-1d, desain-auth.md
-// sections 11.3 and 11.5). Expiry is mandatory: 90 days by
-// default, 365 days at most. The scope vocabulary is final
-// and non-hierarchical; there is no delete, secret, account,
-// token-management, session, or audit scope. The F2-2 decision 4
-// addition deepsearch.write (wave G-F2-2f) is a separate
-// non-hierarchical scope: it grants creating Deep Search jobs
-// only and implies no read scope.
-export const AGENT_TOKEN_DEFAULT_TTL_MS = 90 * 24 * 60 * 60 * 1000;
-export const AGENT_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+// sections 11.3 and 11.5). Expiry is mandatory. Prod rule
+// (decision 10A, 1 Dec 2026): at most 30 days, default 30 days;
+// the earlier 90-day default and 365-day maximum no longer
+// apply. A token is bound to exactly one workspace and must
+// carry at least one path prefix; both are enforced in
+// parseCreateAgentTokenBody. At most 5 active tokens per user.
+// The scope vocabulary is final and non-hierarchical; there is
+// no delete, secret, account, token-management, session, or
+// audit scope. The F2-2 decision 4 addition deepsearch.write
+// (wave G-F2-2f) is a separate non-hierarchical scope: it
+// grants creating Deep Search jobs only and implies no read
+// scope. Cumulative Exa spend per token is capped at 5 USD
+// (decimal string, 4 places, same units as cost_exa_usd);
+// the per-job ceiling stays 0.15 USD (validation.ts).
+export const AGENT_TOKEN_DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const AGENT_TOKEN_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const AGENT_TOKEN_NAME_MAX_LENGTH = 128;
+export const AGENT_TOKEN_MAX_ACTIVE_PER_USER = 5;
+export const AGENT_TOKEN_MAX_EXA_SPEND_USD = '5.0000';
 
 export const AGENT_TOKEN_SCOPES = [
   'workspace.read',
