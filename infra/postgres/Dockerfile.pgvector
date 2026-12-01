@@ -1,0 +1,60 @@
+# Dockerfile: postgres 17-alpine + pgvector 0.8.7 (M-1c venue, DEP-11 Opsi A)
+#
+# Status: AD-1102 DIPUTUS (2 Des 2026, 01:06 WIB): image = Opsi A DEP-11,
+# image kustom alpine + pgvector 0.8.7 dari source, dibangun di CI,
+# by digest. P-M1C-1 (cek G4-1) selesai: stock postgres:17-alpine
+# TIDAK menyediakan pgvector (m1c-g4-1-check.md).
+#
+# Pin eksplisit:
+# - Base: postgres:17-alpine, by digest
+#   sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+#   (diukur di muse-2, 2 Des 2026; image id a77aa70e6414, PostgreSQL 17.12).
+# - pgvector: tag v0.8.7 (rilis 1 Okt 2026, perbaikan CVE-2026-103484),
+#   paritas dengan versi yang diuji V1-11 di PGDG.
+#
+# Diadaptasi dari kerangka DEP-11 (deploy-prep/dep-11/Dockerfile.pgvector-alpine);
+# delta dari kerangka: base dipin by digest (kerangka memakai placeholder),
+# label diperbarui ke M-1c. Build deps dan langkah verifikasi sama seperti
+# kerangka. Bila paket dev tidak ditemukan, build GAGAL eksplisit
+# (set -eux), bukan lanjut tanpa ekstensi.
+#
+# Tidak ada POSTGRES_* atau kredensial di image. Kredensial hanya lewat
+# env_file saat runtime. CREATE EXTENSION vector tetap wajib dijalankan
+# di database aplikasi (lewat migrasi Drizzle berversi, P-M1C-4).
+
+ARG PGVECTOR_VERSION=0.8.7
+ARG IMAGE_REVISION=unknown
+ARG IMAGE_SOURCE=unknown
+
+FROM postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+
+ARG PGVECTOR_VERSION
+ARG IMAGE_REVISION
+ARG IMAGE_SOURCE
+
+LABEL org.opencontainers.image.title="notegen-postgres" \
+      org.opencontainers.image.description="PostgreSQL 17-alpine with pgvector 0.8.7 (M-1c venue, DEP-11 Opsi A, AD-1102)" \
+      org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.version="0.8.7-pg17-alpine" \
+      notegen.pgvector.version="${PGVECTOR_VERSION}"
+
+RUN set -eux; \
+    apk add --no-cache --virtual .build-deps \
+        build-base \
+        git \
+        clang \
+        llvm \
+        "postgresql${PG_MAJOR}-dev"; \
+    git clone --branch "v${PGVECTOR_VERSION}" --depth 1 \
+        https://github.com/pgvector/pgvector.git /tmp/pgvector; \
+    git -C /tmp/pgvector rev-parse HEAD; \
+    cd /tmp/pgvector; \
+    make -j"$(nproc)"; \
+    make install; \
+    test -f "$(pg_config --pkglibdir)/vector.so"; \
+    test -f "$(pg_config --sharedir)/extension/vector.control"; \
+    cd /; \
+    rm -rf /tmp/pgvector; \
+    apk del --no-cache .build-deps; \
+    rm -rf /var/cache/apk/*
