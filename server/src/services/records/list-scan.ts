@@ -22,12 +22,15 @@
 //   record's tags; any requires one. Exclude always wins.
 // - type: OR over the listed types. createdAfter/createdBefore:
 //   inclusive bounds on createdAt.
-// - q: one case-insensitive substring over desc, url, and
-//   searchable content (todo content is title + description, the
-//   same extraction the search loader applies; fileName is always
-//   empty in MVP, so it contributes nothing). DA-6 F-15-01: url
-//   joined the haystack so a link record whose keyword lives only
-//   in its URL matches here exactly like global search
+// - q: AND across whitespace-split terms, case-insensitive, each
+//   term matched at a word start (DA-11-04 + DA-26-07, G-F2-6
+//   W4-A), over desc, url, and searchable content (todo content
+//   is title + description, the same extraction the search loader
+//   applies; fileName is always empty in MVP, so it contributes
+//   nothing). The same rule as keyword search (V1-14 8.3): the
+//   whole query is no longer one substring phrase. DA-6 F-15-01:
+//   url joined the haystack so a link record whose keyword lives
+//   only in its URL matches here exactly like global search
 //   (UTANG-UJI-03b).
 // - Sort: created_desc (createdAt desc), created_asc (createdAt
 //   asc), updated_desc (updatedAt desc), type (type asc, then
@@ -39,6 +42,7 @@
 // sort position of the last item. A malformed cursor, or one
 // carried to a different query, answers 400 invalid_cursor.
 
+import { containsTermAtWordStart } from '../../lib/word-start-match.js';
 import { ApiError } from '../../plugins/envelope.js';
 import type { MarkRow } from './represent.js';
 import type { ListQuery } from './validation.js';
@@ -262,7 +266,11 @@ function rowMatches(row: ListScanRow, query: ListQuery, tagNameById: ReadonlyMap
   }
   if (query.q !== undefined) {
     const haystack = searchableText(row).toLowerCase();
-    if (!haystack.includes(query.q.toLowerCase())) {
+    const terms = query.q
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((term) => term !== '');
+    if (!terms.every((term) => containsTermAtWordStart(haystack, term))) {
       return false;
     }
   }

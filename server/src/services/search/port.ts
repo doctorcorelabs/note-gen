@@ -65,6 +65,11 @@
 
 import { ApiError } from '../../plugins/envelope.js';
 import type { SessionPrincipal } from '../../middleware/auth-hook.js';
+import {
+  containsTermAtWordStart,
+  findTermMatchesAtWordStart,
+  firstTermMatchAtWordStart,
+} from '../../lib/word-start-match.js';
 
 export type SearchScope = 'records' | 'files' | 'all';
 
@@ -318,7 +323,7 @@ function buildSnippet(
   const lower = content.toLowerCase();
   let firstIndex = -1;
   for (const term of terms) {
-    const at = lower.indexOf(term);
+    const at = firstTermMatchAtWordStart(lower, term);
     if (at !== -1 && (firstIndex === -1 || at < firstIndex)) {
       firstIndex = at;
     }
@@ -328,18 +333,12 @@ function buildSnippet(
     // the keyword there), the snippet is the url itself with match
     // ranges inside it, so the result shows why it matched.
     const urlLower = url.toLowerCase();
-    if (url !== '' && terms.some((term) => urlLower.includes(term))) {
+    if (url !== '' && terms.some((term) => containsTermAtWordStart(urlLower, term))) {
       const urlSnippet = url.slice(0, SNIPPET_MAX_CHARS);
       const urlSnippetLower = urlSnippet.toLowerCase();
       const urlMatches: SearchSnippetMatch[] = [];
       for (const term of terms) {
-        let from = 0;
-        for (;;) {
-          const at = urlSnippetLower.indexOf(term, from);
-          if (at === -1) break;
-          urlMatches.push({ start: at, end: at + term.length });
-          from = at + term.length;
-        }
+        urlMatches.push(...findTermMatchesAtWordStart(urlSnippetLower, term));
       }
       urlMatches.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
       const deduped: SearchSnippetMatch[] = [];
@@ -361,15 +360,7 @@ function buildSnippet(
   const snippetLower = snippet.toLowerCase();
   const occurrences: SearchSnippetMatch[] = [];
   for (const term of terms) {
-    let from = 0;
-    for (;;) {
-      const at = snippetLower.indexOf(term, from);
-      if (at === -1) {
-        break;
-      }
-      occurrences.push({ start: at, end: at + term.length });
-      from = at + term.length;
-    }
+    occurrences.push(...findTermMatchesAtWordStart(snippetLower, term));
   }
   // Keep the earliest, longest match at each position so ranges never
   // overlap; the UI highlights offsets inside the snippet directly.
@@ -411,9 +402,11 @@ function scoreCandidate(item: FakeSearchItem, terms: readonly string[]): ScoredC
         ];
   const lowered = fields.map((field) => field.text.toLowerCase());
   // AND over the union of fields: every term must occur in at least
-  // one searched field (V1-14 8.3).
+  // one searched field (V1-14 8.3). Each term must occur at a word
+  // start (DA-11-04 + DA-26-07): mid-word substring occurrences do
+  // not match.
   for (const term of terms) {
-    if (!lowered.some((text) => text.includes(term))) {
+    if (!lowered.some((text) => containsTermAtWordStart(text, term))) {
       return null;
     }
   }
@@ -431,7 +424,7 @@ function scoreCandidate(item: FakeSearchItem, terms: readonly string[]): ScoredC
     }
     let fieldHits = 0;
     for (const term of terms) {
-      if (text.includes(term)) {
+      if (containsTermAtWordStart(text, term)) {
         fieldHits += 1;
         score += field.weight === 'title' ? 10 : 1;
       }
@@ -441,7 +434,7 @@ function scoreCandidate(item: FakeSearchItem, terms: readonly string[]): ScoredC
     }
   }
   const phrase = terms.join(' ');
-  if (phrase !== '' && lowered.some((text) => text.includes(phrase))) {
+  if (phrase !== '' && lowered.some((text) => containsTermAtWordStart(text, phrase))) {
     score += 5;
   }
   if (matchingFields > 1) {
