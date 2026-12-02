@@ -22,7 +22,7 @@
 // in a single generate, which fails on the sessions FK; see
 // laporan-v3-01a-m8.md.
 
-import { sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
@@ -125,6 +125,9 @@ export const sessions = pgTable(
     index('sessions_absolute_expires_idx').on(t.absoluteExpiresAt),
     // DA-07-11: copy of users.credential_epoch, same non-negative class.
     check('sessions_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
+    // DA-07-06: listSessionsByUser orders by last_seen_at DESC over a
+    // user_id filter; the (user_id, created_at) index cannot serve it.
+    index('sessions_user_last_seen_idx').on(t.userId, desc(t.lastSeenAt)),
   ],
 );
 
@@ -250,9 +253,11 @@ export const auditEvents = pgTable(
     // Account that performed the action; differs from the subject for
     // admin actions.
     actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
-    // From the catalog in desain-auth 12.1, enforced by code, not by
-    // a CHECK constraint.
-    eventType: text('event_type'),
+    // From the catalog in desain-auth 12.1, enforced by code and by
+    // NOT NULL (DA-07-04). No CHECK constraint yet: the catalog still
+    // grows (fase 3a events were added after the catalog was written),
+    // so the CHECK waits until the catalog is frozen.
+    eventType: text('event_type').notNull(),
     ip: inet('ip'),
     userAgent: text('user_agent'),
     // Non-secret detail only. Must never hold passwords, tokens,
@@ -264,6 +269,12 @@ export const auditEvents = pgTable(
     index('audit_events_user_created_idx').on(t.userId, t.createdAt),
     index('audit_events_event_created_idx').on(t.eventType, t.createdAt),
     index('audit_events_created_idx').on(t.createdAt),
+    // DA-07-01: the only audit read filters by actor_user_id; none of
+    // the indexes above starts with it. The old M1 form had
+    // audit_events_actor_created_idx on (actor_id, created_at DESC);
+    // it was dropped with the actor_id column in 0003 without a
+    // replacement over actor_user_id.
+    index('audit_events_actor_created_idx').on(t.actorUserId, desc(t.createdAt)),
   ],
 );
 
@@ -292,5 +303,8 @@ export const idempotencyKeys = pgTable(
     // DA-07-11: written from a real HTTP response status
     // (services/workspace/write-idempotency.ts, settings-service.ts seed 200).
     check('idempotency_keys_response_status_check', sql`${t.responseStatus} BETWEEN 100 AND 599`),
+    // DA-07-03 (G08): the retention sweep deletes by expires_at; no
+    // index served a global sweep over that column.
+    index('idempotency_keys_expires_idx').on(t.expiresAt),
   ],
 );

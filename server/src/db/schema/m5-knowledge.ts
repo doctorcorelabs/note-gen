@@ -15,7 +15,7 @@
 // logically (source_type plus source_id) so deleting a source never
 // blocks chunk cleanup by the index job.
 
-import { sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   bigint,
   check,
@@ -63,6 +63,10 @@ export const knowledgeSources = pgTable(
     ),
     uniqueIndex('knowledge_sources_workspace_type_id_key').on(t.workspaceId, t.sourceType, t.sourceId),
     index('knowledge_sources_workspace_type_status_idx').on(t.workspaceId, t.sourceType, t.status),
+    // DA-07-06: knowledge-list-sources orders by (updated_at DESC,
+    // source_key ASC); the (workspace_id, source_type, status) index
+    // cannot serve that order.
+    index('knowledge_sources_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt), t.sourceKey),
   ],
 );
 

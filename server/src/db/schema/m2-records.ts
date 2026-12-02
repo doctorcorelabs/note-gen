@@ -90,6 +90,10 @@ export const marks = pgTable(
     uniqueIndex('marks_workspace_source_key').on(t.workspaceId, t.sourceId).where(sql`${t.sourceId} IS NOT NULL`),
     index('marks_workspace_tag_created_idx').on(t.workspaceId, t.tagId, desc(t.createdAt)),
     index('marks_workspace_source_idx').on(t.workspaceId, t.sourceId),
+    // DA-07-02: marks.list without a tag filter orders by
+    // (created_at DESC, id DESC) over a workspace_id filter; the tag
+    // index above only serves that order when tag_id is equated.
+    index('marks_workspace_created_idx').on(t.workspaceId, desc(t.createdAt), desc(t.id)),
   ],
 );
 

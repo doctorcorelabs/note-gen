@@ -44,6 +44,7 @@ import * as tagsCreate from '../src/services/db/tags-create.js';
 import * as tagsDelete from '../src/services/db/tags-delete.js';
 import * as tagsRename from '../src/services/db/tags-rename.js';
 import * as tagsReorder from '../src/services/db/tags-reorder.js';
+import { createDrizzleRecordsRepository } from '../src/services/records/drizzle-repository.js';
 
 type Ctx = {
   tx: Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -615,7 +616,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 2 });
+    expect(error.details).toEqual({ recordCount: 2, noteCount: 0 });
     expect((await listTags(ws)).map((row) => row.name).sort()).toEqual(['A', 'B']);
     expect((await readMark(first))?.tagId).toBe(id);
     expect((await readMark(first))?.deletedAt).toBeNull();
@@ -632,7 +633,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 1 });
+    expect(error.details).toEqual({ recordCount: 1, noteCount: 0 });
     expect((await listTags(ws)).length).toBe(1);
   });
 
@@ -796,5 +797,63 @@ dbDescribe('tags write handlers against Postgres', () => {
       'validation_failed',
     );
     expect((await listTags(ws))[0]?.sortOrder).toBe(0);
+  });
+
+  // DA-08-03: the REST repository deleteTag (drizzle-repository.ts)
+  // used to count direct membership only, so a tag used only by
+  // notes, or only as a primary, reached the DELETE and failed with
+  // a 500 foreign-key violation instead of 409 tag_in_use, and a
+  // reassign left notes behind and moved marks without refreshing
+  // tagUpdatedAt. These tests cover the repository directly; the
+  // kind-handler tests above cover tags-delete.ts.
+  describe('REST deleteTag', () => {
+    it('a tag used only by notes answers 409 tag_in_use with noteCount', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      await makeNote(ws, id);
+      const repository = createDrizzleRecordsRepository(db);
+      const error = await expectHandleError(
+        repository.deleteTag(ws, id, undefined),
+        409,
+        'tag_in_use',
+      );
+      expect(error.details).toEqual({ recordCount: 0, noteCount: 1 });
+      expect((await listTags(ws)).map((row) => row.name)).toEqual(['A']);
+    });
+
+    it('a primary-only mark with no membership row still counts as use', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      // A mark whose primary tag has no mark_tags row: violates the
+      // primary invariant, and the union count must still see it.
+      await db.insert(marks).values({ workspaceId: ws, tagId: id, type: 'text', content: 'bare' });
+      const repository = createDrizzleRecordsRepository(db);
+      const error = await expectHandleError(
+        repository.deleteTag(ws, id, undefined),
+        409,
+        'tag_in_use',
+      );
+      expect(error.details).toEqual({ recordCount: 1, noteCount: 0 });
+      expect((await listTags(ws)).length).toBe(1);
+    });
+
+    it('with reassignTo, notes move and moved marks refresh tagUpdatedAt', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      const target = await makeTag(ws, 'B');
+      const mark = await makeMark(ws, id);
+      const note = await makeNote(ws, id);
+      const before = await readMark(mark);
+      expect(before.tagUpdatedAt).toBeNull();
+      const repository = createDrizzleRecordsRepository(db);
+      const result = await repository.deleteTag(ws, id, target);
+      expect(result).toEqual({ deleted: true, reassignedTo: target });
+      expect((await readNote(note))?.tagId).toBe(target);
+      const moved = await readMark(mark);
+      expect(moved?.tagId).toBe(target);
+      expect(moved?.tagUpdatedAt).not.toBeNull();
+      expect(await markTagIds(mark)).toEqual([target]);
+      expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+    });
   });
 });

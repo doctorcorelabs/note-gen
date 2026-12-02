@@ -59,6 +59,10 @@ export const canvases = pgTable(
     check('canvases_version_check', sql`${t.version} >= 0`),
     check('canvases_schema_version_check', sql`${t.schemaVersion} >= 0`),
     index('canvases_workspace_idx').on(t.workspaceId),
+    // DA-07-06: canvases-list filters workspace_id + deleted_at IS NULL
+    // and orders by (updated_at DESC, id DESC); the workspace-only
+    // index cannot serve that order.
+    index('canvases_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt), desc(t.id)),
   ],
 );
 

@@ -12,7 +12,11 @@
 // compactions of the affected conversation (and of the new
 // conversation when the patch moves the message), by deleting those
 // compaction rows in the same transaction, as upstream updateChat
-// does. A missing row answers the generic 404.
+// does. When the patch moves the message to another conversation,
+// both conversations keep their denormalized messageCount in step
+// and both versions move (DA-08-02), so the revision guard on
+// conversations.update cannot go stale over a moved message. A
+// missing row answers the generic 404.
 //
 // Role and type values in the patch are validated against the locked
 // sets (D-08). The five unlocked JSON fields are accepted as
@@ -355,6 +359,32 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
       ...(patch.uiBlocks === undefined ? {} : { uiBlocks: patch.uiBlocks as unknown as unknown[] }),
     })
     .where(eq(chatMessages.id, current.id));
+  if (patch.conversationId !== undefined && patch.conversationId !== current.conversationId) {
+    // DA-08-02: a move changes the contents of both conversations, so
+    // both denormalized counters and both versions must move in the
+    // same transaction. Both rows are locked in ascending id order so
+    // two concurrent moves over the same pair cannot deadlock.
+    const ids = [current.conversationId, patch.conversationId].sort((a, b) => a - b);
+    const lockedConversations = await ctx.tx
+      .select()
+      .from(conversations)
+      .where(and(eq(conversations.workspaceId, ctx.workspaceId), inArray(conversations.id, ids)))
+      .for('update');
+    const now = new Date();
+    for (const conversation of lockedConversations) {
+      const isOld = conversation.id === current.conversationId;
+      await ctx.tx
+        .update(conversations)
+        .set({
+          messageCount: isOld
+            ? Math.max(0, conversation.messageCount - 1)
+            : conversation.messageCount + 1,
+          version: conversation.version + 1,
+          updatedAt: now,
+        })
+        .where(eq(conversations.id, conversation.id));
+    }
+  }
   const affectedConversations = new Set<number>([current.conversationId]);
   if (patch.conversationId !== undefined) {
     affectedConversations.add(patch.conversationId);

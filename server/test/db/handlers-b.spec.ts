@@ -407,6 +407,48 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
       expect(row?.indexedHash).toBe('ix');
       expect(row?.title).toBe('New');
     });
+
+    it('answers 409 source_identity_conflict when the same type and id exist under another key (DA-08-10)', async () => {
+      await seedKnowledge(workspaceId, [
+        { key: 'article:other', type: 'article', id: 'notes/n1.md', hash: 'h1', status: 'ready', updatedAt: BASE_TIME, title: 'Other' },
+      ]);
+      const error = await expectApiErrorAsync(
+        run(handleKnowledgeUpsertSource, upsertOp()),
+        409,
+        'source_identity_conflict',
+      );
+      expect(error.details).toEqual({ sourceType: 'article', sourceId: 'notes/n1.md' });
+      const row = await readSource(workspaceId, 'article:other');
+      expect(row?.title).toBe('Other');
+      expect(row?.contentHash).toBe('h1');
+      expect(await readSource(workspaceId, sourceKeyFor(1))).toBeUndefined();
+    });
+
+    it('stores server time for updatedAt on insert, ignoring a client value far in the past (DA-08-10)', async () => {
+      const before = Date.now();
+      const result = await run(handleKnowledgeUpsertSource, upsertOp({ updatedAt: 1 }));
+      expect(result.affected).toBe(1);
+      const row = await readSource(workspaceId, sourceKeyFor(1));
+      const stored = row?.updatedAt.getTime() ?? 0;
+      expect(stored).toBeGreaterThanOrEqual(before - 1000);
+      expect(stored).toBeLessThanOrEqual(Date.now() + 1000);
+    });
+
+    it('stores server time for updatedAt on update, ignoring a client value far in the past (DA-08-10)', async () => {
+      await seedKnowledge(workspaceId, [
+        { key: sourceKeyFor(1), type: 'article', id: 'notes/n1.md', hash: 'h1', indexed: 'h1', status: 'ready', updatedAt: BASE_TIME, title: 'Old' },
+      ]);
+      const before = Date.now();
+      const result = await run(
+        handleKnowledgeUpsertSource,
+        upsertOp({ contentHash: 'h2', updatedAt: 1 }),
+      );
+      expect(result.affected).toBe(1);
+      const row = await readSource(workspaceId, sourceKeyFor(1));
+      const stored = row?.updatedAt.getTime() ?? 0;
+      expect(stored).toBeGreaterThanOrEqual(before - 1000);
+      expect(stored).toBeLessThanOrEqual(Date.now() + 1000);
+    });
   });
 
   describe('knowledge.updateStatus guard and transitions', () => {

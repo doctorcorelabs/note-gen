@@ -123,6 +123,10 @@ export const wikiJobs = pgTable(
       'wiki_jobs_status_check',
       sql`${t.status} IN ('pending', 'running', 'failed', 'paused')`,
     ),
+    // DA-07-06: wiki-list-jobs filters (workspace_id, context_id) and
+    // orders by (ready_at ASC, id ASC); the primary key alone cannot
+    // serve that order.
+    index('wiki_jobs_workspace_context_ready_idx').on(t.workspaceId, t.contextId, t.readyAt, t.id),
   ],
 );
 

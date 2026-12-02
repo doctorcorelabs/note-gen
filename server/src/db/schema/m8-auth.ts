@@ -196,6 +196,9 @@ export const accountActionTokens = pgTable(
   (t) => [
     uniqueIndex('account_action_tokens_token_hash_key').on(t.tokenHash),
     index('account_action_tokens_email_purpose_expires_idx').on(t.email, t.purpose, t.expiresAt),
+    // DA-07-03 (G08): the retention sweep deletes by expires_at; the
+    // (email, purpose, expires_at) index cannot serve a global sweep.
+    index('account_action_tokens_expires_idx').on(t.expiresAt),
     check(
       'account_action_tokens_purpose_check',
       sql`${t.purpose} IN ('reset_password', 'invitation')`,

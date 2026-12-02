@@ -111,6 +111,11 @@ export const memories = pgTable(
     index('memories_workspace_scope_idx').on(t.workspaceId, t.scopeType, t.scopeId, t.status),
     index('memories_workspace_conflict_idx').on(t.workspaceId, t.conflictKey),
     index('memories_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt)),
+    // DA-07-06: memories-list filters workspace_id + status (+ optional
+    // category) and orders by (updated_at DESC, id DESC); the scope
+    // index needs scope_type/scope_id first and the updated index
+    // carries no status filter.
+    index('memories_workspace_status_updated_idx').on(t.workspaceId, t.status, desc(t.updatedAt), desc(t.id)),
   ],
 );
 

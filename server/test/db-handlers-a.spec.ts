@@ -405,6 +405,7 @@ dbDescribe('group A handlers against Postgres', () => {
   it('messages.delete: decrements count and invalidates compactions', async () => {
     const conversationId = await makeConversation('Delete msg');
     const messageId = await appendMessage(conversationId);
+    const before = (await run(conversationsGet, { kind: 'conversations.get', id: conversationId }))[0];
     await run(compactionsInsert, {
       kind: 'compactions.insert',
       compaction: { conversationId, coveredThroughChatId: messageId, summary: 's', model: 'test-model', sourceTokenCount: 10, summaryTokenCount: 5, promptVersion: 1, retainedTurnCount: 0, prunedToolResultCount: 0, prunedToolTokenCount: 0 },
@@ -413,6 +414,10 @@ dbDescribe('group A handlers against Postgres', () => {
     expect(result.affected).toBe(1);
     const after = (await run(conversationsGet, { kind: 'conversations.get', id: conversationId }))[0];
     expect(after?.messageCount).toBe(0);
+    // DA-08-02: the delete changes the conversation contents, so the
+    // version moves with the decrement; otherwise the revision guard
+    // on conversations.update is stale over the deleted message.
+    expect(after?.version).toBe((before?.version ?? 0) + 1);
     const compactions = await run(compactionsList, {
       kind: 'compactions.listByConversation',
       conversationId,
@@ -421,6 +426,30 @@ dbDescribe('group A handlers against Postgres', () => {
     await expect(
       run(messagesDelete, { kind: 'messages.delete', id: messageId }),
     ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('messages.update: moving a message adjusts both counts and both versions (DA-08-02)', async () => {
+    const oldId = await makeConversation('Move source');
+    const newId = await makeConversation('Move target');
+    const messageId = await appendMessage(oldId, 'moving');
+    const oldBefore = (await run(conversationsGet, { kind: 'conversations.get', id: oldId }))[0];
+    const newBefore = (await run(conversationsGet, { kind: 'conversations.get', id: newId }))[0];
+    expect(oldBefore?.messageCount).toBe(1);
+    expect(newBefore?.messageCount).toBe(0);
+    const result = await run(messagesUpdate, {
+      kind: 'messages.update',
+      id: messageId,
+      patch: { conversationId: newId },
+    });
+    expect(result.affected).toBe(1);
+    const moved = (await run(messagesGet, { kind: 'messages.get', id: messageId }))[0];
+    expect(moved?.conversationId).toBe(newId);
+    const oldAfter = (await run(conversationsGet, { kind: 'conversations.get', id: oldId }))[0];
+    const newAfter = (await run(conversationsGet, { kind: 'conversations.get', id: newId }))[0];
+    expect(oldAfter?.messageCount).toBe(0);
+    expect(oldAfter?.version).toBe((oldBefore?.version ?? 0) + 1);
+    expect(newAfter?.messageCount).toBe(1);
+    expect(newAfter?.version).toBe((newBefore?.version ?? 0) + 1);
   });
 
   it('compactions: server-assigned revisions, revision descending order, limit 1 is latest (D-13)', async () => {

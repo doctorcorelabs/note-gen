@@ -540,7 +540,7 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('tag handlers over Postgres', (
   });
 
   describe('marks.saveTagIds', () => {
-    it('replaces the set, moves the primary, refreshes tagUpdatedAt, and keeps the version', async () => {
+    it('replaces the set, moves the primary, refreshes tagUpdatedAt, and bumps the version (DA-08-06)', async () => {
       const oldPrimary = await seedTag(workspaceId, 'Old');
       const nextPrimary = await seedTag(workspaceId, 'Next');
       const extra = await seedTag(workspaceId, 'Extra');
@@ -555,10 +555,10 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('tag handlers over Postgres', (
         tagIds: [nextPrimary, extra],
       });
 
-      expect(result).toEqual({ affected: 1, id: markId, version: before.version });
+      expect(result).toEqual({ affected: 1, id: markId, version: before.version + 1 });
       const after = await readMark(markId);
       expect(after.tagId).toBe(nextPrimary);
-      expect(after.version).toBe(before.version);
+      expect(after.version).toBe(before.version + 1);
       expect(after.tagUpdatedAt).not.toBeNull();
       expect(await readMarkTagIds(markId)).toEqual([nextPrimary, extra].sort((a, b) => a - b));
     });
@@ -667,21 +667,23 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('tag handlers over Postgres', (
       );
     });
 
-    it('writes the tag set of a soft-deleted mark, matching upstream save behavior', async () => {
+    it('answers 404 for a soft-deleted mark, like marks.updateTags (DA-08-06)', async () => {
       const primary = await seedTag(workspaceId, 'Idea');
       const extra = await seedTag(workspaceId, 'Extra');
       const markId = await seedMark(workspaceId, primary, { deleted: true });
       await seedLinks(workspaceId, markId, [primary]);
 
-      const result = await run(marksSaveTagIds.handle, {
-        kind: 'marks.saveTagIds',
-        id: markId,
-        tagId: primary,
-        tagIds: [primary, extra],
-      });
-
-      expect(result.affected).toBe(1);
-      expect(await readMarkTagIds(markId)).toEqual([primary, extra].sort((a, b) => a - b));
+      await expectApiErrorAsync(
+        run(marksSaveTagIds.handle, {
+          kind: 'marks.saveTagIds',
+          id: markId,
+          tagId: primary,
+          tagIds: [primary, extra],
+        }),
+        404,
+        'not_found',
+      );
+      expect(await readMarkTagIds(markId)).toEqual([primary]);
     });
   });
 });
