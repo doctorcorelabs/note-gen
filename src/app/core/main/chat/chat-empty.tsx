@@ -13,27 +13,8 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import emitter from '@/lib/emitter'
-import dayjs from 'dayjs'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import 'dayjs/locale/zh-cn'
-import 'dayjs/locale/en'
-import 'dayjs/locale/ja'
-import 'dayjs/locale/pt-br'
-import 'dayjs/locale/de'
+import { formatRelativeTime } from '@/lib/dayjs-locale'
 import useSettingStore from '@/stores/setting'
-
-// 初始化 dayjs 插件
-dayjs.extend(relativeTime)
-
-// 格式化相对时间
-function formatRelativeTime(timestamp: number, locale: string): string {
-  let dayjsLocale = 'en'
-  if (locale === '简体中文' || locale === 'zh') dayjsLocale = 'zh-cn'
-  else if (locale === '日本語' || locale === 'ja') dayjsLocale = 'ja'
-  else if (locale === 'Português' || locale === 'pt-BR') dayjsLocale = 'pt-br'
-  else if (locale === 'Deutsch' || locale === 'de') dayjsLocale = 'de'
-  return dayjs(timestamp).locale(dayjsLocale).fromNow()
-}
 
 export default function ChatEmpty() {
   const t = useTranslations('record.chat.empty')
@@ -49,9 +30,9 @@ export default function ChatEmpty() {
 
   // 快速 prompt 模板 - 默认模板
   const quickPrompts = useMemo(() => [
-    { id: 1, icon: <FileEdit className="w-4 h-4" />, text: t('quickPrompts.writeNote') || 'Help me write a note' },
-    { id: 2, icon: <FileText className="w-4 h-4" />, text: t('quickPrompts.summarize') || 'Help me summarize this content' },
-    { id: 3, icon: <Lightbulb className="w-4 h-4" />, text: t('quickPrompts.brainstorm') || 'Help me brainstorm some ideas' },
+    { id: 1, icon: <FileEdit className="w-4 h-4" />, text: t('quickPrompts.writeNote') },
+    { id: 2, icon: <FileText className="w-4 h-4" />, text: t('quickPrompts.summarize') },
+    { id: 3, icon: <Lightbulb className="w-4 h-4" />, text: t('quickPrompts.brainstorm') },
   ], [t])
 
   const handleQuickPrompt = (prompt: string) => {
@@ -131,7 +112,7 @@ export default function ChatEmpty() {
 
         {/* Quick Prompts */}
         <div className="space-y-2">
-          <p className="text-xs text-muted-foreground px-1">{t('quickPrompts.title') || 'Quick start'}</p>
+          <p className="text-xs text-muted-foreground px-1">{t('quickPrompts.title')}</p>
           {quickPrompts.map((prompt) => (
             <button
               type="button"

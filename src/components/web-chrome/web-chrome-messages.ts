@@ -7,17 +7,15 @@ import { useMessages } from 'next-intl'
 import { getFeatureFlag, WEB_FEATURE_IDS, type WebFeatureId } from './feature-flags'
 
 /**
- * Proposed message catalog keys for web chrome strings.
+ * Message catalog keys for web chrome strings (DA-16-02, G-F2-6 W8).
  *
- * These keys are PROPOSALS ONLY. They are not present in messages/*.json
- * and this module never edits the catalogs. The catalog owner adds each key
- * to en.json and zh.json (and keeps the two catalogs parallel) in a separate
- * change; once a key exists, resolveCatalogText finds it and the translated
- * string renders automatically. Until then, the English fallback text from
- * feature-flags.ts renders. Four label keys below reuse keys that already
- * exist in the catalog (navigation.chat, navigation.canvases, wiki.title,
- * settings.plugins.title); the rest are new proposals under the webChrome
- * namespace.
+ * These keys live in messages/en.json and messages/zh.json (added
+ * symmetrically with the English fallback text from feature-flags.ts
+ * as the en value); once a key exists, resolveCatalogText finds it and
+ * the translated string renders automatically. This module never edits
+ * the catalogs. Four label keys below reuse keys that already exist in
+ * the catalog (navigation.chat, navigation.canvases, wiki.title,
+ * settings.plugins.title); the rest are under the webChrome namespace.
  */
 export const PROPOSED_WEB_CHROME_MESSAGE_KEYS: readonly string[] = [
   'webChrome.aiChat.unavailable',

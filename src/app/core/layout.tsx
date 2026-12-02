@@ -7,12 +7,7 @@ import { CloseBehaviorGuard } from "@/components/close-behavior-guard"
 import useSettingStore from "@/stores/setting"
 import { useEffect, useRef, useState } from "react";
 import { getSqlAdapter, initAllDatabases } from "@/db"
-import dayjs from "dayjs"
-import zh from "dayjs/locale/zh-cn";
-import en from "dayjs/locale/en";
-import de from "dayjs/locale/de";
-import ja from "dayjs/locale/ja";
-import ptBR from "dayjs/locale/pt-br";
+import { applyDayjsLocale } from "@/lib/dayjs-locale"
 import { useI18n } from "@/hooks/useI18n"
 import useVectorStore from "@/stores/vector"
 import useImageStore from "@/stores/imageHosting"
@@ -517,25 +512,7 @@ export default function RootLayout({
   }, [customThemeColors])
 
   useEffect(() => {
-    switch (currentLocale) {
-      case 'zh':
-        dayjs.locale(zh);
-        break;
-      case 'en':
-        dayjs.locale(en);
-        break;
-      case 'de':
-        dayjs.locale(de);
-        break;
-      case 'ja':
-        dayjs.locale(ja);
-        break;
-      case 'pt-BR':
-        dayjs.locale(ptBR);
-        break;
-      default:
-        break;
-    }
+    applyDayjsLocale(currentLocale)
   }, [currentLocale])
 
   // 禁用浏览器后退快捷键（Backspace）和添加搜索快捷键（Cmd/Ctrl+F）

@@ -165,7 +165,7 @@ export function UnsupportedFile({ filePath }: UnsupportedFileProps) {
   title={fullPath || filePath}
   onClick={async () => {
     await navigator.clipboard.writeText(fullPath || filePath)
-    toast({ title: t('pathCopied') || 'Path copied' })
+    toast({ title: t('pathCopied') })
   }}
 >
   {fullPath || filePath}

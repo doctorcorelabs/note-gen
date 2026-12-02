@@ -1,0 +1,57 @@
+[
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 188,
+    "match": "t('common.cancel') || 'Cancel'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 189,
+    "match": "t('common.confirm') || 'Confirm'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 253,
+    "match": "t('common.cancel') || 'Cancel'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 254,
+    "match": "t('common.confirm') || 'Confirm'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 283,
+    "match": "t('settings.template.editTemplate') || 'Edit Template'}"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 330,
+    "match": "t('common.cancel') || 'Cancel'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 331,
+    "match": "t('common.confirm') || 'Confirm'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 340,
+    "match": "t('settings.template.editTemplate') || 'Edit Template'}"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 387,
+    "match": "t('common.cancel') || 'Cancel'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 388,
+    "match": "t('common.confirm') || 'Confirm'}</Button>"
+  },
+  {
+    "file": "src/app/core/setting/template/setting-template.tsx",
+    "line": 425,
+    "match": "t('settings.template.noContent') || 'No content'}"
+  }
+]

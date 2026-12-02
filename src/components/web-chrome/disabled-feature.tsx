@@ -4,6 +4,7 @@
 'use client'
 
 import { useCallback, type ReactNode } from 'react'
+import { useTranslations } from 'next-intl'
 import { CircleSlash } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
@@ -60,12 +61,13 @@ export function DisabledFeature({
 }: DisabledFeatureProps) {
   const { enabled, flag } = useFeatureFlag(feature)
   const text = useFeatureText(feature)
+  const t = useTranslations('webChrome')
 
   if (enabled) return null
 
   const heading = title ?? text.label
   const body = message ?? text.message
-  const phaseNote = flag.targetPhase === 'None' ? null : `Planned for ${flag.targetPhase}.`
+  const phaseNote = flag.targetPhase === 'None' ? null : t('plannedFor', { phase: flag.targetPhase })
 
   if (variant === 'inline') {
     return (

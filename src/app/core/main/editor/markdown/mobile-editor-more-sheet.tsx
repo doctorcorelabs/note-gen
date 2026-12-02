@@ -93,6 +93,7 @@ export function MobileEditorMoreSheet({
   onSubmitCustomAiInstruction,
   onAction,
 }: MobileEditorMoreSheetProps) {
+  const t = useTranslations('editor.mobile.sheet')
   const colorLabel = useTranslations('editor.bubbleMenu.colors')
   const userErrorMessage = useUserErrorMessage()
   const contributions = usePluginEditorCommands('mobile/writing/overflow', editor)
@@ -110,49 +111,49 @@ export function MobileEditorMoreSheet({
   }
 
   const titleMap: Record<Exclude<MobileSheetMode, null>, string> = {
-    insert: 'Insert content',
-    format: 'Text format',
-    ai: 'AI processing',
-    'ai-write': 'AI writing',
-    'ai-custom': 'Custom AI',
-    'mobile-more': 'More writing tools',
-    'image-src': 'Edit image URL',
-    'image-alt': 'Edit image description',
-    'table-align': 'Table alignment',
-    'table-more': 'More table actions',
+    insert: t('insert'),
+    format: t('format'),
+    ai: t('ai'),
+    'ai-write': t('aiWrite'),
+    'ai-custom': t('aiCustom'),
+    'mobile-more': t('mobileMore'),
+    'image-src': t('imageSrc'),
+    'image-alt': t('imageAlt'),
+    'table-align': t('tableAlign'),
+    'table-more': t('tableMore'),
   }
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
       <DrawerContent className="max-h-[80vh]">
         <DrawerHeader>
-          <DrawerTitle>{mode ? titleMap[mode] : 'More actions'}</DrawerTitle>
+          <DrawerTitle>{mode ? titleMap[mode] : t('moreActions')}</DrawerTitle>
         </DrawerHeader>
 
         <div className="flex flex-col gap-3 overflow-y-auto px-4 pb-6">
           {mode === 'insert' && (
             <>
-              <ActionButton label="Heading" description="Insert or switch to a level-2 heading" onClick={() => onAction('insert-heading-2')} />
-              <ActionButton label="Bulleted list" onClick={() => onAction('insert-bullet-list')} />
-              <ActionButton label="Ordered list" onClick={() => onAction('insert-ordered-list')} />
-              <ActionButton label="Task list" onClick={() => onAction('insert-task-list')} />
-              <ActionButton label="Quote" onClick={() => onAction('insert-blockquote')} />
-              <ActionButton label="Code block" onClick={() => onAction('insert-code-block')} />
-              <ActionButton label="Divider" onClick={() => onAction('insert-horizontal-rule')} />
-              <ActionButton label="Image" description="Choose a local image to insert at the current cursor position" onClick={() => onAction('insert-image')} />
-              <ActionButton label="Table" onClick={() => onAction('insert-table')} />
+              <ActionButton label={t('heading')} description={t('headingDescription')} onClick={() => onAction('insert-heading-2')} />
+              <ActionButton label={t('bulletList')} onClick={() => onAction('insert-bullet-list')} />
+              <ActionButton label={t('orderedList')} onClick={() => onAction('insert-ordered-list')} />
+              <ActionButton label={t('taskList')} onClick={() => onAction('insert-task-list')} />
+              <ActionButton label={t('blockquote')} onClick={() => onAction('insert-blockquote')} />
+              <ActionButton label={t('codeBlock')} onClick={() => onAction('insert-code-block')} />
+              <ActionButton label={t('horizontalRule')} onClick={() => onAction('insert-horizontal-rule')} />
+              <ActionButton label={t('image')} description={t('imageDescription')} onClick={() => onAction('insert-image')} />
+              <ActionButton label={t('table')} onClick={() => onAction('insert-table')} />
             </>
           )}
 
           {mode === 'format' && (
             <>
-              <ActionButton label="Body text" onClick={() => onAction('format-paragraph')} />
-              <ActionButton label="Heading 1" onClick={() => onAction('format-heading-1')} />
-              <ActionButton label="Heading 2" onClick={() => onAction('format-heading-2')} />
-              <ActionButton label="Heading 3" onClick={() => onAction('format-heading-3')} />
-              <ActionButton label="Bold" onClick={() => onAction('format-bold')} />
-              <ActionButton label="Italic" onClick={() => onAction('format-italic')} />
-              <ActionButton label="Highlight" onClick={() => onAction('format-highlight')} />
+              <ActionButton label={t('paragraph')} onClick={() => onAction('format-paragraph')} />
+              <ActionButton label={t('heading1')} onClick={() => onAction('format-heading-1')} />
+              <ActionButton label={t('heading2')} onClick={() => onAction('format-heading-2')} />
+              <ActionButton label={t('heading3')} onClick={() => onAction('format-heading-3')} />
+              <ActionButton label={t('bold')} onClick={() => onAction('format-bold')} />
+              <ActionButton label={t('italic')} onClick={() => onAction('format-italic')} />
+              <ActionButton label={t('highlight')} onClick={() => onAction('format-highlight')} />
               {(['text-color', 'highlight-color'] as const).map(kind => (
                 <FieldSet key={kind} className="gap-2">
                   <FieldLegend>{colorLabel(kind === 'text-color' ? 'text' : 'highlight')}</FieldLegend>
@@ -172,25 +173,25 @@ export function MobileEditorMoreSheet({
 
           {mode === 'ai' && (
             <>
-              <ActionButton label="Polish selected text" onClick={() => onAction('ai-polish')} />
-              <ActionButton label="Condense selected text" onClick={() => onAction('ai-concise')} />
-              <ActionButton label="Expand selected text" onClick={() => onAction('ai-expand')} />
+              <ActionButton label={t('polish')} onClick={() => onAction('ai-polish')} />
+              <ActionButton label={t('concise')} onClick={() => onAction('ai-concise')} />
+              <ActionButton label={t('expand')} onClick={() => onAction('ai-expand')} />
             </>
           )}
 
           {mode === 'ai-write' && (
             <>
-              <ActionButton label="Continue writing" description="Continue writing from the content around the cursor" onClick={() => onAction('ai-continue')} />
-              <ActionButton label="Generate section" description="Add a complete paragraph at the current position" onClick={() => onAction('ai-generate-section')} />
-              <ActionButton label="Summarize document" description="Generate a summary from the current note" onClick={() => onAction('ai-generate-summary')} />
+              <ActionButton label={t('continueWriting')} description={t('continueDescription')} onClick={() => onAction('ai-continue')} />
+              <ActionButton label={t('generateSection')} description={t('generateSectionDescription')} onClick={() => onAction('ai-generate-section')} />
+              <ActionButton label={t('summarize')} description={t('summarizeDescription')} onClick={() => onAction('ai-generate-summary')} />
               <Textarea
                 value={customAiInstruction}
                 onChange={(event) => onCustomAiInstructionChange(event.target.value)}
-                placeholder="Enter a custom AI instruction, e.g., organize into meeting notes"
+                placeholder={t('customInstructionPlaceholder')}
                 rows={3}
                 maxRows={8}
               />
-              <Button onClick={onSubmitCustomAiInstruction}>Run custom instruction</Button>
+              <Button onClick={onSubmitCustomAiInstruction}>{t('runCustomInstruction')}</Button>
             </>
           )}
 
@@ -199,22 +200,22 @@ export function MobileEditorMoreSheet({
               <Textarea
                 value={customAiInstruction}
                 onChange={(event) => onCustomAiInstructionChange(event.target.value)}
-                placeholder="Enter a custom AI instruction, e.g., organize into meeting notes"
+                placeholder={t('customInstructionPlaceholder')}
                 rows={3}
                 maxRows={8}
               />
-              <Button onClick={onSubmitCustomAiInstruction}>Run custom instruction</Button>
+              <Button onClick={onSubmitCustomAiInstruction}>{t('runCustomInstruction')}</Button>
             </>
           )}
 
           {mode === 'mobile-more' && (
             <>
-              <ActionButton label="Text format" onClick={() => onAction('open-format-sheet')} />
-              <ActionButton label="Search and replace" onClick={() => onAction('open-search-replace')} />
-              <ActionButton label="Outline" onClick={() => onAction('toggle-outline')} />
-              <ActionButton label="Inline formula" onClick={() => onAction('insert-inline-math')} />
-              <ActionButton label="Block formula" onClick={() => onAction('insert-block-math')} />
-              <ActionButton label="Mermaid diagram" onClick={() => onAction('insert-mermaid')} />
+              <ActionButton label={t('format')} onClick={() => onAction('open-format-sheet')} />
+              <ActionButton label={t('searchReplace')} onClick={() => onAction('open-search-replace')} />
+              <ActionButton label={t('outline')} onClick={() => onAction('toggle-outline')} />
+              <ActionButton label={t('inlineMath')} onClick={() => onAction('insert-inline-math')} />
+              <ActionButton label={t('blockMath')} onClick={() => onAction('insert-block-math')} />
+              <ActionButton label={t('mermaid')} onClick={() => onAction('insert-mermaid')} />
               {pluginCommands.map((command) => (
                 <ActionButton
                   key={command.id}
@@ -230,35 +231,35 @@ export function MobileEditorMoreSheet({
 
           {mode === 'image-src' && (
             <>
-              <Input value={imageSrc} onChange={(event) => onImageSrcChange(event.target.value)} placeholder="Enter the image URL" />
-              <Button onClick={onSubmitImageSrc}>Save URL</Button>
+              <Input value={imageSrc} onChange={(event) => onImageSrcChange(event.target.value)} placeholder={t('imageSrcPlaceholder')} />
+              <Button onClick={onSubmitImageSrc}>{t('saveAddress')}</Button>
             </>
           )}
 
           {mode === 'image-alt' && (
             <>
-              <Input value={imageAlt} onChange={(event) => onImageAltChange(event.target.value)} placeholder="Enter the image description" />
-              <Button onClick={onSubmitImageAlt}>Save description</Button>
+              <Input value={imageAlt} onChange={(event) => onImageAltChange(event.target.value)} placeholder={t('imageAltPlaceholder')} />
+              <Button onClick={onSubmitImageAlt}>{t('saveDescription')}</Button>
             </>
           )}
 
           {mode === 'table-align' && (
             <>
-              <ActionButton label="Align left" onClick={() => onAction('align-left')} />
-              <ActionButton label="Center" onClick={() => onAction('align-center')} />
-              <ActionButton label="Align right" onClick={() => onAction('align-right')} />
+              <ActionButton label={t('alignLeft')} onClick={() => onAction('align-left')} />
+              <ActionButton label={t('alignCenter')} onClick={() => onAction('align-center')} />
+              <ActionButton label={t('alignRight')} onClick={() => onAction('align-right')} />
             </>
           )}
 
           {mode === 'table-more' && (
             <>
-              <ActionButton label="Insert row above" onClick={() => onAction('add-row-before')} />
-              <ActionButton label="Insert row below" onClick={() => onAction('add-row-after')} />
-              <ActionButton label="Insert column left" onClick={() => onAction('add-column-before')} />
-              <ActionButton label="Insert column right" onClick={() => onAction('add-column-after')} />
-              <ActionButton label="Delete current row" onClick={() => onAction('delete-row')} destructive />
-              <ActionButton label="Delete current column" onClick={() => onAction('delete-column')} destructive />
-              <ActionButton label="Delete entire table" onClick={() => onAction('delete-table')} destructive />
+              <ActionButton label={t('addRowBefore')} onClick={() => onAction('add-row-before')} />
+              <ActionButton label={t('addRowAfter')} onClick={() => onAction('add-row-after')} />
+              <ActionButton label={t('addColumnBefore')} onClick={() => onAction('add-column-before')} />
+              <ActionButton label={t('addColumnAfter')} onClick={() => onAction('add-column-after')} />
+              <ActionButton label={t('deleteRow')} onClick={() => onAction('delete-row')} destructive />
+              <ActionButton label={t('deleteColumn')} onClick={() => onAction('delete-column')} destructive />
+              <ActionButton label={t('deleteTable')} onClick={() => onAction('delete-table')} destructive />
             </>
           )}
         </div>

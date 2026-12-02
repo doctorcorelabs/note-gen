@@ -3,6 +3,7 @@
 import { Editor } from '@tiptap/react'
 import { Copy, FileCode, FileJson, FileText } from 'lucide-react'
 import { useCallback, useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
 import useArticleStore from '@/stores/article'
 import { markdownToPlainText } from '@/lib/markdown-to-plain-text'
@@ -23,6 +24,7 @@ interface CopyButtonProps {
 type CopyFormat = 'markdown' | 'html' | 'json' | 'text'
 
 export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
+  const t = useTranslations('article.editor')
   const [isOpen, setIsOpen] = useState(false)
   const [copying, setCopying] = useState<CopyFormat | null>(null)
 
@@ -37,20 +39,20 @@ export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
         : getContent
       await navigator.clipboard.writeText(content)
       toast({
-        title: 'Copy Success',
-        description: `Copied as ${format.toUpperCase()} format`
+        title: t('copySuccess'),
+        description: t('copyAsFormat', { format: format.toUpperCase() })
       })
     } catch {
       toast({
-        title: 'Copy Failed',
-        description: 'Unable to copy to the clipboard.',
+        title: t('copyFailed'),
+        description: t('copyFailedDescription'),
         variant: 'destructive'
       })
     } finally {
       setCopying(null)
       setIsOpen(false)
     }
-  }, [])
+  }, [t])
 
   const getCurrentMarkdown = useCallback(
     () => getMarkdown?.() ?? markdown ?? editor.getMarkdown(),
@@ -74,7 +76,7 @@ export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
         const { html, warnings } = await renderMarkdownToHtmlDetailed(getCurrentMarkdown(), sourcePath)
         if (warnings.length > 0) {
           toast({
-            title: 'Copy Success',
+            title: t('copySuccess'),
             description: warnings.map(warning => warning.message).join(' '),
           })
         }
@@ -82,7 +84,7 @@ export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
       },
       'html'
     )
-  }, [copyToClipboard, editor, getCurrentMarkdown, getMarkdown, markdown])
+  }, [copyToClipboard, editor, getCurrentMarkdown, getMarkdown, markdown, t])
 
   const handleCopyJson = useCallback(() => {
     void copyToClipboard(
@@ -108,11 +110,11 @@ export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <DropdownMenuTrigger asChild>
         <button
-          title="Copy"
+          title={t('copyLabel')}
           className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-0"
         >
           <Copy className="size-3" />
-          <span>Copy</span>
+          <span>{t('copyLabel')}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -134,7 +136,7 @@ export function CopyButton({ editor, markdown, getMarkdown }: CopyButtonProps) {
         </DropdownMenuItem>
         <DropdownMenuItem onClick={handleCopyText} disabled={copying !== null}>
           <FileText size={12} />
-          <span>Plain text</span>
+          <span>{t('plainText')}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
