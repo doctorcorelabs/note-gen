@@ -153,5 +153,11 @@ export const activityEvents = pgTable(
       .on(t.workspaceId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
     index('activity_events_workspace_created_idx').on(t.workspaceId, desc(t.createdAt)),
+    // DA-07-11: value set from ActivitySource in
+    // src/services/db/activity-insert.ts (validated in code, SOURCES list).
+    check(
+      'activity_events_source_check',
+      sql`${t.source} IN ('record', 'chat', 'writing', 'canvas')`,
+    ),
   ],
 );

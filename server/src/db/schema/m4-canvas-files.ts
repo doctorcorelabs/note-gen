@@ -140,5 +140,9 @@ export const imageAnalysisCache = pgTable(
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.cacheKey] }),
     index('image_analysis_cache_workspace_hash_idx').on(t.workspaceId, t.imageHash, desc(t.updatedAt)),
+    // DA-07-11: image dimensions in pixels, never negative. Both
+    // columns are nullable-safe: a CHECK on NULL passes.
+    check('image_analysis_cache_width_check', sql`${t.width} >= 0`),
+    check('image_analysis_cache_height_check', sql`${t.height} >= 0`),
   ],
 );

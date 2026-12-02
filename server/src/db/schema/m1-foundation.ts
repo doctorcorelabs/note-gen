@@ -123,9 +123,22 @@ export const sessions = pgTable(
     uniqueIndex('sessions_session_hash_key').on(t.sessionHash),
     index('sessions_user_created_idx').on(t.userId, t.createdAt),
     index('sessions_absolute_expires_idx').on(t.absoluteExpiresAt),
+    // DA-07-11: copy of users.credential_epoch, same non-negative class.
+    check('sessions_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
   ],
 );
 
+// DA-07-08: owner/member invariant. The database cannot enforce it:
+// (a) every workspace's owner_user_id must have a workspace_members
+// row; (b) no member row may carry role 'owner' for a user who is not
+// the workspace's owner_user_id; (c) every workspace must have an
+// owner member row. The single production write path is the setup
+// transaction in server/src/auth/store.ts (createFirstAccount), which
+// inserts the user, the workspace, and the owner member row in one
+// transaction, and the regression test in
+// server/test/auth/setup-invariants.spec.ts pins both the single
+// write path and the three invariants. Do not add a trigger: V1-03
+// section 1.3 moves trigger behavior to the service layer.
 export const workspaces = pgTable(
   'workspaces',
   {
@@ -142,7 +155,12 @@ export const workspaces = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [index('workspaces_owner_user_id_idx').on(t.ownerUserId)],
+  (t) => [
+    index('workspaces_owner_user_id_idx').on(t.ownerUserId),
+    // DA-07-11: a quota is a byte count, never negative. The CHECK on
+    // NULL passes, so it only constrains rows that carry a quota.
+    check('workspaces_storage_quota_bytes_check', sql`${t.storageQuotaBytes} >= 0`),
+  ],
 );
 
 export const workspaceMembers = pgTable(
@@ -180,12 +198,19 @@ export const settings = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.key] })],
 );
 
-export const settingRevisions = pgTable('setting_revisions', {
-  userId: uuid('user_id')
-    .primaryKey()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  revision: bigint('revision', { mode: 'number' }).notNull().default(0),
-});
+export const settingRevisions = pgTable(
+  'setting_revisions',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    revision: bigint('revision', { mode: 'number' }).notNull().default(0),
+  },
+  (t) => [
+    // DA-07-11: a revision counter, never negative.
+    check('setting_revisions_revision_check', sql`${t.revision} >= 0`),
+  ],
+);
 
 export const secrets = pgTable(
   'secrets',
@@ -208,6 +233,9 @@ export const secrets = pgTable(
     // codebase (SECRET_KIND_AI_PROVIDER, src/services/settings/crypto-seam.ts).
     // Adding a new kind requires amending this CHECK by migration.
     check('secrets_kind_check', sql`${t.kind} = 'ai_provider'`),
+    // DA-07-11: key versions come from readUInt32BE (lib/crypto/envelope.ts),
+    // so they are unsigned; a negative version can never be produced.
+    check('secrets_key_version_check', sql`${t.keyVersion} >= 0`),
   ],
 );
 
@@ -259,5 +287,10 @@ export const idempotencyKeys = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
   },
-  (t) => [uniqueIndex('idempotency_keys_user_scope_key').on(t.userId, t.scope, t.key)],
+  (t) => [
+    uniqueIndex('idempotency_keys_user_scope_key').on(t.userId, t.scope, t.key),
+    // DA-07-11: written from a real HTTP response status
+    // (services/workspace/write-idempotency.ts, settings-service.ts seed 200).
+    check('idempotency_keys_response_status_check', sql`${t.responseStatus} BETWEEN 100 AND 599`),
+  ],
 );

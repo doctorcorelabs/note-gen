@@ -13,10 +13,11 @@
 // constraint: V1-03 assumption A4 records them as unverified, and the
 // service layer validates them instead.
 
-import { desc } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -46,7 +47,14 @@ export const conversations = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [index('conversations_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt))],
+  (t) => [
+    index('conversations_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt)),
+    // DA-07-11: message_count is a denormalized counter maintained in
+    // the message-write transaction; version is a revision counter.
+    // Neither is ever negative.
+    check('conversations_message_count_check', sql`${t.messageCount} >= 0`),
+    check('conversations_version_check', sql`${t.version} >= 0`),
+  ],
 );
 
 export const chatMessages = pgTable(
@@ -85,6 +93,10 @@ export const chatMessages = pgTable(
   (t) => [
     index('chat_messages_workspace_conversation_idx').on(t.workspaceId, t.conversationId, t.id),
     index('chat_messages_workspace_tag_idx').on(t.workspaceId, t.tagId, t.id),
+    // DA-07-11: token/message counts of the condensed original, never
+    // negative. Both columns are nullable-safe: a CHECK on NULL passes.
+    check('chat_messages_original_token_count_check', sql`${t.originalTokenCount} >= 0`),
+    check('chat_messages_original_message_count_check', sql`${t.originalMessageCount} >= 0`),
   ],
 );
 
@@ -115,5 +127,20 @@ export const conversationCompactions = pgTable(
   },
   (t) => [
     index('conversation_compactions_workspace_idx').on(t.workspaceId, t.conversationId, desc(t.revision)),
+    // DA-07-11: token counts, prompt version, revision, and pruned
+    // counts are counters, never negative.
+    check('conversation_compactions_source_token_count_check', sql`${t.sourceTokenCount} >= 0`),
+    check('conversation_compactions_summary_token_count_check', sql`${t.summaryTokenCount} >= 0`),
+    check('conversation_compactions_prompt_version_check', sql`${t.promptVersion} >= 0`),
+    check('conversation_compactions_revision_check', sql`${t.revision} >= 0`),
+    check('conversation_compactions_retained_turn_count_check', sql`${t.retainedTurnCount} >= 0`),
+    check(
+      'conversation_compactions_pruned_tool_result_count_check',
+      sql`${t.prunedToolResultCount} >= 0`,
+    ),
+    check(
+      'conversation_compactions_pruned_tool_token_count_check',
+      sql`${t.prunedToolTokenCount} >= 0`,
+    ),
   ],
 );

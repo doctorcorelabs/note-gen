@@ -28,9 +28,32 @@
 //                      each write step runs in its own transaction and
 //                      touches only rows not yet migrated, so a rerun
 //                      is a safe no-op. Run it with no application
-//                      traffic: it deletes every sessions row, because
-//                      pre-M8 sessions cannot gain a CSRF hash or an
-//                      epoch copy from their old rows.
+//                      traffic: it deletes pre-M8 sessions (rows with
+//                      a NULL csrf_token_hash), because pre-M8 sessions
+//                      cannot gain a CSRF hash or an epoch copy from
+//                      their old rows.
+//
+// Known data loss, acknowledged explicitly (DA-07-16). Backfill over
+// a database with pre-M8 rows loses four things, and none of them is
+// recoverable from the new schema:
+//   1. Old TOTP secrets (step 1): users.totp_secret is dropped in
+//      0003 and no secret is migrated to totp_credentials; step 1
+//      sets totp_enabled = false for every account. Affected users
+//      must enroll TOTP again; the count is reported as
+//      totp_secret_accounts.
+//   2. Old audit subjects (step 3): the old user_id subject is left
+//      NULL on every pre-M8 audit row; only the actor survives.
+//      "Events about account X" for pre-M8 history is gone.
+//   3. Sessions (step 4): only rows with a NULL csrf_token_hash are
+//      deleted, which is exactly the pre-M8 set; sessions the new
+//      code created after expand carry a hash and survive.
+//   4. Device rows (migration 0004): the devices table is dropped
+//      with no move; pre-M8 device history has no counterpart in
+//      the new schema (only the device_label string on sessions).
+// These losses are NOL on the live empty database (AD-13: 0 users
+// before setup, so the preflight no-op path applies, not backfill).
+// Run backfill over a database with rows only after the coordinator
+// has acknowledged this list.
 //   make-expand-folder <dest>
 //                      Builds a copy of server/drizzle/ trimmed to the
 //                      0000 + 0001 entries, for stopping the migrator
@@ -309,10 +332,23 @@ async function runBackfill() {
 
     // Step 4: session invalidation. Pre-M8 sessions cannot gain a
     // CSRF hash or an epoch copy; users sign in again after M8.
+    // DA-07-16: delete only rows with a NULL csrf_token_hash. The
+    // expand migration adds that column nullable (0001), so NULL marks
+    // exactly the pre-M8 set; a session the new code created after
+    // expand carries a hash and survives even if application traffic
+    // runs during backfill.
     const sessionsDeleted = await sql.begin(async (tx) => {
-      const rows = await tx.unsafe(`DELETE FROM "public"."sessions"`);
+      const rows = await tx.unsafe(
+        `DELETE FROM "public"."sessions" WHERE "csrf_token_hash" IS NULL`,
+      );
       return Number(rows.count);
     });
+    const sessionsOld = await sql`
+      SELECT COUNT(*)::bigint AS n FROM "public"."sessions" WHERE "csrf_token_hash" IS NULL`;
+    if (Number(sessionsOld[0].n) > 0) {
+      failClosed('verify-sessions', `pre-M8 sessions remain=${sessionsOld[0].n}.`);
+    }
+    const sessionsKept = await countRows(sql, 'sessions');
 
     // Step 5: token no-op verification (no copy is ever written).
     const tokensAfter = await countRows(sql, 'api_tokens');
@@ -330,6 +366,7 @@ async function runBackfill() {
       'M8-PROCEDURE mode=backfill result=ok ' +
         `users_moved=${usersMoved} workspaces_moved=${workspacesMoved} ` +
         `audit_folded=${auditMoved} sessions_deleted=${sessionsDeleted} ` +
+        `sessions_kept=${sessionsKept} ` +
         `api_tokens=${tokensAfter} totp_secret_accounts=${totpSecretCount} ` +
         `audit_rows=${auditAfter}`,
     );

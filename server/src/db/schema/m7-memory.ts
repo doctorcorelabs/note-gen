@@ -99,6 +99,13 @@ export const memories = pgTable(
       sql`${t.embeddingDimensions} > 0`,
     ),
     check('memories_access_count_check', sql`${t.accessCount} >= 0`),
+    // DA-07-11: value set from MemoryRow in
+    // src/services/db/memories-get.ts and memories-list.ts
+    // ('ready' | 'pending' | 'failed').
+    check(
+      'memories_indexing_status_check',
+      sql`${t.indexingStatus} IN ('ready', 'pending', 'failed')`,
+    ),
     index('memories_workspace_category_idx').on(t.workspaceId, t.category),
     index('memories_workspace_access_idx').on(t.workspaceId, t.accessCount),
     index('memories_workspace_scope_idx').on(t.workspaceId, t.scopeType, t.scopeId, t.status),
@@ -134,21 +141,34 @@ export const memoryJobs = pgTable(
       t.revision,
     ),
     index('memory_jobs_workspace_status_idx').on(t.workspaceId, t.status, t.updatedAt),
+    // DA-07-11: revision and attempt_count are counters, never
+    // negative. No CHECK on status: no service code writes memory_jobs
+    // yet, so no value set exists in code to mirror; the status set is
+    // defined when the memory job worker lands.
+    check('memory_jobs_revision_check', sql`${t.revision} >= 0`),
+    check('memory_jobs_attempt_count_check', sql`${t.attemptCount} >= 0`),
   ],
 );
 
-export const memoryPolicies = pgTable('memory_policies', {
-  // One row per user. Replaces the upstream singleton row with id 1.
-  userId: uuid('user_id')
-    .primaryKey()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  useMemories: boolean('use_memories').notNull().default(true),
-  generateMemories: boolean('generate_memories').notNull().default(true),
-  excludeExternalContext: boolean('exclude_external_context').notNull().default(true),
-  generationStartedAt: timestamp('generation_started_at', { withTimezone: true, mode: 'date' }),
-  defaultsVersion: integer('defaults_version').notNull().default(0),
-  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
-    .notNull()
-    .defaultNow()
-    .$onUpdate(() => new Date()),
-});
+export const memoryPolicies = pgTable(
+  'memory_policies',
+  {
+    // One row per user. Replaces the upstream singleton row with id 1.
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    useMemories: boolean('use_memories').notNull().default(true),
+    generateMemories: boolean('generate_memories').notNull().default(true),
+    excludeExternalContext: boolean('exclude_external_context').notNull().default(true),
+    generationStartedAt: timestamp('generation_started_at', { withTimezone: true, mode: 'date' }),
+    defaultsVersion: integer('defaults_version').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [
+    // DA-07-11: a defaults version counter, never negative.
+    check('memory_policies_defaults_version_check', sql`${t.defaultsVersion} >= 0`),
+  ],
+);

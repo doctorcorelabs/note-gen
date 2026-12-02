@@ -184,7 +184,6 @@ export class FakeAuthStore implements AuthStore {
       createdAt: input.createdAt,
       lastSeenAt: input.lastSeenAt ?? input.createdAt,
       absoluteExpiresAt: input.absoluteExpiresAt,
-      revokedAt: null,
       stepUpAt: input.stepUpAt,
     };
     this.sessions.set(row.id, row);

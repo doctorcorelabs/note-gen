@@ -50,6 +50,15 @@ export const agentTokens = pgTable(
     last4: text('last4').notNull(),
     name: text('name').notNull(),
     scopes: text('scopes').array().notNull().default([]),
+    // DA-07-12: a UUID array carries no foreign key. Deleting a
+    // workspace (no delete endpoint exists in the MVP) would not clean
+    // its id out of this array, so an agent token could keep carrying
+    // the scope of a workspace that no longer exists. Decide when the
+    // agent-token endpoint is built: a junction table
+    // agent_token_workspaces with a cascade FK, or scope validation in
+    // code that filters out vanished workspace ids on every
+    // verification and cleans them opportunistically. Do not rely on
+    // the array as-is without one of those two mechanisms.
     workspaceIds: uuid('workspace_ids').array().notNull().default([]),
     pathPrefixes: text('path_prefixes').array(),
     credentialEpoch: integer('credential_epoch').notNull(),
@@ -63,22 +72,33 @@ export const agentTokens = pgTable(
     uniqueIndex('agent_tokens_token_hash_key').on(t.tokenHash),
     index('agent_tokens_user_created_idx').on(t.userId, t.createdAt),
     index('agent_tokens_expires_idx').on(t.expiresAt),
+    // DA-07-11: copied from users.credential_epoch at issuance, same
+    // non-negative class.
+    check('agent_tokens_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
   ],
 );
 
-export const totpCredentials = pgTable('totp_credentials', {
-  userId: uuid('user_id')
-    .primaryKey()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  // Sealed TOTP secret (AES-256-GCM, base64url of iv + tag +
-  // ciphertext). No plaintext secret column exists.
-  secretSealed: text('secret_sealed').notNull(),
-  keyVersion: integer('key_version').notNull(),
-  lastUsedStep: bigint('last_used_step', { mode: 'number' }),
-  // Filled when enrollment completes, not when the secret is created.
-  enrolledAt: timestamp('enrolled_at', { withTimezone: true, mode: 'date' }).notNull(),
-  verifiedAt: timestamp('verified_at', { withTimezone: true, mode: 'date' }),
-});
+export const totpCredentials = pgTable(
+  'totp_credentials',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Sealed TOTP secret (AES-256-GCM, base64url of iv + tag +
+    // ciphertext). No plaintext secret column exists.
+    secretSealed: text('secret_sealed').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    lastUsedStep: bigint('last_used_step', { mode: 'number' }),
+    // Filled when enrollment completes, not when the secret is created.
+    enrolledAt: timestamp('enrolled_at', { withTimezone: true, mode: 'date' }).notNull(),
+    verifiedAt: timestamp('verified_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [
+    // DA-07-11: key versions come from readUInt32BE
+    // (lib/crypto/envelope.ts), so they are unsigned.
+    check('totp_credentials_key_version_check', sql`${t.keyVersion} >= 0`),
+  ],
+);
 
 // Pending TOTP enrollment stages (DA-02-F03; desain-auth.md section
 // 1.4). One row per account with an unconfirmed stage-1 secret. The
@@ -88,18 +108,26 @@ export const totpCredentials = pgTable('totp_credentials', {
 // the stage into totp_credentials in one transaction; an expired
 // stage is deleted and the live credential, if any, is untouched.
 // Created by migration 0005, not by the M8 expand migration.
-export const totpEnrollmentStages = pgTable('totp_enrollment_stages', {
-  userId: uuid('user_id')
-    .primaryKey()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  // Sealed staged TOTP secret (AES-256-GCM, base64url of iv + tag +
-  // ciphertext), the same sealed form as totp_credentials.
-  secretSealed: text('secret_sealed').notNull(),
-  keyVersion: integer('key_version').notNull(),
-  // When the stage was created. A stage older than 15 minutes is
-  // expired (TOTP_ENROLL_STAGE_MS in services/auth/totp-enroll.ts).
-  stagedAt: timestamp('staged_at', { withTimezone: true, mode: 'date' }).notNull(),
-});
+export const totpEnrollmentStages = pgTable(
+  'totp_enrollment_stages',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Sealed staged TOTP secret (AES-256-GCM, base64url of iv + tag +
+    // ciphertext), the same sealed form as totp_credentials.
+    secretSealed: text('secret_sealed').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    // When the stage was created. A stage older than 15 minutes is
+    // expired (TOTP_ENROLL_STAGE_MS in services/auth/totp-enroll.ts).
+    stagedAt: timestamp('staged_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [
+    // DA-07-11: key versions come from readUInt32BE
+    // (lib/crypto/envelope.ts), so they are unsigned.
+    check('totp_enrollment_stages_key_version_check', sql`${t.keyVersion} >= 0`),
+  ],
+);
 
 export const recoveryCodes = pgTable(
   'recovery_codes',
