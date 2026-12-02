@@ -142,11 +142,11 @@ export async function registerWorkspaceReconcileRoutes(
       const options = parseReconcileBody(request.body);
       const principal = getPrincipal(request);
       if (principal === undefined) {
-        throw ApiError.serviceUnavailable();
+        throw ApiError.unauthenticated();
       }
       const identity = await resolveIdentity(principal);
       if (identity === null) {
-        throw ApiError.serviceUnavailable();
+        throw ApiError.notFound();
       }
       const startedAt = new Date();
       const jobId = createReconcileJobId();
@@ -264,7 +264,12 @@ export async function registerWorkspaceReconcileStatusRoutes(
   app.get(
     RECONCILE_PATH,
     { config: { requiresAuth: true } },
-    async (_request: FastifyRequest, reply: FastifyReply) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-04: status membaca principal seperti handler lain; tanpa
+      // sesi jawab 401, bukan status registry global tanpa pemeriksaan.
+      if (getPrincipal(request) === undefined) {
+        throw ApiError.unauthenticated();
+      }
       reply.send(successEnvelope(computeReconcileStatus(deps.registry)));
     },
   );

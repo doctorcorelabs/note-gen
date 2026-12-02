@@ -190,6 +190,35 @@ describe('marks create and read', () => {
     expect(dataOf<Record<string, unknown>>(second)['id']).toBe(dataOf<Record<string, unknown>>(first)['id']);
   });
 
+  it('retry after the referenced asset was deleted still answers duplicate (DA-04-F05)', async () => {
+    const { app, existingAssets } = await setup();
+    const tagId = await createTag(app, 'Work');
+    const assetKey = 'ast_0123456789abcdef0123456789abcdef';
+    existingAssets.add(assetKey);
+    const first = await createRecord(app, { type: 'image', url: assetKey, tagId, sourceId: 'src-asset' });
+    expect(first.statusCode).toBe(201);
+    existingAssets.delete(assetKey);
+    const retry = await createRecord(app, { type: 'image', url: assetKey, tagId, sourceId: 'src-asset' });
+    expect(retry.statusCode).toBe(200);
+    const data = dataOf<Record<string, unknown>>(retry);
+    expect(data['duplicate']).toBe(true);
+    expect(data['id']).toBe(dataOf<Record<string, unknown>>(first)['id']);
+  });
+
+  it('retry after the referenced tag was deleted still answers duplicate (DA-04-F05)', async () => {
+    const { app, repository } = await setup();
+    const tagId = await createTag(app, 'Work');
+    const otherTagId = await createTag(app, 'Other');
+    const first = await createRecord(app, { type: 'text', content: 'one', tagId, sourceId: 'src-tag' });
+    expect(first.statusCode).toBe(201);
+    await repository.deleteTag(WORKSPACE_ID, tagId, otherTagId);
+    const retry = await createRecord(app, { type: 'text', content: 'two', tagId, sourceId: 'src-tag' });
+    expect(retry.statusCode).toBe(200);
+    const data = dataOf<Record<string, unknown>>(retry);
+    expect(data['duplicate']).toBe(true);
+    expect(data['id']).toBe(dataOf<Record<string, unknown>>(first)['id']);
+  });
+
   it('creates the locked Idea tag as the default save target in an empty workspace', async () => {
     const { app, repository } = await setup();
     const res = await createRecord(app, { type: 'text', content: 'orphan' });

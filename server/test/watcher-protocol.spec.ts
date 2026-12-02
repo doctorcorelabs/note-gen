@@ -503,6 +503,40 @@ describe('EventRingBuffer (desain 9.4)', () => {
     }
   });
 
+  it('replays only the requesting user events when userId is given (DA-22-09)', () => {
+    const buffer = new EventRingBuffer();
+    buffer.append(eventAt(1), 'user-1');
+    buffer.append(eventAt(2), 'user-2');
+    buffer.append(eventAt(3), 'user-1');
+    expect(buffer.replay(0, 'user-1')).toEqual({ outcome: 'ok', events: [eventAt(1), eventAt(3)] });
+    expect(buffer.replay(0, 'user-2')).toEqual({ outcome: 'ok', events: [eventAt(2)] });
+    expect(buffer.replay(0)).toEqual({ outcome: 'ok', events: [eventAt(1), eventAt(2), eventAt(3)] });
+    expect(buffer.replay(1, 'user-2')).toEqual({ outcome: 'ok', events: [eventAt(2)] });
+    expect(buffer.replay(2, 'user-1')).toEqual({ outcome: 'ok', events: [eventAt(3)] });
+    expect(buffer.replay(3, 'user-2')).toEqual({ outcome: 'ok', events: [] });
+  });
+
+  it('hides untagged events from filtered replays (DA-22-09)', () => {
+    const buffer = new EventRingBuffer();
+    buffer.append(eventAt(1));
+    buffer.append(eventAt(2), 'user-1');
+    expect(buffer.replay(0, 'user-1')).toEqual({ outcome: 'ok', events: [eventAt(2)] });
+    expect(buffer.replay(0)).toEqual({ outcome: 'ok', events: [eventAt(1), eventAt(2)] });
+  });
+
+  it('requires resync for a filtered request when the buffer rotated past sinceSeq (DA-22-09)', () => {
+    const buffer = new EventRingBuffer({ capacity: 3 });
+    buffer.append(eventAt(1), 'user-1');
+    buffer.append(eventAt(2), 'user-2');
+    buffer.append(eventAt(3), 'user-1');
+    buffer.append(eventAt(4), 'user-2');
+    buffer.append(eventAt(5), 'user-1');
+    expect(buffer.replay(2, 'user-1')).toEqual({ outcome: 'ok', events: [eventAt(3), eventAt(5)] });
+    expect(buffer.replay(4, 'user-2')).toEqual({ outcome: 'ok', events: [] });
+    expect(buffer.replay(1, 'user-1')).toEqual({ outcome: 'resync-required', lastSeq: 5 });
+    expect(buffer.replay(0, 'user-2')).toEqual({ outcome: 'resync-required', lastSeq: 5 });
+  });
+
   it('requires resync from an empty buffer seeded past sinceSeq (A-W5)', () => {
     const buffer = new EventRingBuffer({ startingSeq: 500 });
     expect(buffer.lastSeq).toBe(500);

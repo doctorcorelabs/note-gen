@@ -671,7 +671,7 @@ describe('POST /api/workspace/reconcile', () => {
     expect(body.error.retryable).toBe(true);
   });
 
-  it('fails closed with 503 when identity cannot be resolved', async () => {
+  it('answers 404 when identity cannot be resolved (DA-05-04)', async () => {
     const root = await makeWorkspace({ 'a.md': 'alpha' });
     const nullResolver: WorkspaceIdentityResolver = async () => null;
     const { app } = await reconcileApp({ workspaceRoot: root, resolver: nullResolver });
@@ -681,10 +681,10 @@ describe('POST /api/workspace/reconcile', () => {
       payload: {},
       headers: AUTHED_HEADERS,
     });
-    expect(response.statusCode).toBe(503);
+    expect(response.statusCode).toBe(404);
     const body = response.json() as ErrorBody;
-    expect(body.error.code).toBe('service_unavailable');
-    expect(body.error.retryable).toBe(true);
+    expect(body.error.code).toBe('not_found');
+    expect(body.error.retryable).toBe(false);
   });
 
   it('answers 401 without a session, 403 for bad origin, and 403 for bad CSRF', async () => {

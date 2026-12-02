@@ -361,10 +361,22 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
       input: CreateRecordInput,
       assetExists: (assetKey: string) => Promise<boolean>,
     ): Promise<CreateMarkResult> {
-      if (ASSET_TYPES.has(input.type) && input.url !== '' && !(await assetExists(input.url))) {
-        throw assetNotFound(input.url);
-      }
       return db.transaction(async (tx) => {
+        // DA-04-F05: cek duplikat sourceId dulu, sebelum cek tag/aset, di
+        // dalam transaksi yang sama; retry identik menjawab 200 duplikat
+        // walau aset/tag aslinya sudah dihapus di antara percobaan.
+        const existing = await tx
+          .select({ id: marks.id })
+          .from(marks)
+          .where(and(eq(marks.workspaceId, workspaceId), eq(marks.sourceId, input.sourceId)))
+          .limit(1);
+        if (existing[0] !== undefined) {
+          const loaded = await loadMark(tx, workspaceId, existing[0].id, false);
+          return { row: toMarkRow(loaded.row, loaded.tagIds), duplicate: true };
+        }
+        if (ASSET_TYPES.has(input.type) && input.url !== '' && !(await assetExists(input.url))) {
+          throw assetNotFound(input.url);
+        }
         let primaryTagId: number;
         let effectiveTagIds: number[];
         if (input.tagId === undefined && input.tagIds === undefined) {
@@ -376,15 +388,6 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
           await assertTagsExist(tx, workspaceId, requested);
           primaryTagId = input.tagId ?? requested[0];
           effectiveTagIds = sortedTagIds(primaryTagId, requested);
-        }
-        const existing = await tx
-          .select({ id: marks.id })
-          .from(marks)
-          .where(and(eq(marks.workspaceId, workspaceId), eq(marks.sourceId, input.sourceId)))
-          .limit(1);
-        if (existing[0] !== undefined) {
-          const loaded = await loadMark(tx, workspaceId, existing[0].id, false);
-          return { row: toMarkRow(loaded.row, loaded.tagIds), duplicate: true };
         }
         const now = new Date();
         const inserted = await tx

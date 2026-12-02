@@ -123,6 +123,24 @@ describe('parseCreateBody', () => {
     expect(parseCreateBody({ type: 'text', content: 'x', sourceId: '' }, 'hdr-1').sourceId).toBe('hdr-1');
   });
 
+  it('rejects a duplicated or over-long Idempotency-Key header (DA-04-F04)', () => {
+    expect(
+      errorOf(() => parseCreateBody({ type: 'text', content: 'x' }, ['key-1', 'key-2'])).code,
+    ).toBe('validation_failed');
+    expect(errorOf(() => parseCreateBody({ type: 'text', content: 'x' }, 'k'.repeat(129))).code).toBe(
+      'validation_failed',
+    );
+    expect(parseCreateBody({ type: 'text', content: 'x' }, 'k'.repeat(128)).sourceId).toBe(
+      'k'.repeat(128),
+    );
+  });
+
+  it('treats an empty or whitespace-only Idempotency-Key header as absent (DA-04-F04)', () => {
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    expect(parseCreateBody({ type: 'text', content: 'x' }, '').sourceId).toMatch(uuidPattern);
+    expect(parseCreateBody({ type: 'text', content: 'x' }, '   ').sourceId).toMatch(uuidPattern);
+  });
+
   it('rejects unknown fields and an over-long source id', () => {
     expect(errorOf(() => parseCreateBody({ type: 'text', content: 'x', workspaceId: 'ws' }, undefined)).code).toBe(
       'validation_failed',
@@ -216,11 +234,14 @@ describe('parseListQuery', () => {
     expect(query.cursor).toBeUndefined();
   });
 
-  it('rejects out-of-range limits with invalid_limit', () => {
+  it('clamps limits above the maximum and rejects out-of-range limits', () => {
     expect(errorOf(() => parseListQuery({ limit: '0' })).code).toBe('invalid_limit');
-    expect(errorOf(() => parseListQuery({ limit: '201' })).code).toBe('invalid_limit');
     expect(errorOf(() => parseListQuery({ limit: 'abc' })).code).toBe('invalid_limit');
     expect(parseListQuery({ limit: '200' }).limit).toBe(200);
+    // Kontrak 1.4 (V1-09, G15): di atas maksimum di-clamp, bukan error.
+    expect(parseListQuery({ limit: '201' }).limit).toBe(200);
+    expect(parseListQuery({ limit: '500' }).limit).toBe(200);
+    expect(parseListQuery({ limit: '99999999999999999999999999' }).limit).toBe(200);
   });
 
   it('forbids trash combined with other filters, and tagId combined with tagIds', () => {

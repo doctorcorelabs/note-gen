@@ -184,6 +184,14 @@ export function createFakeRecordsRepository(workspaceId: string): FakeRecordsRep
       assetExists: (assetKey: string) => Promise<boolean>,
     ): Promise<CreateMarkResult> {
       checkWorkspace(requestedWorkspace);
+      // DA-04-F05: cek duplikat dulu, sebelum cek aset/tag (sama seperti
+      // jalur Drizzle); retry identik menjawab 200 duplikat walau aset/tag
+      // aslinya sudah dihapus di antara percobaan.
+      for (const stored of marksStore.values()) {
+        if (stored.row.sourceId === input.sourceId) {
+          return { row: { ...stored.row, tagIds: [...stored.row.tagIds] }, duplicate: true };
+        }
+      }
       if (ASSET_TYPES.has(input.type) && input.url !== '' && !(await assetExists(input.url))) {
         throw new ApiError(400, 'asset_not_found', 'The referenced asset was not found in this workspace.', {
           details: { url: input.url },
@@ -203,11 +211,6 @@ export function createFakeRecordsRepository(workspaceId: string): FakeRecordsRep
         }
         primaryTagId = input.tagId ?? requested[0];
         effectiveTagIds = sortedTagIds(primaryTagId, requested);
-      }
-      for (const stored of marksStore.values()) {
-        if (stored.row.sourceId === input.sourceId) {
-          return { row: { ...stored.row, tagIds: [...stored.row.tagIds] }, duplicate: true };
-        }
       }
       const at = now();
       const row: MarkRow = {

@@ -74,7 +74,7 @@ export class WorkspaceEventsHub {
   // belongs to a later worker (watcher-protocol.ts seam).
   async publish(userId: string, draft: WireEventDraft): Promise<WorkspaceFileChangedMessage> {
     const event = buildWorkspaceFileChanged({ ...draft, seq: await this.#allocator.next() });
-    this.#buffer.append(event);
+    this.#buffer.append(event, userId);
     for (const connection of this.#connections) {
       if (connection.userId === userId) {
         connection.send(event);
