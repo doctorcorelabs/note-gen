@@ -200,3 +200,52 @@ describe('A-7 list filter q (DA-11-04 + DA-26-07)', () => {
     expect(page.items.map((item) => item.id)).toEqual([1]);
   });
 });
+
+describe('DA-11-15 title-only snippet evidence', () => {
+  it('returns the title as snippet with matches when only the title matches (record)', async () => {
+    const items = [
+      recordItem({ id: 1, title: 'gagal jantung saja', content: '', url: 'asset-key-1', type: 'image' }),
+    ];
+    const port = createFakeKeywordSearchPort(items);
+    const page = await port.search(searchInput('gagal jantung'));
+    expect(page.results).toHaveLength(1);
+    const result = page.results[0];
+    expect(result).toBeDefined();
+    if (result === undefined || result.kind !== 'record') {
+      throw new Error('expected a record result');
+    }
+    expect(result.snippet).toBe('gagal jantung saja');
+    expect(result.snippetField).toBe('title');
+    expect(result.snippetMatches).toEqual([
+      { start: 0, end: 5 },
+      { start: 6, end: 13 },
+    ]);
+  });
+
+  it('returns the file basename as snippet when only the path matches (file)', async () => {
+    const items: FakeSearchItem[] = [
+      {
+        kind: 'file',
+        path: 'docs/gagal-jantung.md',
+        content: 'catatan tanpa kata kunci',
+        contentHash: 'h1',
+        version: 1,
+        updatedAt: 1794660000000,
+      },
+    ];
+    const port = createFakeKeywordSearchPort(items);
+    const page = await port.search(searchInput('gagal jantung'));
+    expect(page.results).toHaveLength(1);
+    const result = page.results[0];
+    expect(result).toBeDefined();
+    if (result === undefined || result.kind !== 'file') {
+      throw new Error('expected a file result');
+    }
+    expect(result.snippet).toBe('gagal-jantung.md');
+    expect(result.snippetField).toBe('title');
+    expect(result.snippetMatches).toEqual([
+      { start: 0, end: 5 },
+      { start: 6, end: 13 },
+    ]);
+  });
+});
