@@ -28,6 +28,16 @@
 # frontend/shim, F10 bagian 4.4, bukan salinan dari Edge), filter log
 # token (pengerasan Caddyfile produksi, gelombang 5), TLS/Access
 # (perimeter produksi, bukan dev lokal).
+# DA-15-14: perbaikan fallback deep-link juga SENGAJA tidak ada di
+# sini (DEP-14 melarang rewrite di Caddy); perbaikan hidup di
+# konfigurasi nginx dalam image web (DA-15-01/02/04).
+
+# DA-17-10: matikan endpoint admin Caddy (lihat Caddyfile.prod
+# untuk alasan yang sama). Opsi timeout/server menunggu hasil uji
+# streaming/watcher scratch (V-06).
+{
+	admin off
+}
 
 :80 {
 	header /api/health/* Cache-Control "no-store"

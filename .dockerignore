@@ -58,11 +58,15 @@ node_modules/
 **/.pnpm-store
 **/.pnpm-store/
 
-# 3. Environment dan kredensial berkas (semua .env*, tanpa pengecualian)
+# 3. Environment dan kredensial berkas (semua .env* dan *.env, tanpa pengecualian)
 .env
 .env.*
 **/.env
 **/.env.*
+*.env
+**/*.env
+api.env
+postgres.env
 **/.npmrc
 **/.netrc
 **/*.pem

@@ -70,6 +70,18 @@ services:
       - api
     mem_limit: "256m"
     cpus: 0.5
+    # DA-17-06: Caddy berjalan sebagai root di dalam container. Jatuhkan
+    # semua kapabilitas kecuali NET_BIND_SERVICE yang dibutuhkan untuk
+    # bind :80 di dalam container; larang eskalasi privilege baru.
+    # Migrasi ke user non-root masih tertunda bukti scratch (V-05):
+    # direktori state bind-backed milik root dan uid 70 harus dipindah
+    # kepemilikannya dulu.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:

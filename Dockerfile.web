@@ -92,7 +92,10 @@
 # ASUMSI DRAF (A1-A7) DAN DISPOSISINYA (bukti smoke 16 Nov 2026):
 # - A1 (`pnpm build` menghasilkan out/ tak kosong): TERBUKTI. Build
 #   smoke run 2: 64/64 halaman statis + export 3/3; asersi test -d out
-#   lulus. Dasar: skrip build di package.json (plugin-runtime +
+#   lulus. Angka 64 adalah 63 page.tsx + 404.html (DA-15-15); klaim
+#   "60 rute" pada dokumen desain sudah tertinggal dan tidak dipakai
+#   di sini. Gerbang inventaris artefak di web-ci.yml menjaga jumlah
+#   ini pada setiap build. Dasar: skrip build di package.json (plugin-runtime +
 #   markdown-lexer + next build --turbopack + build:prune-maps) dan
 #   output: export di next.config.ts.
 # - A2 (base image runtime menyediakan wget untuk HEALTHCHECK):

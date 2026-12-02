@@ -46,6 +46,15 @@ services:
       - api
     mem_limit: "256m"
     cpus: 0.5
+    # DA-17-06: sama seperti deploy, jatuhkan semua kapabilitas kecuali
+    # NET_BIND_SERVICE untuk bind :80 di dalam container; larang
+    # eskalasi privilege baru.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
@@ -93,7 +102,7 @@ services:
     image: node:24-bookworm-slim
     restart: unless-stopped
     working_dir: /app
-    command: ["sh", "-c", "corepack prepare pnpm@9.15.9 --activate && pnpm install --frozen-lockfile && pnpm build && exec pnpm start"]
+    command: ["sh", "-c", "corepack enable && corepack prepare pnpm@9.15.9 --activate && pnpm install --frozen-lockfile && pnpm build && exec pnpm start"]
     expose:
       - "3001"
     env_file:

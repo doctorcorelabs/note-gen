@@ -208,16 +208,39 @@ describe('secret presence flags', () => {
     expect(JSON.stringify(config)).not.toContain(LONG_SECRET);
   });
 
+  it('refuses boot when AUTH_SECRET equals the encryption key (DA-20-04)', () => {
+    expect(() =>
+      loadConfig({ AUTH_SECRET: LONG_SECRET, ENCRYPTION_KEY: LONG_SECRET }),
+    ).toThrow(/AUTH_SECRET must differ from ENCRYPTION_KEY/);
+    expect(() =>
+      loadConfig({ AUTH_SECRET: LONG_SECRET, SECRETS_ENCRYPTION_KEY: LONG_SECRET }),
+    ).toThrow(/AUTH_SECRET must differ from ENCRYPTION_KEY/);
+    expect(() =>
+      loadConfig({ AUTH_SECRET: `  ${LONG_SECRET}  `, ENCRYPTION_KEY: LONG_SECRET }),
+    ).toThrow(/AUTH_SECRET must differ from ENCRYPTION_KEY/);
+  });
+
+  it('accepts distinct AUTH_SECRET and encryption key values', () => {
+    const config = loadConfig({
+      AUTH_SECRET: LONG_SECRET,
+      ENCRYPTION_KEY: 'b'.repeat(40),
+    });
+    expect(config.authSecretConfigured).toBe(true);
+    expect(config.encryptionKeyConfigured).toBe(true);
+  });
+
   it('never puts a secret value in any warning', () => {
     const marker = 'MARKER_SECRET_9f27';
+    const keyMarker = 'MARKER_KEY_9f27';
     const config = loadConfig({
       AUTH_SECRET: marker,
       SETUP_TOKEN: marker,
-      ENCRYPTION_KEY: marker,
+      ENCRYPTION_KEY: keyMarker,
       // <user> placeholder keeps this marker-only fixture out of secret-scan's credential-DSN pattern; loadConfig treats DATABASE_URL as opaque.
       DATABASE_URL: `postgres://<user>:${marker}@localhost:5432/db`,
     });
     expect(config.warnings.join('\n')).not.toContain(marker);
+    expect(config.warnings.join('\n')).not.toContain(keyMarker);
   });
 });
 

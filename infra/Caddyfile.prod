@@ -60,6 +60,19 @@
 # handle_errors/filter metode) mengikuti DEP-14 apa adanya; lihat
 # komentar DEP-14 untuk rasional tiap blok. Satu pintu: /api/health
 # dan /api/health/* dan /api/* ke api, sisanya ke web.
+# DA-15-14: perbaikan fallback deep-link TIDAK boleh di Caddy
+# (DEP-14 beku, rewrite dilarang); perbaikan hidup di konfigurasi
+# nginx dalam image web (DA-15-01/02/04).
+
+# DA-17-10: matikan endpoint admin Caddy. Tanpa blok global ini,
+# Caddy menyajikan endpoint admin di :2019 di dalam container; tidak
+# ada pemetaan port host ke :2019, tetapi endpoint yang aktif tetap
+# permukaan yang tidak perlu. Opsi timeout/server tidak diisi di sini:
+# nilainya menunggu hasil uji streaming/watcher scratch (V-06),
+# jangan dikarang.
+{
+	admin off
+}
 
 :80 {
 

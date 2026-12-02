@@ -51,9 +51,9 @@ lulus check-config.sh pada host pelaksana yang benar):
    memutuskan host itu.
 3. Launcher tunnel di muse-2 adalah start-tunnel.sh di
    /data/home/notegen-tunnel/start-tunnel.sh. Default trunk kini
-   (notegen-tunnel.sh) SALAH (F-02, DA18-K02): set
-   NOTEGEN_TUNNEL_LAUNCHER ke jalur start-tunnel.sh di berkas env
-   sampai default trunk diperbaiki. Jangan mengandalkan default.
+   sudah benar (F-02 TERTUTUP di trunk sejak landing 0c4b6fbb,
+   DA18-K02): NOTEGEN_TUNNEL_LAUNCHER tidak lagi wajib di-set;
+   override env tetap didukung bila jalur launcher berbeda.
 4. Bila host pelaksana adalah VM operator (Opsi P-3 B), helper ib.py
    (NOTEGEN_IB_PY, default trunk) wajib ada dan executable (mode 760
    yang disyaratkan; F-01, DA18-K04). Verifikasi mode pada tiap jalan

@@ -90,11 +90,15 @@ Bersama:
 | `NOTEGEN_MIGRATIONS_REQUIRED` | `1` | `1` = check migrations wajib ok |
 | `NOTEGEN_WORKER_DEPLOYED` | `0` | `1` = check worker wajib ok (set saat worker di-deploy) |
 
-Khusus tunnel: `NOTEGEN_PUBLIC_URL` (default URL publik ready),
+Khusus tunnel: `NOTEGEN_PUBLIC_URL` (default URL publik ready;
+wajib sama persis dengan `https://notegen.synapxs.my.id/api/health/ready`,
+AD-162; nilai lain ditolak validasi pra-mulai, exit 1),
 `NOTEGEN_TOKEN_FILE` (default `~/.config/notegen-tunnel/service-token`),
+`NOTEGEN_TOKEN_EXPIRES_AT` (default `2027-11-18T04:22:43Z`, kedaluwarsa
+token saat ini; skrip memperingatkan 30 hari sebelumnya),
 `NOTEGEN_PROBE_TIMEOUT` (default 25),
 `NOTEGEN_TUNNEL_LAUNCHER` (default
-`/data/home/notegen-tunnel/notegen-tunnel.sh`),
+`/data/home/notegen-tunnel/start-tunnel.sh`),
 `NOTEGEN_TUNNEL_REPROBE_WAIT` (default 15),
 `NOTEGEN_TUNNEL_PROBEONLY_AFTER` (default 3).
 
@@ -153,6 +157,36 @@ watchdog tidak membuat, mengubah, atau menampilkan nilainya. Bila berkas
 tidak ada atau formatnya salah, skrip gagal bersih exit 2 tanpa probe.
 Peringatan dicatat bila mode berkas bukan 0600. Nilai token tidak pernah
 masuk log/stdout.
+
+## Rotasi dan pemulihan token (DA-18-N05)
+
+Token service Access diterbitkan Q1A (AD-162: diterbitkan 18 Nov 2026,
+masa berlaku 8760 jam) dan kedaluwarsa **2027-11-18T04:22:43Z**.
+Skrip memperingatkan di log 30 hari sebelum kedaluwarsa dan mencatat
+ERROR bila sudah kedaluwarsa; peringatan tidak menghentikan run.
+Rotasi pertama wajib dijadwalkan jauh sebelum 18 Nov 2027.
+
+Prosedur rotasi (operator, bukan skrip):
+
+1. Buat token Access baru di Cloudflare untuk tunnel `notegen`
+   (kebijakan yang sama dengan token lama).
+2. Terbitkan token baru lewat API Cloudflare dan catat `token_id`
+   barunya; perbarui kebijakan Access dengan `token_id` baru.
+3. Tulis berkas token baru secara atomik (tulis ke berkas sementara
+   di direktori yang sama, `chmod 600`, lalu `mv` menimpa berkas
+   lama), dengan format kanonis 2 baris di atas.
+4. Verifikasi: berkas berformat kanonis 2 baris bernilai (tanpa spasi,
+   tab, kutip, backslash, atau prefix `Bearer`), mode 0600, dan satu
+   probe manual skrip lulus.
+5. Cabut token lama sesudah probe dengan token baru lulus.
+6. Catat tanggal kedaluwarsa token baru dan perbarui default
+   `NOTEGEN_TOKEN_EXPIRES_AT` di skrip (atau set env-nya di definisi
+   cron) agar peringatan tetap akurat.
+
+Pemulihan bila token hilang: berkas token tidak dapat direkonstruksi
+dari log atau dari skrip (nilainya tidak pernah dicatat). Buat token
+baru mengikuti langkah 1-6 di atas; token lama yang hilang tetap
+harus dicabut di Cloudflare sesudah token pengganti aktif.
 
 ## Kontrak launcher tunnel (milik Q1A)
 
