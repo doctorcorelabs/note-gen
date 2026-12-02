@@ -49,6 +49,15 @@ import { PluginHostBridge } from "@/components/plugins/plugin-host-bridge"
 import { PluginDialogHost } from "@/components/plugins/plugin-dialog-host"
 import { DesktopScreenshotBridge } from "@/components/desktop-screenshot-bridge"
 
+// DA28-09: one init step that failed in isolation. The shell keeps
+// rendering (AD-151 item 5); failures are shown in the degradation
+// banner with a retry button each instead of console-only.
+interface InitStepFailure {
+  id: string
+  label: string
+  message: string
+}
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -71,6 +80,16 @@ export default function RootLayout({
   const t = useTranslations()
   const { toast } = useToast()
   const [pluginsReady, setPluginsReady] = useState(false)
+  const [initFailures, setInitFailures] = useState<InitStepFailure[]>([])
+  const initRetryFnsRef = useRef(new Map<string, () => Promise<void>>())
+
+  // DA28-09: re-run one failed init step without reloading. The runner
+  // is registered by runInitStep inside the boot effect; after unmount
+  // the effect's cancelled flag makes a late retry a no-op.
+  const retryInitStep = (id: string) => {
+    const fn = initRetryFnsRef.current.get(id)
+    if (fn) void fn()
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -360,13 +379,43 @@ export default function RootLayout({
     // upstream; web skips or no-ops only the steps named there.
     const webMode = !isTauri()
 
+    // DA28-09: run one init step in isolation. A failure is recorded
+    // for the degradation banner and never cancels the steps after it.
+    // The step result is returned so steps that produce a cleanup
+    // function keep working; undefined means the step failed. The
+    // runner is registered for the banner retry button.
+    const recordInitFailure = (id: string, label: string, error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      setInitFailures((prev) => {
+        const next = prev.filter((failure) => failure.id !== id)
+        next.push({ id, label, message })
+        return next
+      })
+    }
+    const clearInitFailure = (id: string) => {
+      setInitFailures((prev) => prev.filter((failure) => failure.id !== id))
+    }
+    const runInitStep = async <T,>(id: string, label: string, fn: () => Promise<T> | T): Promise<T | undefined> => {
+      if (cancelled) return undefined
+      initRetryFnsRef.current.set(id, () => runInitStep(id, label, fn).then(() => undefined))
+      try {
+        const result = await fn()
+        clearInitFailure(id)
+        return result
+      } catch (error) {
+        console.error(`Failed to initialize app step ${id}:`, error)
+        recordInitFailure(id, label, error)
+        return undefined
+      }
+    }
+
     const initializeApp = async () => {
       try {
-        await initSettingData()
-        initMainHosting()
+        await runInitStep('settings', 'Settings', () => initSettingData())
+        await runInitStep('main-hosting', 'Main hosting', () => initMainHosting())
 
         // 先完成数据库和默认工作区初始化，避免首次启动时其他逻辑抢先读取空目录或未建表数据库。
-        await initAllDatabases()
+        await runInitStep('databases', 'Databases', () => initAllDatabases())
         if (cancelled) return
         // Web fork (Fase 1, W4-HOOK, AD-112): H1 test-only boot proof
         // hook. Runs ONLY when the boot URL carries the test flag
@@ -398,18 +447,23 @@ export default function RootLayout({
             hookTarget.__notegenBootProof = { ok: false }
           }
         }
-        const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
-        resumeWorkspacePathMoves()
+        await runInitStep('workspace-path-moves', 'Workspace path moves', async () => {
+          const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
+          resumeWorkspacePathMoves()
+        })
         setPluginsReady(true)
         // Web fork (Fase 1, V2-08): step 7 is skipped explicitly in web
         // mode. Self-hosted sync is not part of the web MVP (AD-11), and
         // this step reads the self_hosted_sync_profiles table that AD-05
         // removed from the Postgres schema, so running it would fail even
-        // against a healthy database and kill steps 8-22 through the
-        // shared catch below. Desktop behavior is unchanged.
+        // against a healthy database and fail the step alone (DA28-09:
+        // recorded in the degradation banner) without cancelling the
+        // steps after it. Desktop behavior is unchanged.
         if (!webMode) {
-          const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
-          await refreshSelfHostedSyncRuntime()
+          await runInitStep('self-hosted-sync', 'Self-hosted sync', async () => {
+            const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
+            await refreshSelfHostedSyncRuntime()
+          })
         }
         const { runMemoryMaintenance } = await import('@/lib/memory/auto-memory')
         void runMemoryMaintenance()
@@ -417,7 +471,7 @@ export default function RootLayout({
           reconcileMemoryEmbeddingModel,
           reindexPendingMemories,
         } = await import('@/db/memories')
-        await reconcileMemoryEmbeddingModel()
+        await runInitStep('memory-embedding-model', 'Memory embedding model', () => reconcileMemoryEmbeddingModel())
         void reindexPendingMemories()
         // Web fork (Fase 1, V2-08): step 11 is skipped explicitly in web
         // mode. Auto data sync reads provider tokens from the store, and
@@ -425,7 +479,7 @@ export default function RootLayout({
         // sync protocols are also outside the web MVP (AD-11). Desktop
         // behavior is unchanged.
         if (!webMode) {
-          await initAutoDataSyncRuntime()
+          await runInitStep('auto-data-sync', 'Auto data sync', () => initAutoDataSyncRuntime())
         }
         if (cancelled) return
         // Web fork (Fase 1, V3-24): the wiki runtime is skipped
@@ -439,8 +493,10 @@ export default function RootLayout({
         // or rewrite them. Desktop behavior is unchanged.
         let cleanupWiki: () => void = () => {}
         if (!webMode) {
-          const { initWikiRuntime } = await import('@/lib/wiki/runtime')
-          cleanupWiki = await initWikiRuntime()
+          cleanupWiki = (await runInitStep('wiki', 'Wiki', async () => {
+            const { initWikiRuntime } = await import('@/lib/wiki/runtime')
+            return initWikiRuntime()
+          })) ?? (() => {})
         }
         if (cancelled) { cleanupWiki(); return }
         stopWiki = cleanupWiki
@@ -449,14 +505,19 @@ export default function RootLayout({
         // the wiki runtime above. stopManagedBackup stays undefined
         // in web mode and the cleanup below already guards with ?.
         if (!webMode) {
-          stopManagedBackup = initManagedBackupRuntime()
+          await runInitStep('managed-backup', 'Managed backup', () => {
+            stopManagedBackup = initManagedBackupRuntime()
+          })
         }
 
-        void initShortcut().catch((error) => console.error('Failed to initialize global shortcuts:', error))
-        initEditorShortcuts()
-        await initVectorDb()
+        void initShortcut().catch((error) => {
+          console.error('Failed to initialize global shortcuts:', error)
+          recordInitFailure('shortcuts', 'Global shortcuts', error)
+        })
+        await runInitStep('editor-shortcuts', 'Editor shortcuts', () => initEditorShortcuts())
+        await runInitStep('vector-db', 'Vector database', () => initVectorDb())
         if (cancelled) return
-        await useArticleStore.getState().initVectorIndexedFiles()
+        await runInitStep('vector-indexed-files', 'Vector indexed files', () => useArticleStore.getState().initVectorIndexedFiles())
         if (cancelled) return
 
         // Web fork (Fase 1, V2-08): step 18 is an explicit no-op in web
@@ -464,28 +525,33 @@ export default function RootLayout({
         // (AD-20); the replacement is the record form in the main
         // window. The no-op returns the same cleanup shape, so the
         // cancelled/stop wiring below is unchanged. Without this,
-        // getCurrentWindow().listen() rejects and kills steps 19-22
-        // through the shared catch below. Desktop behavior is unchanged.
-        const cleanupQuickRecord: () => void = webMode ? () => {} : await initQuickRecordText()
+        // getCurrentWindow().listen() rejects and fails the quick-record
+        // step alone (DA28-09). Desktop behavior is unchanged.
+        const cleanupQuickRecord: () => void = webMode ? () => {} : (await runInitStep('quick-record', 'Quick record', () => initQuickRecordText())) ?? (() => {})
         if (cancelled) {
           cleanupQuickRecord()
           return
         }
         stopQuickRecord = cleanupQuickRecord
-        initShowWindow()
-        initMcp()
+        await runInitStep('show-window', 'Show window', () => initShowWindow())
+        await runInitStep('mcp', 'MCP', () => initMcp())
 
         // Web fork (Fase 1, V3-21, AD-42): the updater trigger is
         // guarded in web mode. Updates are deployed on the server;
         // the desktop update check must never run in a browser.
         // Desktop behavior is unchanged.
         if (!webMode) {
-          await initUpdateStore()
+          await runInitStep('update-store', 'Update store', () => initUpdateStore())
           if (cancelled) return
           checkForUpdates()
         }
       } catch (error) {
+        // DA28-09: safety net only. Every step above records its own
+        // failure; this catch covers throws from code between steps
+        // (dynamic imports, setters) and records them instead of
+        // logging to the console only.
         console.error('Failed to initialize app core:', error)
+        recordInitFailure('boot', 'App startup', error)
       }
     }
 
@@ -599,6 +665,28 @@ export default function RootLayout({
       <TextSizeProvider>
         <WebDialogProvider>
           <TopAppBar />
+          {initFailures.length > 0 ? (
+            <div role="alert" className="mx-3 mt-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+              <p className="font-medium">{t('init.degradedTitle')}</p>
+              <p className="mt-1 opacity-80">{t('init.degradedBody')}</p>
+              <ul className="mt-2 space-y-1">
+                {initFailures.map((failure) => (
+                  <li key={failure.id} className="flex items-center gap-2">
+                    <span className="flex-1">
+                      {failure.label}: {failure.message}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded border px-2 py-0.5"
+                      onClick={() => retryInitStep(failure.id)}
+                    >
+                      {t('init.retry')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <main className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
             {children}
           </main>

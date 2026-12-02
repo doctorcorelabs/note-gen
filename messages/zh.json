@@ -8319,5 +8319,10 @@
       "scopeTitle": "来源由文件夹管理",
       "scopeDescription": "在原始资料所在的文件夹详情中加入或移出 Wiki。此目录只保存整理结果，不会再次参与整理。"
     }
+  },
+  "init": {
+    "degradedTitle": "部分启动步骤失败",
+    "degradedBody": "应用继续运行。您可以重试失败的步骤，无需重新加载。",
+    "retry": "重试"
   }
 }

@@ -8319,5 +8319,10 @@
       "scopeTitle": "Manage sources in their folders",
       "scopeDescription": "Include or exclude original material from Wiki in its folder details. This folder stores organized results and is never used as a source again."
     }
+  },
+  "init": {
+    "degradedTitle": "Some startup steps failed",
+    "degradedBody": "The app keeps running. You can retry a failed step without reloading.",
+    "retry": "Retry"
   }
 }
