@@ -59,12 +59,57 @@ async function getAvailableCopyPath(targetDir: string, fileName: string) {
   return candidate
 }
 
+export type ImportSkipReason = 'hidden' | 'unsupported-type' | 'not-a-file' | 'count-cap' | 'identical'
+
+export interface ImportSkippedFile {
+  name: string
+  reason: ImportSkipReason
+}
+
 export interface MarkdownCopyResult {
   copied: number
   failures: string[]
   // DA-6 IMP-05: files skipped by policy (hidden, unsupported
   // type) are counted instead of vanishing silently.
   skipped: number
+  // DA-12-06 (G-F2-6 W5): per-file skip reasons, so the import
+  // report names what was skipped and why instead of only a count.
+  skippedFiles: ImportSkippedFile[]
+  // DA-12-06 (G-F2-6 W5): files that landed under a suffixed name
+  // because the plain name already existed with different content.
+  // Overwrites never happen; a renamed copy still counts in `copied`.
+  renamed: number
+}
+
+function recordSkip(result: MarkdownCopyResult, name: string, reason: ImportSkipReason) {
+  result.skipped += 1
+  result.skippedFiles.push({ name, reason })
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+// DA-12-06 (G-F2-6 W5): idempotency per batch. A target file whose
+// bytes are identical to the source is already imported;
+// re-importing must not mint a suffixed duplicate. Any read failure
+// falls back to the suffix behavior (never claim identical without
+// proof from both byte strings).
+async function targetHoldsIdenticalBytes(targetPath: string, sourceBytes: Uint8Array): Promise<boolean> {
+  try {
+    const targetBytes = await platform.fs.readFile(targetPath)
+    return bytesEqual(sourceBytes, targetBytes)
+  } catch {
+    return false
+  }
+}
+
+function emptyCopyResult(): MarkdownCopyResult {
+  return { copied: 0, failures: [], skipped: 0, skippedFiles: [], renamed: 0 }
 }
 
 // EXP4-13 (AD-1050): import caps. The web picked-files path used
@@ -94,12 +139,12 @@ export async function copyMarkdownFilesRecursively(
   relativePath = '',
   budget: { files: number; bytes: number } = { files: 0, bytes: 0 }
 ): Promise<MarkdownCopyResult> {
-  const result: MarkdownCopyResult = { copied: 0, failures: [], skipped: 0 }
+  const result: MarkdownCopyResult = emptyCopyResult()
   const entries = await platform.fs.readDir(sourceDir)
 
   for (const entry of entries) {
     if (entry.name.startsWith('.')) {
-      result.skipped += 1
+      recordSkip(result, entry.name, 'hidden')
       continue
     }
 
@@ -112,18 +157,20 @@ export async function copyMarkdownFilesRecursively(
         result.copied += nested.copied
         result.failures.push(...nested.failures)
         result.skipped += nested.skipped
+        result.skippedFiles.push(...nested.skippedFiles)
+        result.renamed += nested.renamed
         continue
       }
 
       if (!entry.isFile) {
-        result.skipped += 1
+        recordSkip(result, entry.name, 'not-a-file')
         continue
       }
 
       const isMarkdown = isMarkdownFileName(entry.name)
       const isImage = /\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(entry.name)
       if (!isMarkdown && !isImage) {
-        result.skipped += 1
+        recordSkip(result, entry.name, 'unsupported-type')
         continue
       }
 
@@ -146,7 +193,7 @@ export async function copyMarkdownFilesRecursively(
         continue
       }
       if (budget.files >= MARKDOWN_IMPORT_MAX_FILES) {
-        result.skipped += 1
+        recordSkip(result, entry.name, 'count-cap')
         continue
       }
       if (fileSize !== undefined && budget.bytes + fileSize > MARKDOWN_IMPORT_MAX_TOTAL_BYTES) {
@@ -154,8 +201,33 @@ export async function copyMarkdownFilesRecursively(
         continue
       }
 
-      const availableTarget = await getAvailableCopyPath(targetDirectory, entry.name)
-      await platform.fs.copyFile(sourcePath, availableTarget)
+      // DA-12-06: the plain target decides. Identical bytes mean
+      // the file is already imported (skip, do not duplicate);
+      // different bytes mean a suffixed copy (count as renamed).
+      const plainTarget = await platform.path.join(targetDirectory, entry.name)
+      if (await platform.fs.exists(plainTarget)) {
+        let sourceBytes: Uint8Array | undefined
+        try {
+          sourceBytes = await platform.fs.readFile(sourcePath)
+        } catch {
+          sourceBytes = undefined
+        }
+        if (sourceBytes !== undefined && await targetHoldsIdenticalBytes(plainTarget, sourceBytes)) {
+          recordSkip(result, entry.name, 'identical')
+          continue
+        }
+        const availableTarget = await getAvailableCopyPath(targetDirectory, entry.name)
+        await platform.fs.copyFile(sourcePath, availableTarget)
+        result.copied++
+        if (availableTarget !== plainTarget) {
+          result.renamed++
+        }
+        budget.files += 1
+        budget.bytes += fileSize ?? 0
+        continue
+      }
+
+      await platform.fs.copyFile(sourcePath, plainTarget)
       result.copied++
       budget.files += 1
       budget.bytes += fileSize ?? 0
@@ -172,7 +244,7 @@ export async function copyPickedMarkdownFiles(
   picked: DialogPickedFile[],
   targetDir: string,
 ): Promise<MarkdownCopyResult> {
-  const result: MarkdownCopyResult = { copied: 0, failures: [], skipped: 0 }
+  const result: MarkdownCopyResult = emptyCopyResult()
   let totalBytes = 0
 
   for (const entry of picked) {
@@ -187,21 +259,21 @@ export async function copyPickedMarkdownFiles(
       : reported.split('/').slice(1).join('/') || entry.name
     const parts = relativePath.split('/').filter(part => part !== '' && part !== '.')
     if (parts.length === 0 || parts.some(part => part === '..')) {
-      result.skipped += 1
+      recordSkip(result, entry.name, 'unsupported-type')
       continue
     }
 
     // Hidden files and hidden directories are skipped, matching the
     // desktop recursive copy.
     if (parts.some(part => part.startsWith('.'))) {
-      result.skipped += 1
+      recordSkip(result, entry.name, 'hidden')
       continue
     }
     const fileName = parts[parts.length - 1]
     const isMarkdown = isMarkdownFileName(fileName)
     const isImage = /\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(fileName)
     if (!isMarkdown && !isImage) {
-      result.skipped += 1
+      recordSkip(result, entry.name, 'unsupported-type')
       continue
     }
 
@@ -214,7 +286,7 @@ export async function copyPickedMarkdownFiles(
       continue
     }
     if (result.copied >= MARKDOWN_IMPORT_MAX_FILES) {
-      result.skipped += 1
+      recordSkip(result, fileName, 'count-cap')
       continue
     }
     if (totalBytes + entry.size > MARKDOWN_IMPORT_MAX_TOTAL_BYTES) {
@@ -230,12 +302,28 @@ export async function copyPickedMarkdownFiles(
         await platform.fs.mkdir(targetDirectory, { recursive: true })
       }
 
-      // DA-12-11 reconciliation (R24-OVLP3): the web picked-files
-      // path gets the same no-overwrite treatment as the desktop
-      // recursive copy; a colliding name lands on a suffixed copy.
-      const targetPath = await getAvailableCopyPath(targetDirectory, fileName)
-      await platform.fs.writeFile(targetPath, new Uint8Array(await entry.file.arrayBuffer()))
+      // DA-12-06: same plain-target rule as the desktop recursive
+      // copy. Identical bytes mean already imported (skip, do not
+      // duplicate); different bytes mean a suffixed copy (renamed).
+      // Source bytes are read once and reused for the write.
+      const plainTarget = await platform.path.join(targetDirectory, fileName)
+      const sourceBytes = new Uint8Array(await entry.file.arrayBuffer())
+      let targetPath = plainTarget
+      if (await platform.fs.exists(plainTarget)) {
+        if (await targetHoldsIdenticalBytes(plainTarget, sourceBytes)) {
+          recordSkip(result, fileName, 'identical')
+          continue
+        }
+        // DA-12-11 reconciliation (R24-OVLP3): the web picked-files
+        // path gets the same no-overwrite treatment as the desktop
+        // recursive copy; a colliding name lands on a suffixed copy.
+        targetPath = await getAvailableCopyPath(targetDirectory, fileName)
+      }
+      await platform.fs.writeFile(targetPath, sourceBytes)
       result.copied++
+      if (targetPath !== plainTarget) {
+        result.renamed++
+      }
       totalBytes += entry.size
     } catch (error) {
       console.error(`Import copy failed: ${fileName}`, error)
@@ -294,13 +382,23 @@ export function useMarkdownImport() {
 
       if (copyResult.copied > 0) {
         await loadFileTree()
+        // DA-12-06 (G-F2-6 W5): the toast reports all three counts
+        // (copied, renamed to avoid overwriting, skipped) and names
+        // the skipped files, so nothing is skipped silently. The
+        // name list is capped at five; the count stays exact.
+        const skippedNames = copyResult.skippedFiles.slice(0, 5).map((file) => file.name).join(', ')
+        const skippedSuffix = copyResult.skippedFiles.length > 0
+          ? ` - ${skippedNames}${copyResult.skippedFiles.length > 5 ? ` (+${copyResult.skippedFiles.length - 5})` : ''}`
+          : ''
         toast({
           title: t('importSuccess'),
           description: copyResult.failures.length > 0
             ? t('importPartialDesc', { success: copyResult.copied, failed: copyResult.failures.length })
-            : copyResult.skipped > 0
-              ? t('importSkippedDesc', { count: copyResult.copied, skipped: copyResult.skipped })
-              : t('importSuccessDesc', { count: copyResult.copied }),
+            : copyResult.renamed > 0
+              ? t('importRenamedDesc', { count: copyResult.copied, renamed: copyResult.renamed, skipped: copyResult.skipped }) + skippedSuffix
+              : copyResult.skipped > 0
+                ? t('importSkippedDesc', { count: copyResult.copied, skipped: copyResult.skipped }) + skippedSuffix
+                : t('importSuccessDesc', { count: copyResult.copied }),
         })
       } else if (copyResult.failures.length > 0) {
         toast({
@@ -312,9 +410,12 @@ export function useMarkdownImport() {
         // DA-6 IMP-05: everything was skipped by policy; say so
         // instead of staying silent. (An empty folder and a
         // cancelled pick still look alike here - recorded bound.)
+        // DA-12-06: name the skipped files instead of only the
+        // generic "none found" line.
+        const skippedNames = copyResult.skippedFiles.slice(0, 5).map((file) => file.name).join(', ')
         toast({
           title: t('importError'),
-          description: t('importNoneDesc'),
+          description: t('importNoneDesc') + (skippedNames ? ` - ${skippedNames}` : ''),
           variant: 'destructive',
         })
       }

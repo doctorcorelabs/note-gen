@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   mkdir: vi.fn(),
   copyFile: vi.fn(),
   writeFile: vi.fn(),
+  readFile: vi.fn(),
 }));
 
 vi.mock("@/lib/platform", () => ({
@@ -28,6 +29,7 @@ vi.mock("@/lib/platform", () => ({
       mkdir: mocks.mkdir,
       copyFile: mocks.copyFile,
       writeFile: mocks.writeFile,
+      readFile: mocks.readFile,
     },
     path: {
       join: async (...parts: string[]) => parts.join("/"),
@@ -163,6 +165,109 @@ describe("markdown import copy (IMP-02)", () => {
     const result = await copyMarkdownFilesRecursively("src", "target");
     expect(result.copied).toBe(1);
     expect(result.skipped).toBe(2);
+  });
+});
+
+// DA-12-06 (G-F2-6 W5): the import report names what was skipped
+// and why (per-file reasons, not just a count); a colliding name
+// with different bytes lands on a suffixed copy counted as renamed;
+// a colliding name with identical bytes is already imported and
+// must not mint a duplicate. The skipped/renamed counts feed the
+// toast through importRenamedDesc (both catalogs).
+describe("markdown import skip report and idempotency (DA-12-06)", () => {
+  const HERE = dirname(fileURLToPath(import.meta.url));
+  const EN = JSON.parse(readFileSync(join(HERE, "..", "..", "..", "..", "..", "messages", "en.json"), "utf8"));
+  const ZH = JSON.parse(readFileSync(join(HERE, "..", "..", "..", "..", "..", "messages", "zh.json"), "utf8"));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.mkdir.mockResolvedValue(undefined);
+    mocks.copyFile.mockResolvedValue(undefined);
+    mocks.writeFile.mockResolvedValue(undefined);
+    mocks.readFile.mockRejectedValue(new Error("readFile not mocked"));
+  });
+
+  it("recursive copy: identical bytes at the plain target skip as identical without copying", async () => {
+    mocks.readDir.mockResolvedValue([
+      { name: "notes.md", isDirectory: false, isFile: true, isSymlink: false },
+    ]);
+    mocks.exists.mockImplementation(async (path: string) => path === "target/notes.md");
+    mocks.readFile.mockResolvedValue(new Uint8Array([1, 2, 3]));
+    const result = await copyMarkdownFilesRecursively("src", "target");
+    expect(result.copied).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.skippedFiles).toEqual([{ name: "notes.md", reason: "identical" }]);
+    expect(result.renamed).toBe(0);
+    expect(mocks.copyFile).not.toHaveBeenCalled();
+  });
+
+  it("recursive copy: different bytes at the plain target land on a suffixed copy counted as renamed", async () => {
+    mocks.readDir.mockResolvedValue([
+      { name: "notes.md", isDirectory: false, isFile: true, isSymlink: false },
+    ]);
+    mocks.exists.mockImplementation(async (path: string) => path === "target/notes.md");
+    mocks.readFile.mockImplementation(async (path: string) =>
+      path === "src/notes.md" ? new Uint8Array([1, 2, 3]) : new Uint8Array([9]),
+    );
+    const result = await copyMarkdownFilesRecursively("src", "target");
+    expect(result.copied).toBe(1);
+    expect(result.renamed).toBe(1);
+    expect(result.skipped).toBe(0);
+    expect(mocks.copyFile).toHaveBeenCalledWith("src/notes.md", "target/notes (1).md");
+  });
+
+  it("recursive copy: skipped entries carry per-file reasons", async () => {
+    mocks.readDir.mockResolvedValue([
+      { name: "ok.md", isDirectory: false, isFile: true, isSymlink: false },
+      { name: ".secret.md", isDirectory: false, isFile: true, isSymlink: false },
+      { name: "arsip.zip", isDirectory: false, isFile: true, isSymlink: false },
+    ]);
+    mocks.exists.mockResolvedValue(false);
+    const result = await copyMarkdownFilesRecursively("src", "target");
+    expect(result.copied).toBe(1);
+    expect(result.skippedFiles).toEqual([
+      { name: ".secret.md", reason: "hidden" },
+      { name: "arsip.zip", reason: "unsupported-type" },
+    ]);
+  });
+
+  it("picked files: identical bytes skip as identical; different bytes rename", async () => {
+    mocks.exists.mockImplementation(async (path: string) => path === "target/notes.md");
+    mocks.readFile.mockResolvedValue(new Uint8Array(3));
+    const identical = await copyPickedMarkdownFiles([picked("notes.md")], "target");
+    expect(identical.copied).toBe(0);
+    expect(identical.skippedFiles).toEqual([{ name: "notes.md", reason: "identical" }]);
+    expect(mocks.writeFile).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mocks.mkdir.mockResolvedValue(undefined);
+    mocks.writeFile.mockResolvedValue(undefined);
+    mocks.exists.mockImplementation(async (path: string) => path === "target/notes.md");
+    mocks.readFile.mockResolvedValue(new Uint8Array([9, 9, 9]));
+    const different = await copyPickedMarkdownFiles([picked("notes.md")], "target");
+    expect(different.copied).toBe(1);
+    expect(different.renamed).toBe(1);
+    expect(mocks.writeFile).toHaveBeenCalledWith(
+      "target/notes (1).md",
+      expect.any(Uint8Array),
+    );
+  });
+
+  it("picked files: the count cap skip carries the count-cap reason", async () => {
+    const many = Array.from({ length: MARKDOWN_IMPORT_MAX_FILES + 1 }, (_, i) => picked(`f-${i}.md`));
+    const result = await copyPickedMarkdownFiles(many, "target");
+    expect(result.copied).toBe(MARKDOWN_IMPORT_MAX_FILES);
+    expect(result.skipped).toBe(1);
+    expect(result.skippedFiles).toEqual([{ name: `f-${MARKDOWN_IMPORT_MAX_FILES}.md`, reason: "count-cap" }]);
+  });
+
+  it("the renamed toast copy exists in both catalogs", () => {
+    expect(EN.article.file.toolbar.importRenamedDesc).toContain("{count}");
+    expect(EN.article.file.toolbar.importRenamedDesc).toContain("{renamed}");
+    expect(EN.article.file.toolbar.importRenamedDesc).toContain("{skipped}");
+    expect(ZH.article.file.toolbar.importRenamedDesc).toContain("{count}");
+    expect(ZH.article.file.toolbar.importRenamedDesc).toContain("{renamed}");
+    expect(ZH.article.file.toolbar.importRenamedDesc).toContain("{skipped}");
   });
 });
 

@@ -6724,6 +6724,7 @@
         "convertPartialDesc": "{success} succeeded and {failed} failed",
         "importPartialDesc": "{success} succeeded and {failed} failed",
         "importSkippedDesc": "Successfully imported {count} files, {skipped} skipped",
+        "importRenamedDesc": "Successfully imported {count} files, {renamed} renamed to avoid overwriting, {skipped} skipped",
         "importNoneDesc": "No Markdown or image files were found to import",
         "dropUnsupportedDesc": "Skipped unsupported file(s): {names}. Only Markdown and image files can be dropped here.",
         "dropFolderUnsupported": "Folders cannot be dropped here. Use Import to add a folder.",

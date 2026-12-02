@@ -143,13 +143,14 @@ export function MobileViewport() {
       setTimer(updateViewportVars, 250)
     }
 
-    const preventInterfacePinchZoom = (event: TouchEvent) => {
-      if (event.touches.length < 2) return
-      const target = event.target
-      if (target instanceof Element && target.closest('.react-flow')) return
-      event.preventDefault()
-    }
-
+    // DA-12-12 (G-F2-6 W5): no pinch-zoom blocking here. The old
+    // touchmove handler called preventDefault on every two-finger
+    // gesture, which kept pinch-zoom dead in the mobile shell even
+    // after the viewport meta was loosened; desain F11 forbids
+    // that (WCAG 1.4.4). Browser zoom is the compensation instead
+    // of a mobile UI scale slider (the desktop slider stays the
+    // desktop compensation). The canvas (.react-flow) keeps its own
+    // gesture handling through its touch-action rules.
     updateViewportVars()
 
     window.visualViewport?.addEventListener('resize', updateViewportVars)
@@ -158,7 +159,6 @@ export function MobileViewport() {
     window.addEventListener('orientationchange', handleOrientationChange)
     document.addEventListener('pointerdown', handleEditablePointerStart)
     document.addEventListener('touchstart', handleEditablePointerStart, { passive: true })
-    document.addEventListener('touchmove', preventInterfacePinchZoom, { capture: true, passive: false })
     document.addEventListener('focusin', handleFocusIn)
     document.addEventListener('focusout', handleFocusOut)
 
@@ -169,7 +169,6 @@ export function MobileViewport() {
       window.removeEventListener('orientationchange', handleOrientationChange)
       document.removeEventListener('pointerdown', handleEditablePointerStart)
       document.removeEventListener('touchstart', handleEditablePointerStart)
-      document.removeEventListener('touchmove', preventInterfacePinchZoom, { capture: true })
       document.removeEventListener('focusin', handleFocusIn)
       document.removeEventListener('focusout', handleFocusOut)
       timers.forEach((id) => window.clearTimeout(id))

@@ -1,0 +1,1 @@
+{"compilerOptions":{"incremental":false,"noEmit":true},"extends":"./tsconfig.json","files":["src/app/core/main/file/use-markdown-import.ts","src/app/core/main/file/use-markdown-import.spec.ts","src/app/layout.tsx","src/components/mobile-viewport.tsx","src/app/viewport.spec.ts"],"include":[]}
