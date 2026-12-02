@@ -32,13 +32,22 @@
 //   development deployment with Access disabled but a non-localhost
 //   canonical origin (section 7.6); and an insecure cookie flag outside
 //   development on localhost (section 4.2). Each refusal message names
-//   the variable only, never its value.
+//   the variable only, never its value. DA-20-16 adds one more refusal:
+//   any two of AUTH_SECRET, SETUP_TOKEN, and the resolved encryption
+//   key holding the same value. DA-20-11 adds warnings (not refusals)
+//   when ENCRYPTION_KEY_VERSION or ENCRYPTION_PREVIOUS_KEYS is
+//   structurally invalid.
 // - SETUP_TOKEN is presence-and-length only here on purpose. Whether a
 //   missing or short setup token must refuse boot depends on database
 //   state (section 2.2: only when no account exists yet), which this
 //   module cannot see. The auth worker enforces that boot prerequisite
 //   after the database is reachable; this module only records the flags
 //   it needs.
+
+import {
+  validateEncryptionKeyVersion,
+  validateEncryptionPreviousKeys,
+} from '../lib/crypto/key-ring.js';
 
 export interface ServerConfig {
   host: string;
@@ -380,6 +389,51 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     warnings.push('ENCRYPTION_KEY is not set; sealed secrets cannot be handled until it is set.');
   } else if (nonEmpty(env.ENCRYPTION_KEY) === undefined) {
     warnings.push('Only SECRETS_ENCRYPTION_KEY is set; the canonical name is ENCRYPTION_KEY.');
+  }
+
+  // DA-20-11: ENCRYPTION_KEY_VERSION and ENCRYPTION_PREVIOUS_KEYS
+  // are not validated by the key-ring until a cipher is built, and a
+  // bad value then fails silently inside the key-ring (see DA-20-03).
+  // Validate the structure here so the operator gets a boot warning
+  // naming the variable. Warnings only: the key-ring still fails
+  // closed when a cipher is actually built. The full rotation
+  // procedure lives in the V3-10b report (see the header of
+  // server/src/lib/crypto/key-ring.ts); this warning names the
+  // variable so the operator knows which rotation input to fix.
+  const keyVersionProblem = validateEncryptionKeyVersion(env.ENCRYPTION_KEY_VERSION);
+  if (keyVersionProblem !== null) {
+    warnings.push(`${keyVersionProblem}; see the key rotation procedure in the V3-10b report.`);
+  }
+  const previousKeysProblem = validateEncryptionPreviousKeys(env.ENCRYPTION_PREVIOUS_KEYS);
+  if (previousKeysProblem !== null) {
+    warnings.push(`${previousKeysProblem}; see the key rotation procedure in the V3-10b report.`);
+  }
+
+  // DA-20-16: the three application secrets must all differ from one
+  // another. DA-20-04 covers AUTH_SECRET vs the encryption key; this
+  // extends the same rule to the other two pairs (AUTH_SECRET vs
+  // SETUP_TOKEN, SETUP_TOKEN vs the encryption key), because a setup
+  // token equal to either long-lived key hands that key to anyone who
+  // learns the setup token. The encryption key resolves the same way
+  // as the TOTP path: canonical ENCRYPTION_KEY first, legacy
+  // SECRETS_ENCRYPTION_KEY alias when the canonical name is unset.
+  // Whitespace-only values count as unset on every side (nonEmpty).
+  // Fail-closed: a collision throws, like the DA-20-04 pair.
+  // Overlap note: W7-A implements the DA-20-04 pair in its own
+  // worktree (fase2/gf26-w7-a); the merge executor reconciles the
+  // two into one check.
+  const authSecretValue = nonEmpty(env.AUTH_SECRET);
+  const encryptionKeyValue =
+    nonEmpty(env.ENCRYPTION_KEY) ?? nonEmpty(env.SECRETS_ENCRYPTION_KEY);
+  const setupTokenValue = nonEmpty(env.SETUP_TOKEN);
+  if (authSecretValue !== undefined && encryptionKeyValue !== undefined && authSecretValue === encryptionKeyValue) {
+    throw new Error('AUTH_SECRET must differ from ENCRYPTION_KEY.');
+  }
+  if (authSecretValue !== undefined && setupTokenValue !== undefined && authSecretValue === setupTokenValue) {
+    throw new Error('AUTH_SECRET must differ from SETUP_TOKEN.');
+  }
+  if (setupTokenValue !== undefined && encryptionKeyValue !== undefined && setupTokenValue === encryptionKeyValue) {
+    throw new Error('SETUP_TOKEN must differ from ENCRYPTION_KEY.');
   }
 
   const setupTokenRaw = env.SETUP_TOKEN;

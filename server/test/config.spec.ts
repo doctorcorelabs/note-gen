@@ -209,15 +209,19 @@ describe('secret presence flags', () => {
   });
 
   it('never puts a secret value in any warning', () => {
-    const marker = 'MARKER_SECRET_9f27';
+    const markerAuth = 'MARKER_AUTH_9f27';
+    const markerSetup = 'MARKER_SETUP_9f27';
+    const markerEnc = 'MARKER_ENC_9f27';
     const config = loadConfig({
-      AUTH_SECRET: marker,
-      SETUP_TOKEN: marker,
-      ENCRYPTION_KEY: marker,
+      AUTH_SECRET: markerAuth,
+      SETUP_TOKEN: markerSetup,
+      ENCRYPTION_KEY: markerEnc,
       // <user> placeholder keeps this marker-only fixture out of secret-scan's credential-DSN pattern; loadConfig treats DATABASE_URL as opaque.
-      DATABASE_URL: `postgres://<user>:${marker}@localhost:5432/db`,
+      DATABASE_URL: `postgres://<user>:${markerAuth}@localhost:5432/db`,
     });
-    expect(config.warnings.join('\n')).not.toContain(marker);
+    expect(config.warnings.join('\n')).not.toContain(markerAuth);
+    expect(config.warnings.join('\n')).not.toContain(markerSetup);
+    expect(config.warnings.join('\n')).not.toContain(markerEnc);
   });
 });
 
@@ -271,5 +275,76 @@ describe('optional deployment roots (W4-WIRE)', () => {
     const config = loadConfig({ ASSET_ROOT: '   ', TRASH_ROOT: '' });
     expect(config.assetRoot).toBeUndefined();
     expect(config.trashRoot).toBeUndefined();
+  });
+});
+
+describe('secret distinctness (DA-20-16)', () => {
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  const c = 'c'.repeat(40);
+
+  it('refuses boot when AUTH_SECRET equals the encryption key', () => {
+    expect(() => loadConfig({ AUTH_SECRET: a, ENCRYPTION_KEY: a })).toThrow(
+      /AUTH_SECRET must differ from ENCRYPTION_KEY/,
+    );
+  });
+
+  it('refuses boot when AUTH_SECRET equals the legacy alias key', () => {
+    expect(() => loadConfig({ AUTH_SECRET: a, SECRETS_ENCRYPTION_KEY: a })).toThrow(
+      /AUTH_SECRET must differ from ENCRYPTION_KEY/,
+    );
+  });
+
+  it('refuses boot when AUTH_SECRET equals SETUP_TOKEN', () => {
+    expect(() => loadConfig({ AUTH_SECRET: a, SETUP_TOKEN: a, ENCRYPTION_KEY: b })).toThrow(
+      /AUTH_SECRET must differ from SETUP_TOKEN/,
+    );
+  });
+
+  it('refuses boot when SETUP_TOKEN equals the encryption key', () => {
+    expect(() => loadConfig({ AUTH_SECRET: a, SETUP_TOKEN: b, ENCRYPTION_KEY: b })).toThrow(
+      /SETUP_TOKEN must differ from ENCRYPTION_KEY/,
+    );
+  });
+
+  it('boots when all three secrets differ', () => {
+    const config = loadConfig({ AUTH_SECRET: a, SETUP_TOKEN: b, ENCRYPTION_KEY: c });
+    expect(config.authSecretConfigured).toBe(true);
+    expect(config.setupTokenConfigured).toBe(true);
+    expect(config.encryptionKeyConfigured).toBe(true);
+  });
+
+  it('treats whitespace-only values as unset for the comparison', () => {
+    const config = loadConfig({ AUTH_SECRET: '   ', SETUP_TOKEN: '   ' });
+    expect(config.authSecretConfigured).toBe(false);
+    expect(config.setupTokenConfigured).toBe(false);
+  });
+});
+
+describe('key rotation variables (DA-20-11)', () => {
+  it('warns naming ENCRYPTION_KEY_VERSION when it is not a positive integer', () => {
+    for (const bad of ['0', 'abc', '1.5', '-2']) {
+      const config = loadConfig({ ENCRYPTION_KEY_VERSION: bad });
+      expect(config.warnings.join(' ')).toContain('ENCRYPTION_KEY_VERSION');
+    }
+  });
+
+  it('accepts a valid ENCRYPTION_KEY_VERSION without a warning', () => {
+    const config = loadConfig({ ENCRYPTION_KEY_VERSION: '2' });
+    expect(config.warnings.join(' ')).not.toContain('ENCRYPTION_KEY_VERSION');
+  });
+
+  it('warns naming ENCRYPTION_PREVIOUS_KEYS when an entry is malformed', () => {
+    const key = '00'.repeat(32);
+    for (const bad of ['not-a-pair', '1=', '2=zzzz', `2=${key},2=${key}`]) {
+      const config = loadConfig({ ENCRYPTION_PREVIOUS_KEYS: bad });
+      expect(config.warnings.join(' ')).toContain('ENCRYPTION_PREVIOUS_KEYS');
+    }
+  });
+
+  it('accepts well-formed ENCRYPTION_PREVIOUS_KEYS without a warning', () => {
+    const key = '00'.repeat(32);
+    const config = loadConfig({ ENCRYPTION_PREVIOUS_KEYS: `2=${key}` });
+    expect(config.warnings.join(' ')).not.toContain('ENCRYPTION_PREVIOUS_KEYS');
   });
 });

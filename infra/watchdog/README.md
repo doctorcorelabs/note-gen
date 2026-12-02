@@ -12,6 +12,7 @@ ada saat ini adalah skrip + definisi cron nonaktif + uji manual.
 
 - `notegen-tunnel-watchdog.sh`: probe jalur publik + restart tunnel.
 - `notegen-compose-watchdog.sh`: probe origin + restart service compose.
+- `test-token-format.sh`: uji format berkas token (tanpa muse-2, tanpa jaringan luar).
 - `README.md`: berkas ini.
 
 Kedua skrip berdiri sendiri (tanpa pustaka bersama). Aturan validasi
@@ -65,8 +66,8 @@ yang tiba lewat Caddy (peer = IP container Caddy) wajib membawa JWT valid.
   putusan: internal sehat hanya bila ready lewat Caddy valid, atau ready
   langsung valid + Caddy menjawab 401/403.
 
-PORT Caddy dapat diubah lewat `NOTEGEN_CADDY_PORT` (default 3200, kandidat
-K-05; konfirmasi terhadap peta port live saat setup). Port API internal
+PORT Caddy dapat diubah lewat `NOTEGEN_CADDY_PORT` (default 3200, final
+AD-146; dulu kandidat K-05). Port API internal
 dapat diubah lewat `NOTEGEN_API_PORT` (default 3001).
 
 ## Konfigurasi (environment)
@@ -77,7 +78,7 @@ Bersama:
 |---|---|---|
 | `NOTEGEN_IB_PY` | `~/workspace/custom-connectors/custom.instabox-muse2/bin/ib.py` | helper eksekusi jarak jauh (argumen `--id`) |
 | `NOTEGEN_MUSE2_ID` | `m_agqydoqzdmqmstatkg6mkqcymi` | id mesin muse-2 |
-| `NOTEGEN_CADDY_PORT` | `3200` | port host Caddy (kandidat K-05) |
+| `NOTEGEN_CADDY_PORT` | `3200` | port host Caddy (final, AD-146; dulu kandidat K-05) |
 | `NOTEGEN_API_PORT` | `3001` | port API di dalam container |
 | `NOTEGEN_PROJECT_DIR` | `/data/home/note-gen-web` | direktori rakitan compose di muse-2 |
 | `NOTEGEN_COMPOSE_FILE` | `docker-compose.yml` | berkas dasar compose di direktori rakitan |
@@ -158,10 +159,15 @@ masuk log/stdout.
 
 Launcher di `NOTEGEN_TUNNEL_LAUNCHER` wajib idempoten, kembali dengan
 cepat, dan mencetak tepat satu penanda hasil: frasa `sudah berjalan` bila
-tunnel sudah hidup (tidak berbuat apa-apa), atau frasa `dimulai` bila
-tunnel memang di-start. Watchdog membedakan keduanya dari output launcher
-dan mencatatnya; bila tidak ada penanda, hasilnya dicatat tidak diketahui
-dan putusan mengandalkan probe ulang. Bila launcher tidak ada atau tidak
+tunnel sudah hidup (tidak berbuat apa-apa), frasa `dimulai` bila
+tunnel memang di-start, atau frasa `flock-timeout` bila lock masih
+dipegang sesudah 15 detik (DA-18-K10: tidak ada upaya restart yang
+terjadi; launcher keluar exit 1). Watchdog membedakan ketiganya dari
+output launcher dan mencatatnya; bila tidak ada penanda, hasilnya
+dicatat tidak diketahui dan putusan mengandalkan probe ulang. Bila
+hasilnya `flock-timeout` dan probe ulang tetap gagal, run berakhir
+unhealthy TANPA menambah hitung kegagalan berturut-turut (tidak ada
+upaya restart yang gagal). Bila launcher tidak ada atau tidak
 executable, watchdog tidak me-restart dan exit 1 (tanpa hitung kegagalan).
 Path default di atas adalah nilai harapan; bila Q1A menamainya lain, set
 `NOTEGEN_TUNNEL_LAUNCHER` di definisi cron dan catat di runbook.
@@ -275,8 +281,13 @@ jalan manual sehat per skrip dari path itu.
   worker tanpa service worker berarti eskalasi. Set
   `NOTEGEN_WORKER_DEPLOYED=1` hanya sesudah worker nyata di-deploy.
 - Bentuk healthcheck container API dan probe liveness web (D-W4/D-W5)
-  belum diputus; watchdog menilai web lewat status container + healthcheck
-  apa pun bentuknya, dan Caddy lewat perbandingan probe, bukan healthcheck.
+  DIPUTUS AD-146 (AD-97 memutusnya untuk cakupan smoke, AD-146
+  meratifikasi untuk produksi): api container healthcheck =
+  /api/health/live, node/fetch form; ready tetap probe readiness
+  eksternal; web liveness = wget --spider ke / (10 detik/5 detik/5/10
+  detik); route-handler live TIDAK diadopsi untuk Fase 1. Watchdog
+  menilai web lewat status container + healthcheck wget --spider,
+  dan Caddy lewat perbandingan probe, bukan healthcheck.
 - Perilaku bentuk JSON `ib.py` atas perintah remote yang gagal tidak
   pernah diamati langsung oleh slot ini (muse-2 tidak disentuh); desain
   payload + ekstraktor toleran dibuat untuk itu dan wajib dikonfirmasi

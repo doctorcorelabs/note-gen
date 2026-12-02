@@ -103,6 +103,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   registerRequestId(app);
   registerErrorHandling(app, { version: deps.version });
+  // DA-19-07: global response hardening. Every API reply carries
+  // X-Content-Type-Options: nosniff, so a response whose body is
+  // sniffed as executable cannot be run in the victim origin. The
+  // hook sets only nosniff: no-store is already set per route where
+  // it applies (health, auth, error-handler), CSP is not set here
+  // (the report endpoint is a dedicated route with its own CSP), and
+  // no CORS headers are set anywhere in the API. A route that sets
+  // nosniff itself keeps its own value; this hook only fills the
+  // header when the reply does not already carry one.
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (!reply.hasHeader('x-content-type-options')) {
+      reply.header('x-content-type-options', 'nosniff');
+    }
+    return payload;
+  });
   // Cloudflare Access perimeter (desain-auth.md section 7; AD-132,
   // PREDEPLOY finding F-02; AD-133). When verification is enabled, the
   // preHandler is registered BEFORE the session hook, so the layer

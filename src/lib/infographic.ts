@@ -89,12 +89,17 @@ const renderInfographic = async (
 };
 
 const renderInfographicError = (container: HTMLElement, error: unknown) => {
+  // DA-21-12: the error message is untrusted text (it can carry
+  // markup from a failing render), so it must never be interpolated
+  // into innerHTML. Build the node with textContent instead.
   const message = error instanceof Error ? error.message : String(error);
-  container.innerHTML = `
-    <div style="color: #b91c1c; padding: 10px; border: 1px solid #b91c1c; background: rgba(185, 28, 28, 0.08);">
-      Infographic failed to render: ${message}
-    </div>
-  `;
+  const box = document.createElement('div');
+  box.style.color = '#b91c1c';
+  box.style.padding = '10px';
+  box.style.border = '1px solid #b91c1c';
+  box.style.background = 'rgba(185, 28, 28, 0.08)';
+  box.textContent = `Infographic failed to render: ${message}`;
+  container.replaceChildren(box);
 };
 
 const getInfographicCode = (element: HTMLElement) => {

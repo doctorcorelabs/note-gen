@@ -46,6 +46,13 @@ export function MathEditorDialog({
       return katex.renderToString(normalizeLatexForKatex(latex), {
         throwOnError: false,
         displayMode: type === 'block',
+        // DA-21-13: pin the same security-relevant KaTeX options as
+        // the chat response renderer (response-content.tsx): no
+        // trust, bounded macro expansion and glyph size. throwOnError
+        // stays false here because editor errors render inline.
+        trust: false,
+        maxExpand: 1_000,
+        maxSize: 20,
       })
     } catch (e) {
       setError((e as Error).message)

@@ -77,10 +77,14 @@ function firstText(document: Document, selectors: string[]) {
 
 function toAbsoluteUrl(value: string, baseUrl: string) {
   const trimmed = value.trim()
-  if (!trimmed || /^(?:data|javascript|blob):/i.test(trimmed)) return ''
+  // DA21-14: strip C0 control characters before the scheme test, the
+  // same hardening as DA21-03. A leading control character lets a
+  // `javascript:` URL slip past the scheme regex and survive as a URL.
+  const cleaned = trimmed.replace(/[\u0000-\u001f]/g, '')
+  if (!cleaned || /^(?:data|javascript|blob):/i.test(cleaned)) return ''
 
   try {
-    return new URL(trimmed, baseUrl).href
+    return new URL(cleaned, baseUrl).href
   } catch {
     return ''
   }

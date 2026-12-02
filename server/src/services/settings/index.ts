@@ -37,8 +37,14 @@ export function createProductionSettingsDeps(): SettingsServiceDeps {
   } catch {
     cipher = unavailableSecretCipher;
   }
+  // DA-20-12: key the idempotency hash with AUTH_SECRET so a stored
+  // idempotency row cannot be reversed into a secret value. An empty
+  // value means no key, and the legacy unkeyed hash applies; the
+  // config layer already warns at boot when AUTH_SECRET is unset.
+  const hmacKey = process.env.AUTH_SECRET;
   return {
     cipher,
     store: createProductionSettingsStore(),
+    ...(hmacKey !== undefined && hmacKey !== '' ? { idempotencyHmacKey: hmacKey } : {}),
   };
 }
