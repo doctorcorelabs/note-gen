@@ -89,14 +89,22 @@
 // 9. Restore does not prune missing tags or fall back to a default
 //    tag; that is REST route work. The kind restores the row with
 //    its stored tag set.
-// 10. Guard conversion: expectedTagVersion has no kind equivalent.
-//     When only a version is supplied, the adapter reads the
-//     current tag set and guards on that set; a concurrent change
-//     between the read and the write still answers 409 from the
-//     server set comparison. The version value itself is never
-//     sent. Force writes omit the guard, as in REST; the kind
-//     path cannot record the force-overwrite audit the REST
-//     service writes.
+// 10. Version-only guard rejected: expectedTagVersion has no
+//     kind equivalent, and the kind has no tag version counter
+//     to compare it against. A version-only call is rejected
+//     locally with an honest error (DA-11-09): the adapter must
+//     never read the current tag set and guard on that fresh
+//     set, because such a guard is vacuum for concurrent
+//     changes that happened before the read, exactly the case
+//     a version guard exists to catch. Callers send
+//     expectedTagIds from the record they loaded; the fresh
+//     read inside updateRecordTags supplies only the primary
+//     tag id for the server set comparison, never the guard
+//     set. When both fields are supplied, the set guard wins
+//     and the version value is ignored, never sent. Force
+//     writes omit the guard, as in REST; the kind path cannot
+//     record the force-overwrite audit the REST service
+//     writes.
 // 11. Errors: SqlAdapter failures are translated structurally to
 //     ApiError with the exact wire code, status, requestId, and
 //     details, so UI branching on apiErrorWireCode works
@@ -734,21 +742,28 @@ export class KindRecordsApi implements RecordsApiPort {
       );
       return this.getRecord(markId);
     }
-    // The kind guard needs the current primary tag, which the
-    // caller does not carry, so read the record first. The guard
-    // itself is still decided server-side at write time.
-    const current = await this.getRecord(markId);
-    let expectedTagIds = body.expectedTagIds;
-    if (expectedTagIds === undefined) {
-      if (body.expectedTagVersion === undefined) {
+    // DA-11-09: a version-only guard is rejected, fail-closed.
+    // The kind has no tag version counter, so converting a
+    // fresh read into a set guard would be vacuum: concurrent
+    // changes before the read would go undetected. The guard
+    // set must come from the record the caller loaded.
+    if (body.expectedTagIds === undefined) {
+      if (body.expectedTagVersion !== undefined) {
         throw new Error(
-          "updateRecordTags needs expectedTagIds unless force is true.",
+          "updateRecordTags cannot guard on expectedTagVersion alone: send expectedTagIds from the loaded record.",
         );
       }
-      // Divergence 10: version guard converted to a set guard
-      // from the fresh read above.
-      expectedTagIds = [...current.tagIds];
+      throw new Error(
+        "updateRecordTags needs expectedTagIds unless force is true.",
+      );
     }
+    const expectedTagIds = body.expectedTagIds;
+    // The kind guard needs the current primary tag, which the
+    // caller does not carry, so read the record first. The read
+    // supplies only the primary tag id; the guard set is the
+    // caller-loaded set, never the fresh read. The guard
+    // itself is still decided server-side at write time.
+    const current = await this.getRecord(markId);
     const expectedSet = [...expectedTagIds];
     await this.call(() =>
       this.sql.execute({
