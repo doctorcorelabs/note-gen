@@ -94,16 +94,13 @@ import {
   type FieldIssue,
 } from '../auth/validation.js';
 import { LOGIN_CHALLENGE_MAX_ATTEMPTS, LOGIN_CHALLENGE_MS, PASSWORD_MAX_LENGTH } from '../auth/values.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthCoreRouteDeps {
   auth: AuthContext;
 }
 
 const DEFAULT_WORKSPACE_NAME = 'Workspace';
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
-}
 
 function requestIp(request: FastifyRequest, auth: AuthContext): string | undefined {
   return clientIp(request, auth.trustProxy);
@@ -233,6 +230,18 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (completed) {
       throw ApiError.notFound();
     }
+    // DA-02-F15: a missing or short setup token must never guard
+    // setup, including on the AD-72 warn-and-continue path where
+    // boot proceeded without the prerequisite. Setup cannot run
+    // until a token of sufficient length is configured, so the
+    // handler refuses with 503 (the deployment is misconfigured),
+    // not the 401 a wrong token would get, so the misconfiguration
+    // is never mistaken for a wrong token. The 404/401 response
+    // shape for the completed and wrong-token cases is unchanged;
+    // unifying it stays a decision for the AD forum, not this fix.
+    if (!auth.setupTokenLengthOk) {
+      throw ApiError.serviceUnavailable('Setup is not available.');
+    }
     const ip = requestIp(request, auth);
     const rate = await checkAndCountSetupAttempt({ store, ip, authSecret: auth.authSecret, nowMs });
     if (!rate.allowed) {
@@ -259,14 +268,18 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     }
     const passwordHash = await auth.hasher.hash(password as string);
     try {
-      const created = await store.createFirstAccount({
-        email,
-        passwordHash,
-        workspaceName,
-        now: new Date(nowMs),
-        ip: ip ?? null,
-        userAgent: truncateUserAgent(requestUserAgent(request)),
-      });
+      const created = await unavailableOnDbError(
+        () =>
+          store.createFirstAccount({
+            email,
+            passwordHash,
+            workspaceName,
+            now: new Date(nowMs),
+            ip: ip ?? null,
+            userAgent: truncateUserAgent(requestUserAgent(request)),
+          }),
+        { passthrough: [InstallationAlreadyCompletedError] },
+      );
       return reply.code(201).send(successEnvelope({ id: created.userId, email, workspaceId: created.workspaceId }));
     } catch (error) {
       if (error instanceof InstallationAlreadyCompletedError) {
@@ -274,7 +287,19 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         // generic 404 as a completed installation.
         throw ApiError.notFound();
       }
-      throw ApiError.serviceUnavailable('The database is not available.');
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      // DA-04-F12: an unexpected failure while creating the first
+      // account is a 500, not a 503. A 503 claims the database is
+      // down; a code defect is not a database outage, and answering
+      // 503 for it hides the defect from every monitor. The detail
+      // goes to the server log only, never to the response. (Whether
+      // 500-vs-503-when-the-database-is-down is itself the right
+      // rule is AD-115, still open; this fix only stops the
+      // catch-all from mislabeling non-database failures.)
+      request.log.error({ err: error }, 'first account creation failed');
+      throw ApiError.internalError();
     }
   });
 
@@ -502,6 +527,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // POST /api/auth/logout: delete the current session server-side
   // and clear the cookie. 200 with null data.
   app.post('/api/auth/logout', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -528,6 +554,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // bump the credential epoch, and clear the cookie. Requires a
   // fresh step-up (403 step_up_required otherwise).
   app.post('/api/auth/logout-all', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -557,13 +584,13 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // GET /api/auth/sessions: the requester's own sessions, newest
   // activity first. No session ids, hashes, or CSRF tokens.
   app.get('/api/auth/sessions', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
     const store = requireStore(auth);
     const rows = await unavailableOnDbError(() => store.listSessionsByUser(principal.userId));
-    noStore(reply);
     return reply.code(200).send(successEnvelope(rows.map((row) => toSessionListEntry(row, principal.sessionId))));
   });
 
@@ -609,6 +636,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // frontend re-fetches it after a reload, when its in-memory copy
   // is gone. Never cached.
   app.get('/api/auth/csrf', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -621,7 +649,6 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (csrfToken === null) {
       throw ApiError.serviceUnavailable('Authentication is not configured.');
     }
-    noStore(reply);
     return reply.code(200).send(successEnvelope({ csrfToken }));
   });
 
@@ -633,6 +660,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // the data fields beyond ok are for the UI and are intentionally
   // tolerant on the guard side.
   app.get('/api/auth/me', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -660,7 +688,6 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         stepUpAt: loaded.row.stepUpAt === null ? null : loaded.row.stepUpAt.toISOString(),
       },
     };
-    noStore(reply);
     return reply.code(200).send(successEnvelope(body));
   });
 

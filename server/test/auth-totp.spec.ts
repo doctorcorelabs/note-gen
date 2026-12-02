@@ -368,6 +368,7 @@ describe('TOTP enrollment routes', () => {
         payload: JSON.stringify({ code: codeFor(started.secret, fixture.clock.nowMs) }),
       });
       expect(res.statusCode).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
       const data = bodyOf(res).data as { totpEnabled: boolean; csrfToken: string };
       expect(data.totpEnabled).toBe(true);
       expect(typeof data.csrfToken).toBe('string');
@@ -613,6 +614,7 @@ describe('TOTP enrollment routes', () => {
         payload: JSON.stringify({ code: codeFor(enrolled.secret, fixture.clock.nowMs) }),
       });
       expect(res.statusCode).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
       expect(bodyOf(res).data).toMatchObject({ totpEnabled: false });
       expect((await fixture.store.findUserById(session.userId))?.totpEnabled).toBe(false);
       expect(await fixture.store.findTotpCredential(session.userId)).toBeNull();

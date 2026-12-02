@@ -230,12 +230,26 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
  * relative value must never become a navigation away from the app.
  * Legitimate stored values are internal paths and pass through
  * unchanged; anything else falls back to the branch default.
+ * The rules mirror resolvePostLoginTarget (DA-01-F11, DA-21-09):
+ * trim, reject non-"/" starts, "//", backslashes, whitespace or
+ * angle brackets, and the /login and /setup paths, which are never
+ * valid restore targets.
  */
 function sanitizeRedirectTarget(target: string, fallback: string): string {
-  if (!target.startsWith("/") || target.startsWith("//")) {
+  const raw = target.trim();
+  if (
+    !raw.startsWith("/") ||
+    raw.startsWith("//") ||
+    raw.includes("\\") ||
+    /[\s<>]/.test(raw)
+  ) {
     return fallback;
   }
-  return target;
+  const path = raw.split(/[?#]/)[0];
+  if (path === "/login" || path === "/setup") {
+    return fallback;
+  }
+  return raw;
 }
 
 /**

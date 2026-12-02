@@ -40,6 +40,8 @@ import {
   AuthClientError,
   fetchCurrentAccount,
   getSharedAuthSession,
+  isValidEmailFormat,
+  isValidRecoveryCode,
   loginWithPassword,
   loginWithTotp,
   resolvePostLoginTarget,
@@ -74,11 +76,28 @@ export default function LoginPage() {
   const [challengeToken, setChallengeToken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
+  const [errorDetail, setErrorDetail] = useState<{ requestId: string | null; retryable: boolean } | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [expiredNotice, setExpiredNotice] = useState(false)
   const [target, setTarget] = useState('/')
   const emailRef = useRef<HTMLInputElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
+
+  // Record a page auth failure together with its machine detail
+  // (DA-01-F15, DA-06-23, DA-28-13): the banner shows the human
+  // message, the detail line below it shows the code, the request
+  // id when the server sent one, and a retry hint chosen from the
+  // retryable flag. A failure without an AuthClientError carries no
+  // detail.
+  function noteAuthError(error: unknown): void {
+    if (error instanceof AuthClientError) {
+      setErrorCode(error.code)
+      setErrorDetail({ requestId: error.requestId, retryable: error.retryable })
+    } else {
+      setErrorCode('SERVER_ERROR')
+      setErrorDetail(null)
+    }
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -105,11 +124,7 @@ export default function LoginPage() {
         if (cancelled) {
           return
         }
-        if (error instanceof AuthClientError) {
-          setErrorCode(error.code)
-        } else {
-          setErrorCode('SERVER_ERROR')
-        }
+        noteAuthError(error)
         setChecking(false)
       }
     }
@@ -137,8 +152,13 @@ export default function LoginPage() {
       setFieldError('Enter your email and password.')
       return
     }
+    if (!isValidEmailFormat(email)) {
+      setFieldError('Enter a valid email address.')
+      return
+    }
     setBusy(true)
     setErrorCode(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       const result = await loginWithPassword(getSharedAuthSession(), { email, password })
@@ -152,11 +172,7 @@ export default function LoginPage() {
         router.replace(target)
       }
     } catch (error) {
-      if (error instanceof AuthClientError) {
-        setErrorCode(error.code)
-      } else {
-        setErrorCode('SERVER_ERROR')
-      }
+      noteAuthError(error)
     } finally {
       setBusy(false)
     }
@@ -168,8 +184,8 @@ export default function LoginPage() {
       return
     }
     if (useRecovery) {
-      if (recoveryCode.trim() === '') {
-        setFieldError('Enter a recovery code.')
+      if (!isValidRecoveryCode(recoveryCode)) {
+        setFieldError('Enter a 16-character recovery code.')
         return
       }
     } else if (!/^\d{6}$/.test(code.trim())) {
@@ -178,6 +194,7 @@ export default function LoginPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       if (useRecovery) {
@@ -190,11 +207,7 @@ export default function LoginPage() {
       setChallengeToken(null)
       router.replace(target)
     } catch (error) {
-      if (error instanceof AuthClientError) {
-        setErrorCode(error.code)
-      } else {
-        setErrorCode('SERVER_ERROR')
-      }
+      noteAuthError(error)
     } finally {
       setBusy(false)
     }
@@ -206,6 +219,7 @@ export default function LoginPage() {
     setRecoveryCode('')
     setUseRecovery(false)
     setErrorCode(null)
+    setErrorDetail(null)
     setFieldError(null)
     setStep('credentials')
   }
@@ -246,9 +260,22 @@ export default function LoginPage() {
             </p>
           )}
           {errorCode !== null && (
-            <p role="alert" data-testid="auth-error" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {ERROR_MESSAGES[errorCode]}
-            </p>
+            <div className="mb-4">
+              <p role="alert" data-testid="auth-error" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {ERROR_MESSAGES[errorCode]}
+              </p>
+              {errorDetail !== null && (
+                <p className="mt-2 font-mono text-xs text-muted-foreground">
+                  Code: {errorCode}
+                  {errorDetail.requestId !== null ? ` · Request ID: ${errorDetail.requestId}` : ''}
+                  {errorDetail.retryable
+                    ? ' · Please try again.'
+                    : errorCode === 'VALIDATION_FAILED'
+                      ? ' · Check your input and try again.'
+                      : ''}
+                </p>
+              )}
+            </div>
           )}
           {step === 'credentials' ? (
             <form onSubmit={handleCredentials} noValidate>
@@ -355,6 +382,7 @@ export default function LoginPage() {
                       setUseRecovery(!useRecovery)
                       setFieldError(null)
                       setErrorCode(null)
+                      setErrorDetail(null)
                     }}
                     disabled={busy}
                     className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-50"

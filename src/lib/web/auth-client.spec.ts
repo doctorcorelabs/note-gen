@@ -23,6 +23,7 @@ import {
   createFirstAccount,
   fetchCurrentAccount,
   isSafeSessionRowId,
+  isValidRecoveryCode,
   isValidSetupPassword,
   isValidTotpCode,
   LOGIN_ENDPOINT,
@@ -31,6 +32,7 @@ import {
   loginWithTotp,
   ME_ENDPOINT,
   normalizeEmail,
+  normalizeRecoveryCode,
   parseAuthMeData,
   parseAuthSessionList,
   parseCurrentAccount,
@@ -763,19 +765,39 @@ describe("parseSetupResult and parseCurrentAccount", () => {
     expect(parseCurrentAccount(ME_BODY)).toEqual(ME_BODY);
   });
 
-  it("accepts a minimal me shape without session metadata", () => {
+  it("rejects a minimal me shape without session metadata", () => {
+    // The server always returns the full session plus createdAt
+    // (DA-01-F09): a shape without them is not a partial account,
+    // it is a malformed answer, and both parsers must reject it.
     expect(
       parseCurrentAccount({ id: "u", email: "a@b.c", role: "user", totpEnabled: false }),
-    ).toEqual({
-      id: "u",
-      email: "a@b.c",
-      role: "user",
-      totpEnabled: false,
-      createdAt: null,
-      lastLoginAt: null,
-      workspaceId: null,
-      session: null,
-    });
+    ).toBeNull();
+  });
+
+  it("agrees with parseAuthMeData on every shape", () => {
+    // Differential check (G13): the two parsers are one parser
+    // now, so they must accept and reject exactly the same shapes.
+    const shapes: unknown[] = [
+      ME_BODY,
+      { ...ME_BODY, extraField: "ignored" },
+      { id: "u", email: "a@b.c", role: "user", totpEnabled: false },
+      { ...ME_BODY, session: { id: "only" } },
+      { ...ME_BODY, session: null },
+      { ...ME_BODY, role: "root" },
+      { ...ME_BODY, createdAt: 123 },
+      { ...ME_BODY, lastLoginAt: undefined },
+      null,
+      [],
+      "ok",
+    ];
+    for (const shape of shapes) {
+      const current = parseCurrentAccount(shape);
+      const strict = parseAuthMeData(shape);
+      expect(current === null).toBe(strict === null);
+      if (current !== null && strict !== null) {
+        expect(current).toEqual(strict);
+      }
+    }
   });
 
   it("rejects a me body with a malformed session", () => {
@@ -806,6 +828,25 @@ describe("input helpers", () => {
     expect(isValidSetupPassword("twelve-chars")).toBe(true);
     expect(isValidSetupPassword("x".repeat(128))).toBe(true);
     expect(isValidSetupPassword("x".repeat(129))).toBe(false);
+  });
+
+  it("counts password length in code points and rejects NUL", () => {
+    // 65 astral characters are 130 UTF-16 units but 65 code
+    // points: valid here, exactly like the server shape check.
+    // A UTF-16 count would wrongly reject this password.
+    expect(isValidSetupPassword("😀".repeat(65))).toBe(true);
+    // 129 astral characters are 129 code points: too long.
+    expect(isValidSetupPassword("😀".repeat(129))).toBe(false);
+    expect(isValidSetupPassword("twelve-chars\0")).toBe(false);
+    expect(isValidSetupPassword("has\0nul-twelve")).toBe(false);
+  });
+
+  it("normalizes recovery codes and checks the 16-character shape", () => {
+    expect(normalizeRecoveryCode("  ABCD-1234-EFGH-5678 ")).toBe("abcd1234efgh5678");
+    expect(isValidRecoveryCode("abcd-1234-efgh-5678")).toBe(true);
+    expect(isValidRecoveryCode("ABCD1234EFGH5678")).toBe(true);
+    expect(isValidRecoveryCode("abcd-1234")).toBe(false);
+    expect(isValidRecoveryCode("")).toBe(false);
   });
 });
 
@@ -1030,9 +1071,23 @@ describe("loginWithTotp", () => {
     });
     await loginWithTotp(session, {
       challengeToken: "challenge-1",
-      recoveryCode: "  ABCD-1234 ",
+      recoveryCode: "  ABCD-1234-EFGH-5678 ",
     });
-    expect(bodyOf(calls[0])).toEqual({ challengeToken: "challenge-1", recoveryCode: "ABCD-1234" });
+    expect(bodyOf(calls[0])).toEqual({ challengeToken: "challenge-1", recoveryCode: "abcd1234efgh5678" });
+  });
+
+  it("rejects a malformed recovery code without a request", async () => {
+    const calls: PageCapturedCall[] = [];
+    const session = createAuthSession({
+      fetchFn: capturingFetch(calls, async () => pageJsonResponse(200, pageSuccessEnvelope(LOGIN_SUCCESS))),
+    });
+    await expect(
+      loginWithTotp(session, { challengeToken: "challenge-1", recoveryCode: "ABCD-1234" }),
+    ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(
+      loginWithTotp(session, { challengeToken: "challenge-1", recoveryCode: "   " }),
+    ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(calls).toHaveLength(0);
   });
 
   it("rejects a malformed code without a request", async () => {

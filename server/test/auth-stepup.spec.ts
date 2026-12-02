@@ -192,6 +192,7 @@ describe('POST /api/auth/step-up success', () => {
 
     const res = await stepUp(app, before, { password: USER_PASSWORD });
     expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
     const data = bodyOf(res).data as Record<string, unknown>;
     expect(Object.keys(data)).toEqual(['csrfToken']);
     expect(typeof data['csrfToken']).toBe('string');
