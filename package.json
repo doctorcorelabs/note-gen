@@ -21,6 +21,7 @@
     "test:adapter": "node scripts/run-adapter-tests.mjs",
     "test:contract": "vitest run --project contract",
     "test:contract:tauri": "CONTRACT_TAURI=1 vitest run --project contract",
+    "test:round-trip": "node scripts/round-trip-fixture.mjs",
     "test:watch": "vitest --project unit",
     "tauri": "tauri",
     "docs:build": "npm --prefix ./docs run build",

@@ -154,6 +154,13 @@ jobs:
         run: pnpm test:unit
       - name: Run server tests
         run: pnpm --dir server test
+      # DA-10-F23: the round-trip fixture proves fence behavior
+      # (including the upstream issue 1195 fix) and runs as a gate
+      # here, not only by hand. The script exits 1 when the fixed
+      # handlers lose content, break idempotence, or change files
+      # the upstream handled byte-identically.
+      - name: Run round-trip fixture gate
+        run: pnpm test:round-trip
 
   contract:
     name: Contract tests
