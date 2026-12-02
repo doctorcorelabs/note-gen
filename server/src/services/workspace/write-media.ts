@@ -318,6 +318,17 @@ function parseDispositionParams(headerValue: string): Map<string, string> {
 // closing delimiter. Part bodies keep their exact bytes: exactly one
 // trailing CRLF (the delimiter's line break) is stripped, nothing
 // more.
+//
+// Two early-abort caps (DA-04-F11) bound degenerate bodies before
+// they are copied in full: at most MAX_MULTIPART_PARTS parts, and at
+// most one file part. Every caller already rejects more than one
+// file part after parsing, so the second-file abort changes no valid
+// shape: assets and agent assets accept one file plus at most one
+// fileName field, media accepts one file plus path and at most one
+// guard field each (four parts at most), so a cap of 8 leaves
+// headroom for every valid shape.
+export const MAX_MULTIPART_PARTS = 8;
+
 export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart {
   const delimiter = Buffer.from(`--${boundary}`, 'utf8');
   const fields = new Map<string, string[]>();
@@ -329,6 +340,7 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
   }
   cursor += delimiter.length;
 
+  let partCount = 0;
   for (;;) {
     // After a delimiter comes CRLF (part follows), "--" (closing
     // delimiter), or "--" + CRLF. Anything else is malformed.
@@ -340,6 +352,10 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
     } else if (body[cursor] === 0x0a) {
       cursor += 1;
     } else {
+      throw invalidUpload();
+    }
+    partCount += 1;
+    if (partCount > MAX_MULTIPART_PARTS) {
       throw invalidUpload();
     }
 
@@ -397,6 +413,11 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
     const data = body.subarray(bodyStart, partEnd);
     const filename = params.get('filename');
     if (filename !== undefined) {
+      // DA-04-F11: a second file part aborts before its bytes are
+      // copied; every caller accepts exactly one file part.
+      if (files.length >= 1) {
+        throw invalidUpload();
+      }
       files.push({ name: fieldName, filename, contentType: partContentType, data: Buffer.from(data) });
     } else {
       const values = fields.get(fieldName) ?? [];

@@ -71,9 +71,9 @@ export function readServerVersion(): string {
 export type SetupBootPrerequisiteOutcome = 'proceed' | 'refused';
 
 // Enforces the SETUP_TOKEN boot prerequisite (desain-auth.md section
-// 2.2) through checkSetupBootPrerequisite: when the database holds no
-// accounts, boot must refuse unless a setup token of sufficient length
-// is configured. Returns 'refused' only when the store answers and the
+// 2.2) through checkSetupBootPrerequisite: when the installation is
+// not complete, boot must refuse unless a setup token of sufficient
+// length is configured. Returns 'refused' only when the store answers and the
 // prerequisite fails. A null store (no usable database) or a database
 // error (for example an unmigrated database) means the prerequisite
 // cannot be checked: warn through the callback and return 'proceed',

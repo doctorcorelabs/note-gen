@@ -58,12 +58,10 @@
 // report. Reusing the reset:ip scope would be wrong: the confirm
 // bucket has a different limit and window from the request bucket.
 //
-// The audit event names are desain-auth.md section 12.1. They are
-// not members of the frozen AuditEventType union (values.ts), so
-// they travel as plain strings here and the route asserts them at
-// the AuthStore boundary. The audit_events.event_type column is
-// unconstrained text, so the asserted value is stored verbatim.
-// The V3-02 values amendment removes the assertion.
+// The audit event names are desain-auth.md section 12.1 and members
+// of the AuditEventType union (values.ts, DA-02-K09). The
+// audit_events.event_type column is unconstrained text, so the value
+// is stored verbatim.
 
 import { and, eq, isNull } from 'drizzle-orm';
 import { ApiError } from '../../plugins/envelope.js';
@@ -71,6 +69,7 @@ import { accountActionTokens, type Database } from '../../db/index.js';
 import { hashToken, newOpaqueToken } from '../../auth/crypto.js';
 import { passwordShapeIssue, type PasswordHasher } from '../../auth/passwords.js';
 import { unavailableOnDbError } from '../../auth/service.js';
+import { AUDIT_EVENT_TYPES } from '../../auth/values.js';
 import type { AuthStore, AuthUserRow } from '../../auth/store.js';
 import { validationFailed } from '../../auth/validation.js';
 
@@ -94,10 +93,10 @@ export const RESET_CONFIRM_IP_SCOPE = 'reset-confirm:ip';
 export const RESET_REQUEST_MESSAGE = 'If the email is registered, a reset link has been sent.';
 export const RESET_CONFIRM_MESSAGE = 'Password updated. Please log in again.';
 
-// Plain strings on purpose: see the module header on the frozen
-// AuditEventType union.
-export const PASSWORD_RESET_REQUESTED_EVENT: string = 'password_reset_requested';
-export const PASSWORD_RESET_COMPLETED_EVENT: string = 'password_reset_completed';
+// Members of the AuditEventType union (values.ts, DA-02-K09); the
+// route passes them to recordAudit without a cast.
+export const PASSWORD_RESET_REQUESTED_EVENT = AUDIT_EVENT_TYPES.passwordResetRequested;
+export const PASSWORD_RESET_COMPLETED_EVENT = AUDIT_EVENT_TYPES.passwordResetCompleted;
 
 export type ActionTokenRow = typeof accountActionTokens.$inferSelect;
 
@@ -294,8 +293,16 @@ export async function completePasswordReset(input: {
     throw invalidActionToken();
   }
   const passwordHash = await input.hasher.hash(input.newPassword);
+  // A successful reset proves email ownership, so the lockout row is
+  // cleared inside the same transaction as the password replacement
+  // (DA-03-F13): the owner must be able to log in again at once
+  // instead of waiting out a lockout an attacker triggered.
   await unavailableOnDbError(() =>
-    input.store.replaceUserPassword(input.user.id, { passwordHash, passwordChangedAt: input.now }),
+    input.store.replaceUserPassword(
+      input.user.id,
+      { passwordHash, passwordChangedAt: input.now },
+      { clearLockout: true },
+    ),
   );
   return input.user;
 }

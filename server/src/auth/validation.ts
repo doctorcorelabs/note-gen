@@ -47,6 +47,21 @@ export function unknownFieldIssues(body: Record<string, unknown>, allowed: reado
     .map((key) => ({ field: key, issue: 'unknown field' }));
 }
 
+// Endpoints without a body schema (logout, logout-all, session
+// revoke, TOTP enroll/start, admin disable/restore/revoke) must
+// still reject a body that carries fields (kontrak section 1.5,
+// DA-04-F08): a JSON body that is not an empty object is a client
+// mistake, answered 400 validation_failed. A missing body
+// (undefined, the Fastify value for a bodyless POST) is accepted,
+// as is an empty object.
+export function rejectNonEmptyBody(body: unknown): void {
+  if (body === undefined) {
+    return;
+  }
+  const record = requireBodyObject(body);
+  throwIfIssues(unknownFieldIssues(record, []));
+}
+
 // Reads a required string field. Returns undefined and records an
 // issue when the field is missing, mistyped, or (unless allowEmpty)
 // empty after trimming. The returned value is the raw string; callers

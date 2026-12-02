@@ -19,9 +19,12 @@
 // - Path ids are validated as UUIDs; a malformed id answers the same
 //   generic 404 as an unknown id (mirrors the own-session revoke in
 //   routes/auth-core.ts).
-// - Bodies are ignored: disable, restore, and session revoke carry
-//   no body schema, like logout in auth-core.ts. No reason field is
-//   accepted, because the contract defines none.
+// - Bodies are rejected when they carry fields: disable, restore,
+//   and session revoke carry no body schema, like logout in
+//   auth-core.ts, so a body with any field answers 400
+//   validation_failed (DA-04-F08); a missing body or an empty object
+//   is accepted. No reason field is accepted, because the contract
+//   defines none.
 // - The list response carries Cache-Control: no-store, like /me and
 //   /csrf: account metadata must never sit in a shared cache.
 //
@@ -33,6 +36,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { getPrincipal } from '../middleware/auth-hook.js';
 import { clientIp, isUuid, truncateUserAgent } from '../auth/crypto.js';
+import { rejectNonEmptyBody } from '../auth/validation.js';
 import {
   disableAccount,
   listAccounts,
@@ -100,6 +104,7 @@ export async function registerAuthAdminRoutes(
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       await disableAccount(store, principal, id, factsOf(request, deps));
       return reply.code(200).send(successEnvelope(null));
@@ -117,6 +122,7 @@ export async function registerAuthAdminRoutes(
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       await restoreAccount(store, principal, id, factsOf(request, deps));
       return reply.code(200).send(successEnvelope(null));
@@ -135,6 +141,7 @@ export async function registerAuthAdminRoutes(
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       const sessionId = pathId(request, 'sessionId');
       await revokeAccountSession(store, principal, id, sessionId, factsOf(request, deps));

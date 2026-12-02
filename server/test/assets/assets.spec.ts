@@ -825,6 +825,26 @@ describe('asset routes', () => {
     expect(errorOf(extraField).code).toBe('invalid_upload');
   });
 
+  it('maps a parser-cap 413 to asset_too_large with limitBytes (DA-04-F10)', async () => {
+    // limitBytes 16 sets the parser cap to 16 + 64 KiB; a payload
+    // above the cap is rejected by Fastify before the service runs,
+    // and the route bodyTooLarge mapping (DA-6 A17-01) must answer
+    // with the service code and limit, not payload_too_large.
+    const { app } = await makeApp({ limitBytes: 16 });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/assets',
+      headers: {
+        ...MUTATION_HEADERS,
+        'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+      },
+      payload: uploadPayload(Buffer.alloc(70_000, 0x89)),
+    });
+    expect(res.statusCode).toBe(413);
+    expect(errorOf(res).code).toBe('asset_too_large');
+    expect(errorOf(res).details).toEqual({ limitBytes: 16 });
+  });
+
   it('gives every upload a fresh key', async () => {
     const { app } = await makeApp();
     const keys: string[] = [];

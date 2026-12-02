@@ -157,17 +157,24 @@ export function requireStore(context: AuthContext): AuthStore {
 }
 
 // SETUP_TOKEN boot prerequisite (V2-02 handoff, desain-auth.md
-// section 2.1): when the database holds no accounts, boot must
+// section 2.1): when the installation is not complete, boot must
 // refuse unless a setup token of sufficient length is configured.
-// Returns 'ok' or 'refused'; database errors propagate so the caller
-// (server.ts) can warn and continue when migrations have not run
-// yet, instead of refusing boot for an unmigrated database.
+// The predicate is the same isInstallationCompleted the setup gate
+// uses (DA-03-F11): the old user-count predicate refused boot when
+// the only account had been deleted after installation completed,
+// even though the setup endpoint was already 404 and the token
+// granted nothing. Returns 'ok' or 'refused'; database errors
+// propagate so the caller (server.ts) can warn and continue when
+// migrations have not run yet, instead of refusing boot for an
+// unmigrated database. NOTE: aligning the predicate changes the
+// refused semantics AD-72 recorded (a completed installation with
+// zero accounts no longer refuses); an AD-72 addendum is owed to
+// record the change.
 export async function checkSetupBootPrerequisite(
   store: AuthStore,
   flags: SetupPrerequisiteFlags,
 ): Promise<'ok' | 'refused'> {
-  const userCount = await store.getUserCount();
-  if (userCount > 0) {
+  if (await store.isInstallationCompleted()) {
     return 'ok';
   }
   if (!flags.setupTokenConfigured || !flags.setupTokenLengthOk) {

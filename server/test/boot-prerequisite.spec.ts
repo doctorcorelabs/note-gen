@@ -4,14 +4,17 @@
 
 // Tests for the SETUP_TOKEN boot prerequisite wiring (desain-auth.md
 // section 2.2; 30-F4-4 / 02-U1). server.ts must refuse boot when the
-// database holds no accounts and no setup token of sufficient length
-// is configured, must boot when accounts exist regardless of the
-// token flags, and must warn and continue when the prerequisite
-// cannot be checked (no usable database, or a database error such as
-// an unmigrated database), so health checks keep reporting readiness
-// honestly. These tests pin enforceSetupBootPrerequisite, the helper
-// main() calls before buildApp; they do not change the setup endpoint
-// itself. Flags only, never secret values, reach this module.
+// installation is not complete and no setup token of sufficient length
+// is configured (DA-03-F11: the predicate is isInstallationCompleted,
+// the same check the setup gate uses; a completed installation with
+// zero accounts boots), must boot when the installation is complete
+// regardless of the token flags, and must warn and continue when the
+// prerequisite cannot be checked (no usable database, or a database
+// error such as an unmigrated database), so health checks keep
+// reporting readiness honestly. These tests pin
+// enforceSetupBootPrerequisite, the helper main() calls before
+// buildApp; they do not change the setup endpoint itself. Flags only,
+// never secret values, reach this module.
 
 import { describe, expect, it } from 'vitest';
 import { enforceSetupBootPrerequisite, enforceSingleAccountBootPrerequisite } from '../src/server.js';
@@ -22,8 +25,15 @@ const NO_TOKEN: SetupPrerequisiteFlags = { setupTokenConfigured: false, setupTok
 const SHORT_TOKEN: SetupPrerequisiteFlags = { setupTokenConfigured: true, setupTokenLengthOk: false };
 const GOOD_TOKEN: SetupPrerequisiteFlags = { setupTokenConfigured: true, setupTokenLengthOk: true };
 
+// Throws from both queries the boot prerequisites consult:
+// getUserCount (single-account prerequisite) and
+// isInstallationCompleted (setup prerequisite, DA-03-F11).
 class ThrowingStore extends FakeAuthStore {
   async getUserCount(): Promise<number> {
+    throw new Error('relation "users" does not exist');
+  }
+
+  async isInstallationCompleted(): Promise<boolean> {
     throw new Error('relation "users" does not exist');
   }
 }
@@ -89,7 +99,7 @@ describe('enforceSetupBootPrerequisite', () => {
     expect(warnings[0]).toContain('SETUP_TOKEN');
   });
 
-  it('warns and proceeds when the user-count query fails, without error detail', async () => {
+  it('warns and proceeds when the installation check fails, without error detail', async () => {
     const warnings: string[] = [];
     const outcome = await enforceSetupBootPrerequisite(new ThrowingStore(), NO_TOKEN, (message) => {
       warnings.push(message);

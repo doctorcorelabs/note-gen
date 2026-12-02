@@ -126,7 +126,12 @@ export interface AuthStore {
   findUserById(id: string): Promise<AuthUserRow | null>;
   updateUserPasswordHash(userId: string, passwordHash: string): Promise<void>;
   updateUserLastLogin(userId: string, at: Date): Promise<void>;
-  replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number>;
+  replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }, options?: { clearLockout?: boolean }): Promise<number>;
+  // When clearLockout is set, the account_lockouts row is deleted
+  // inside the same transaction as the password replacement
+  // (DA-03-F13): a successful password reset proves email ownership,
+  // so the owner must not stay locked out until the lockout expires.
+  // The change-password path passes nothing and keeps its behavior.
   // When an audit event is supplied it is written inside the same
   // transaction, so a failed audit write fails the revocation
   // (desain-auth.md transaction discipline for credential-changing
@@ -294,7 +299,7 @@ export class DrizzleAuthStore implements AuthStore {
     await this.db.update(users).set({ lastLoginAt: at, updatedAt: at }).where(eq(users.id, userId));
   }
 
-  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number> {
+  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }, options?: { clearLockout?: boolean }): Promise<number> {
     return this.db.transaction(async (tx) => {
       const rows = await tx
         .update(users)
@@ -311,6 +316,9 @@ export class DrizzleAuthStore implements AuthStore {
         throw new Error('Password change found no user row.');
       }
       await tx.delete(sessions).where(eq(sessions.userId, userId));
+      if (options?.clearLockout === true) {
+        await tx.delete(accountLockouts).where(eq(accountLockouts.userId, userId));
+      }
       return epoch;
     });
   }

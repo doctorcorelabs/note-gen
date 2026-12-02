@@ -273,6 +273,9 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       const res = await app.inject({ method: 'DELETE', url: '/api/workspace/list', headers: AUTH_HEADERS });
       const error = expectErrorEnvelope(res, 405, 'method_not_allowed');
       expect(error.retryable).toBe(false);
+      // DA-05-06: a 405 carries Allow with the registered methods
+      // for the path (GET plus the HEAD route Fastify generates).
+      expect(res.headers['allow']).toBe('GET, HEAD');
     });
 
     it('rejects a mutation without Origin with 403 origin_rejected', async () => {

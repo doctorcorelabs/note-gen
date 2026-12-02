@@ -42,11 +42,11 @@
 //
 // Audit event names are the desain-auth.md section 12.1 names
 // (account_disabled, account_restored, session_revoked). They are
-// declared locally here because the frozen AUDIT_EVENT_TYPES catalog
-// in auth/values.ts does not list admin types yet; the integrator
-// extends that catalog (or the adapter maps these names) at merge
-// time. Audit metadata carries no secret: only the target account
-// id and the actor, which the audit row already records.
+// members of the central AUDIT_EVENT_TYPES catalog in
+// auth/values.ts (DA-02-K09); the local alias below keeps the admin
+// paths precise while proving membership in that catalog. Audit
+// metadata carries no secret: only the target account id and the
+// actor, which the audit row already records.
 //
 // Anti-enumeration: an unknown account id, a malformed id, and a
 // session id owned by a different account all answer the same
@@ -56,6 +56,7 @@
 import { ApiError } from '../../plugins/envelope.js';
 import type { SessionPrincipal } from '../../middleware/auth-hook.js';
 import { unavailableOnDbError, type UserRole } from '../../auth/service.js';
+import type { AuditEventType } from '../../auth/values.js';
 
 export type AccountStatus = 'active' | 'disabled';
 
@@ -70,7 +71,10 @@ export interface AccountMetadata {
   status: AccountStatus;
 }
 
-export type AdminAuditEventType = 'account_disabled' | 'account_restored' | 'session_revoked';
+export type AdminAuditEventType = Extract<
+  AuditEventType,
+  'account_disabled' | 'account_restored' | 'session_revoked'
+>;
 
 export interface AdminAuditEventInput {
   userId: string;
@@ -117,7 +121,11 @@ export interface SetUserStatusResult {
 //   from the requested status: update status, disabled_at (now on
 //   disable, null on restore), disabled_reason (null), and
 //   credential_epoch (+1); delete every session row of the account;
-//   insert the audit event. When the stored status already equals
+//   insert the audit event. Restoring also deletes the
+//   account_lockouts row in the same transaction (DA-03-F13): an
+//   admin restore proves authority, so the account must be able to
+//   log in again at once instead of waiting out a lockout an
+//   attacker triggered. When the stored status already equals
 //   the requested status, change nothing and return changed: false
 //   with the current epoch. Return null when the id is unknown.
 // - findSessionById / deleteSessionById: the sessions table, by

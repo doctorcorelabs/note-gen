@@ -58,7 +58,6 @@ import { requireStore, type AuthContext } from '../auth/context.js';
 import { clientIp, normalizeEmail, truncateUserAgent } from '../auth/crypto.js';
 import { recordAudit } from '../auth/service.js';
 import type { AuthStore } from '../auth/store.js';
-import type { AuditEventType } from '../auth/values.js';
 import {
   completePasswordReset,
   PASSWORD_RESET_COMPLETED_EVENT,
@@ -185,15 +184,12 @@ export async function registerAuthResetRoutes(app: FastifyInstance, deps: AuthRe
 
     const outcome = await requestPasswordReset({ store, resetStore, email, smtpConfigured, nowMs });
     if (outcome.tokenCreated && outcome.userId !== null) {
-      // The event name is asserted past the frozen AuditEventType
-      // union; see password-reset.ts for why the assertion exists
-      // and when the V3-02 values amendment removes it.
       await recordAudit(
         store,
         {
           userId: outcome.userId,
           actorUserId: outcome.userId,
-          eventType: PASSWORD_RESET_REQUESTED_EVENT as AuditEventType,
+          eventType: PASSWORD_RESET_REQUESTED_EVENT,
           ip: ip ?? null,
           userAgent: truncateUserAgent(requestUserAgent(request)),
           metadata: {},
@@ -247,7 +243,7 @@ export async function registerAuthResetRoutes(app: FastifyInstance, deps: AuthRe
       {
         userId: user.id,
         actorUserId: user.id,
-        eventType: PASSWORD_RESET_COMPLETED_EVENT as AuditEventType,
+        eventType: PASSWORD_RESET_COMPLETED_EVENT,
         ip: ip ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
         metadata: {},

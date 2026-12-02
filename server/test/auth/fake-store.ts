@@ -143,7 +143,7 @@ export class FakeAuthStore implements AuthStore {
     }
   }
 
-  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number> {
+  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }, options?: { clearLockout?: boolean }): Promise<number> {
     const user = this.users.get(userId);
     if (user === undefined) {
       throw new Error('Password change found no user row.');
@@ -153,6 +153,9 @@ export class FakeAuthStore implements AuthStore {
     user.credentialEpoch += 1;
     user.updatedAt = input.passwordChangedAt;
     await this.deleteSessionsByUser(userId);
+    if (options?.clearLockout === true) {
+      this.lockouts.delete(userId);
+    }
     return user.credentialEpoch;
   }
 

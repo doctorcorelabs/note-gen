@@ -21,7 +21,9 @@
 //   loadSessionAndUser when they need more than the principal.
 // - Bodies are validated strictly: unknown fields are rejected with
 //   details.fields (kontrak section 1.5). Logout, logout-all, and
-//   session revoke carry no body schema and ignore any body sent.
+//   session revoke carry no body schema, so a body with any field
+//   is rejected (DA-04-F08); a missing body or an empty object is
+//   accepted.
 // - Setup, login, and login/totp answers carry Cache-Control
 //   no-store, set at handler entry so error answers keep it too
 //   (T-28-1).
@@ -87,6 +89,7 @@ import { deriveSealKey, unsealTotpSecret } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../auth/totp-verify.js';
 import {
   optionalString,
+  rejectNonEmptyBody,
   requireBodyObject,
   requiredString,
   throwIfIssues,
@@ -506,6 +509,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const store = requireStore(auth);
     await unavailableOnDbError(() => store.deleteSessionById(principal.sessionId));
     await recordAudit(
@@ -532,6 +536,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const loaded = await loadSessionAndUser(auth, request, principal);
     if (loaded === null) {
       throw ApiError.unauthenticated();
@@ -575,6 +580,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const params = request.params as { id?: unknown };
     const id = typeof params.id === 'string' ? params.id : '';
     if (!isUuid(id)) {

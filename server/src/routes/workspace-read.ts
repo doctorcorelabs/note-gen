@@ -26,7 +26,7 @@
 // the read service.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { quoteETag } from '../lib/revision.js';
+import { ifNoneMatchMatches, quoteETag } from '../lib/revision.js';
 import { successEnvelope } from '../plugins/envelope.js';
 import { createWorkspaceReader, type WorkspaceReaderDeps } from '../services/workspace/read.js';
 
@@ -94,6 +94,12 @@ export async function registerWorkspaceReadRoutes(
         const head = await reader.headFile(query['path']);
         setFileHeaders(reply, head);
         reply.header('Content-Length', String(head.size));
+        // DA-05-05: HEAD honors If-None-Match like GET (and like the
+        // media HEAD path): a matching revision answers 304 with the
+        // same headers and no body.
+        if (ifNoneMatchMatches(request.headers['if-none-match'], head.revision)) {
+          return reply.code(304).send();
+        }
         return reply.code(200).send();
       }
       const result = await reader.readFile(query['path'], request.headers['if-none-match']);

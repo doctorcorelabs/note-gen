@@ -354,6 +354,26 @@ describe('TOTP enrollment routes', () => {
       expect(noCsrf.statusCode).toBe(403);
       expect(bodyOf(noCsrf).error?.code).toBe('csrf_invalid');
     });
+
+    it('rejects a body that carries fields, accepts a missing or empty body (DA-04-F08)', async () => {
+      const session = await steppedUpSession(fixture, 'a@example.invalid');
+      const rejected = await app.inject({
+        method: 'POST',
+        url: '/api/auth/totp/enroll/start',
+        headers: { ...sessionHeaders(session.cookie, session.csrfToken), ...jsonPayload({}).headers },
+        payload: JSON.stringify({ reason: 'x' }),
+      });
+      expect(rejected.statusCode).toBe(400);
+      expect(bodyOf(rejected).error?.code).toBe('validation_failed');
+      expect(fixture.store.stages.get(session.userId)).toBeUndefined();
+      const empty = await app.inject({
+        method: 'POST',
+        url: '/api/auth/totp/enroll/start',
+        headers: { ...sessionHeaders(session.cookie, session.csrfToken), ...jsonPayload({}).headers },
+        payload: JSON.stringify({}),
+      });
+      expect(empty.statusCode).toBe(200);
+    });
   });
 
   describe('POST /api/auth/totp/enroll/confirm', () => {

@@ -146,6 +146,12 @@ export function registerErrorHandling(app: FastifyInstance, deps: ErrorHandlingD
     // matches, or a matching pattern does serve the method (a state
     // the router should never produce here), the answer stays 404.
     if (matches.length > 0 && !methodKnown) {
+      // DA-05-06: a 405 carries Allow (RFC 9110 SHOULD) with the
+      // methods the registry knows for the matching patterns,
+      // sorted; the registry already merges methods per pattern,
+      // including the HEAD routes Fastify generates from GET routes.
+      const allow = [...new Set(matches.flatMap((entry) => [...entry.methods]))].sort().join(', ');
+      reply.header('Allow', allow);
       reply.code(405).send(errorEnvelope('method_not_allowed', 'Method not allowed.', request.id));
       return;
     }
@@ -191,6 +197,15 @@ export function registerErrorHandling(app: FastifyInstance, deps: ErrorHandlingD
       request.log.warn({ code: envelope.error.code, statusCode }, 'request failed');
     }
     if (!reply.sent) {
+      if (statusCode === 429 || statusCode === 503) {
+        // DA-03-F14: a thrown 429 or 503 carries Retry-After here,
+        // because the global handler is its only path to the wire
+        // (the rate-limit middleware sets the header only for the
+        // 429s it sends itself). 60 seconds is the conservative
+        // default; desain-auth.md 6.1 requires Retry-After on the
+        // 503 fail-closed answer for a database failure.
+        reply.header('Retry-After', '60');
+      }
       reply.code(statusCode).send(envelope);
     }
   });

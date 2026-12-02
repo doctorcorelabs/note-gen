@@ -47,10 +47,10 @@
 
 import { createHash } from 'node:crypto';
 import { ApiError } from '../../plugins/envelope.js';
+import { parseIdempotencyKey as sharedParseIdempotencyKey } from '../../lib/idempotency.js';
 import {
   DB_MAX_OPERATIONS_PER_REQUEST,
   FORBIDDEN_OPERATION_FIELDS,
-  IDEMPOTENCY_KEY_MAX_LENGTH,
   dbOpGroup,
   type DbOpGroup,
 } from './kinds.js';
@@ -132,21 +132,11 @@ function validateOneOperation(value: unknown, index: number, group: DbOpGroup): 
 
 // Validate the Idempotency-Key header for POST /api/transactions
 // (kontrak 1.6: opaque client string, at most 128 characters).
-// Returns null when no usable key was sent. A duplicated header or
-// an overlong key is a validation failure, not a silent ignore.
+// Delegates to the shared parser in lib/idempotency.ts (DA-05-07):
+// returns null when no key was sent, trims the value, and rejects an
+// empty-after-trim, duplicated, or over-long key with 400.
 export function validateIdempotencyKey(header: string | string[] | undefined): string | null {
-  if (header === undefined || header === '') {
-    return null;
-  }
-  if (Array.isArray(header)) {
-    throw validationFailed([{ field: 'Idempotency-Key', issue: 'must be a single value' }]);
-  }
-  if (header.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
-    throw validationFailed([
-      { field: 'Idempotency-Key', issue: `must be at most ${IDEMPOTENCY_KEY_MAX_LENGTH} characters` },
-    ]);
-  }
-  return header;
+  return sharedParseIdempotencyKey(header);
 }
 
 // Deterministic JSON serialization: object keys sorted recursively,
