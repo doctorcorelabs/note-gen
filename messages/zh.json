@@ -5009,6 +5009,9 @@
         },
         "create": {
           "title": "新建记录",
+          "discardDraftTitle": "要放弃这份草稿吗？",
+          "discardDraftDescription": "未保存的草稿将会丢失。",
+          "discardDraftAction": "放弃草稿",
           "textTitle": "新建文本记录",
           "linkTitle": "新建链接记录",
           "imageTitle": "新建图片记录",
@@ -5044,6 +5047,7 @@
         },
         "detail": {
           "notFound": "这条记录已不存在。",
+          "untitled": "未命名记录",
           "noExtractedContent": "暂无提取内容，此版本不支持内容增强。",
           "edit": "编辑",
           "saveEdit": "保存修改",
@@ -5079,6 +5083,7 @@
           "tagLocked": "此标签已锁定，无法更改。",
           "tagNameTooLong": "标签名称最多 100 个字符。",
           "tagNameInvalid": "标签名称不能包含控制字符。",
+          "tagNameComma": "标签名称不能包含逗号。",
           "deleteTagAffected": "{count} 条记录正在使用此标签。",
           "deleteTagAffectedDirect": "{records} record(s) and {notes} note(s) use this tag directly.",
           "deleteUnavailable": "标签删除暂不支持。"

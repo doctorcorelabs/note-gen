@@ -5,7 +5,8 @@
 // no React, no store: every function here is unit testable without a
 // server. Tag name rules follow fase1/kontrak-api-kanonis.md section
 // 3.6 and fase1/desain-record-search.md (V1-14) section 5.2: a name is
-// 1-100 characters after trimming, with no control characters. The
+// 1-100 characters after trimming, with no control characters and
+// no commas (DA11-25: commas split tag names in list queries). The
 // server trims leading and trailing space and answers 409
 // tag_name_taken for a duplicate name; the server stays authoritative
 // and this module only rejects input the wire rules already reject.
@@ -26,7 +27,7 @@
 export const TAG_NAME_MAX_LENGTH = 100;
 
 /** Why a tag name fails client-side validation. */
-export type TagNameProblem = "empty" | "tooLong" | "controlChars";
+export type TagNameProblem = "empty" | "tooLong" | "controlChars" | "comma";
 
 export type TagNameValidation =
   | { ok: true; name: string }
@@ -48,7 +49,9 @@ export function normalizeTagName(name: string): string {
  * character; the server count stays authoritative. A name that is
  * both too long and contains a control character reports
  * "controlChars" first, so an invisible character is not hidden
- * behind a length complaint.
+ * behind a length complaint. A comma is rejected outright (DA11-25):
+ * list queries join tag names with commas, so a comma inside a
+ * name would split it into two names on the way back.
  */
 export function validateTagName(rawName: string): TagNameValidation {
   const name = normalizeTagName(rawName);
@@ -57,6 +60,9 @@ export function validateTagName(rawName: string): TagNameValidation {
   }
   if (CONTROL_CHAR_PATTERN.test(name)) {
     return { ok: false, reason: "controlChars" };
+  }
+  if (name.includes(",")) {
+    return { ok: false, reason: "comma" };
   }
   if ([...name].length > TAG_NAME_MAX_LENGTH) {
     return { ok: false, reason: "tooLong" };

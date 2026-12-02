@@ -59,8 +59,17 @@ function persistCanvasHistory(id: string, history: CanvasHistoryState) {
   historySaveChains.set(id, nextSave)
   void nextSave.then(() => {
     if (historySaveChains.get(id) === nextSave) historySaveChains.delete(id)
-  }, () => {
+  }, (error) => {
     if (historySaveChains.get(id) === nextSave) historySaveChains.delete(id)
+    // DA11-27: a failed history write used to vanish silently:
+    // updateCanvasHistory goes through getDb, which always
+    // rejects in web mode, and the store already holds the new
+    // state, so undo still works in memory. Say so out loud
+    // instead: the history is not persisted, and the next reload
+    // loses it. Migrating the write to the canvases.save kind
+    // (new undo/redo columns plus a patch extension) stays a
+    // decision for canvas reactivation, not a desk fix.
+    console.warn('[canvas] Unable to persist canvas history', { canvasId: id, error })
   })
 }
 

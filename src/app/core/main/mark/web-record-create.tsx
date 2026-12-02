@@ -30,6 +30,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   buildFileCreateBody,
   buildImageCreateBody,
   buildLinkCreateBody,
@@ -104,6 +114,7 @@ export function WebRecordCreate({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [pasteNote, setPasteNote] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // One sourceId per draft: retries of the same save reuse it, so a
   // retry answers duplicate instead of creating a second record.
@@ -125,11 +136,47 @@ export function WebRecordCreate({
     setNotice(null);
     setPasteNote(null);
     sourceIdRef.current = null;
+    if (next === flow) return;
+    // DA11-21: the file input is shared between the image and file
+    // flows, and the caption rides with it; a file or caption
+    // picked in one flow must not leak into the other. Clearing
+    // the DOM value too, so re-picking the same file still fires
+    // onChange.
+    selectFile(null);
+    setCaption("");
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   }
 
   function selectFile(next: File | null) {
     uploadedAssetRef.current = null;
     setFile(next);
+  }
+
+  // DA11-22: closing the dialog drops the draft, so a non-empty
+  // draft asks first instead of vanishing on an Escape, an
+  // overlay click, or the Cancel button. The save path keeps its
+  // own resetDraft + onOpenChange(false) and never asks.
+  function hasDraft(): boolean {
+    return (
+      text.trim() !== "" ||
+      url.trim() !== "" ||
+      caption.trim() !== "" ||
+      todoTitle.trim() !== "" ||
+      todoDescription.trim() !== "" ||
+      selectedTagIds.length > 0 ||
+      file !== null
+    );
+  }
+
+  function requestClose() {
+    if (hasDraft()) {
+      setConfirmDiscard(true);
+      return;
+    }
+    resetDraft();
+    onOpenChange(false);
   }
 
   function resetDraft() {
@@ -307,10 +354,14 @@ export function WebRecordCreate({
   ];
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) resetDraft();
+        if (!next) {
+          requestClose();
+          return;
+        }
         onOpenChange(next);
       }}
     >
@@ -522,12 +573,36 @@ export function WebRecordCreate({
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() => onOpenChange(false)}
+            onClick={requestClose}
           >
             {t("cancel")}
           </Button>
         </div>
       </DialogContent>
     </Dialog>
+
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("discardDraftTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("discardDraftDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmDiscard(false);
+                resetDraft();
+                onOpenChange(false);
+              }}
+            >
+              {t("discardDraftAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }

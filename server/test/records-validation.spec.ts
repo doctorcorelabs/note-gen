@@ -199,6 +199,11 @@ describe('tag body parsers', () => {
     expect(errorOf(() => parseTagCreateBody({ name: 'n'.repeat(101) })).code).toBe('validation_failed');
   });
 
+  it('rejects a comma in a tag name on create and patch (DA11-25)', () => {
+    expect(errorOf(() => parseTagCreateBody({ name: 'a,b' })).code).toBe('validation_failed');
+    expect(errorOf(() => parseTagPatchBody({ name: 'a, b' })).code).toBe('validation_failed');
+  });
+
   it('requires at least one of name/pinned on patch', () => {
     expect(errorOf(() => parseTagPatchBody({})).code).toBe('validation_failed');
     expect(parseTagPatchBody({ pinned: true }).pinned).toBe(true);

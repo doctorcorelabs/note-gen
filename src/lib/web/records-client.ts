@@ -231,6 +231,14 @@ export interface RecordsApiPort {
   uploadAsset(file: Blob, fileName?: string): Promise<UploadedAsset>;
 }
 
+// DA11-23: listAllRecords pages to exhaustion, so a server that
+// keeps answering hasMore (or a cursor that never advances) would
+// loop forever. Cap the pages and refuse a cursor seen before;
+// both failures throw instead of returning a partial list, because
+// a partial list would silently lose records. 50 pages is far
+// above any collection this helper serves in practice.
+const RECORD_LIST_MAX_PAGES = 50;
+
 export class RecordsApi implements RecordsApiPort {
   private readonly client: ApiClient;
   private readonly seam: WebApiAuthSeam | undefined;
@@ -293,10 +301,22 @@ export class RecordsApi implements RecordsApiPort {
   ): Promise<ApiRecord[]> {
     const items: ApiRecord[] = [];
     let cursor: string | undefined;
-    for (;;) {
+    const seenCursors = new Set<string>();
+    for (let pages = 0; ; pages += 1) {
+      if (pages >= RECORD_LIST_MAX_PAGES) {
+        throw new Error(
+          `listAllRecords: page cap ${RECORD_LIST_MAX_PAGES} reached`,
+        );
+      }
       const page = await this.listRecords(filters, cursor);
       items.push(...page.items);
       if (!page.hasMore || !page.nextCursor) return items;
+      if (seenCursors.has(page.nextCursor)) {
+        throw new Error(
+          `listAllRecords: cursor ${page.nextCursor} repeated`,
+        );
+      }
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
   }

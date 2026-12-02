@@ -166,6 +166,10 @@ async function loadRecordItems(db: Database, workspaceId: string): Promise<FakeS
       // so fileName stays empty and is not a matched field.
       fileName: '',
       type: row.type,
+      // DA11-18: marks.tagId is the primary tag (NOT NULL); it
+      // leads tagIds by construction, and rides explicitly as
+      // tagId so navigation never guesses from the array.
+      tagId: row.tagId,
       tagIds,
       url: row.url ?? '',
       updatedAt: row.updatedAt.getTime(),

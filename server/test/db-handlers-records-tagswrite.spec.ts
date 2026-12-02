@@ -114,6 +114,13 @@ describe('tags write validation (no database)', () => {
     expect(() => tagsCreate.validate({ kind: 'tags.create', name: 'a'.repeat(100) })).not.toThrow();
   });
 
+  it('rejects a comma in a tag name in both kinds (DA11-25)', () => {
+    expect(() => tagsCreate.validate({ kind: 'tags.create', name: 'a,b' })).toThrow(ApiError);
+    expect(() =>
+      tagsRename.validate({ kind: 'tags.rename', id: 1, name: 'a, b' }),
+    ).toThrow(ApiError);
+  });
+
   it('rejects a non-integer id and non-boolean/non-integer optionals in rename', () => {
     expect(() => tagsRename.validate({ kind: 'tags.rename', id: 1.5, name: 'A' })).toThrow(ApiError);
     expect(() => tagsRename.validate({ kind: 'tags.rename', id: '1', name: 'A' })).toThrow(ApiError);

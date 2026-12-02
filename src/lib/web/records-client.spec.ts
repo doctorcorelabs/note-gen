@@ -552,6 +552,40 @@ describe("trash and restore", () => {
     const all = await api.listAllRecords({ limit: 2 });
     expect(all.map((r) => r.id)).toEqual([1, 2, 3, 4, 5]);
   });
+
+  it("refuses a repeated list cursor instead of paging forever (DA11-23)", async () => {
+    const looping = ok({
+      items: [makeRecord({ id: 1 })],
+      hasMore: true,
+      nextCursor: "1000:1",
+    });
+    const api = new RecordsApi({
+      client: new ApiClient({ fetchFn: async () => looping }),
+    });
+    await expect(api.listAllRecords({})).rejects.toThrow(
+      "listAllRecords: cursor 1000:1 repeated",
+    );
+  });
+
+  it("refuses to page past the page cap (DA11-23)", async () => {
+    let calls = 0;
+    const api = new RecordsApi({
+      client: new ApiClient({
+        fetchFn: async () => {
+          calls += 1;
+          return ok({
+            items: [makeRecord({ id: 1 })],
+            hasMore: true,
+            nextCursor: `${1000 + calls}:1`,
+          });
+        },
+      }),
+    });
+    await expect(api.listAllRecords({})).rejects.toThrow(
+      "listAllRecords: page cap 50 reached",
+    );
+    expect(calls).toBe(50);
+  });
 });
 
 describe("tags", () => {

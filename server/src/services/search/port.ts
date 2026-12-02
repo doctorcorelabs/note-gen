@@ -91,7 +91,10 @@ export interface SearchSnippetMatch {
 
 // One record hit (V1-14 8.2). title is the record desc, falling back
 // to the first 80 characters of content when desc is empty. url is
-// the asset key or URL, following the record representation.
+// the asset key or URL, following the record representation. tagId is
+// the primary tag (marks.tagId), carried explicitly so navigation
+// never has to guess it from tagIds (DA11-18): tagIds is a set-like
+// array whose first entry carries no primary guarantee.
 export interface SearchRecordResult {
   kind: 'record';
   id: number;
@@ -101,6 +104,7 @@ export interface SearchRecordResult {
   snippetMatches: SearchSnippetMatch[];
   score: number;
   type: string;
+  tagId: number | null;
   tagIds: number[];
   url: string;
   updatedAt: number;
@@ -160,6 +164,11 @@ export interface FakeSearchRecordItem {
   content: string;
   fileName: string;
   type: string;
+  // Primary tag (DA11-18). When absent the engine falls back to the
+  // first tag id, matching the fixture convention that the primary
+  // tag leads tagIds; null in the result means the item carries no
+  // primary tag at all.
+  tagId?: number;
   tagIds: number[];
   url: string;
   updatedAt: number;
@@ -465,6 +474,9 @@ function scoreCandidate(item: FakeSearchItem, terms: readonly string[]): ScoredC
         snippetMatches: snippet.snippetMatches,
         score,
         type: item.type,
+        // DA11-18: the primary tag rides explicitly; the fallback
+        // keeps fixtures that only list tagIds working.
+        tagId: item.tagId ?? item.tagIds[0] ?? null,
         tagIds: [...item.tagIds],
         url: item.url,
         updatedAt: item.updatedAt,

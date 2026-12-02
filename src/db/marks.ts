@@ -242,13 +242,25 @@ function toPreviewMark(row: SqlMarkRow): Mark {
 // List kinds page at most 200 rows; the legacy readers return the
 // whole collection, so page to exhaustion. The cursor is derived
 // from the last row, `<createdAtMs>:<id>`, per the handler contract.
+// DA11-23: paging to exhaustion is bounded. A server that keeps
+// answering full pages, or a cursor that never advances, would
+// otherwise loop forever; the cap and the repeated-cursor check
+// throw instead of returning a partial list, because a partial
+// list would silently lose records. 50 pages of 200 rows is 10,000
+// records, far above any collection the legacy readers serve.
 const MARK_LIST_PAGE_SIZE = 200
+const MARK_LIST_MAX_PAGES = 50
 
 async function listAllMarkRows(deleted: SqlDeletedFilter): Promise<SqlMarkRow[]> {
   const rows: SqlMarkRow[] = []
   let cursor: string | undefined
+  const seenCursors = new Set<string>()
+  let pages = 0
   let hasMore = true
   while (hasMore) {
+    if (pages >= MARK_LIST_MAX_PAGES) {
+      throw new Error(`listAllMarkRows: page cap ${MARK_LIST_MAX_PAGES} reached`)
+    }
     const page = await getSqlAdapter().query({
       kind: 'marks.list',
       deleted,
@@ -256,11 +268,17 @@ async function listAllMarkRows(deleted: SqlDeletedFilter): Promise<SqlMarkRow[]>
       limit: MARK_LIST_PAGE_SIZE,
     })
     rows.push(...page)
+    pages += 1
     if (page.length < MARK_LIST_PAGE_SIZE) {
       hasMore = false
     } else {
       const last = page[page.length - 1]
-      cursor = `${last.createdAt}:${last.id}`
+      const nextCursor = `${last.createdAt}:${last.id}`
+      if (seenCursors.has(nextCursor)) {
+        throw new Error(`listAllMarkRows: cursor ${nextCursor} repeated`)
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
     }
   }
   return rows
@@ -269,8 +287,13 @@ async function listAllMarkRows(deleted: SqlDeletedFilter): Promise<SqlMarkRow[]>
 async function listAllMarkRowsByTag(tagId: number, deleted: SqlDeletedFilter): Promise<SqlMarkRow[]> {
   const rows: SqlMarkRow[] = []
   let cursor: string | undefined
+  const seenCursors = new Set<string>()
+  let pages = 0
   let hasMore = true
   while (hasMore) {
+    if (pages >= MARK_LIST_MAX_PAGES) {
+      throw new Error(`listAllMarkRowsByTag: page cap ${MARK_LIST_MAX_PAGES} reached`)
+    }
     const page = await getSqlAdapter().query({
       kind: 'marks.listByTag',
       tagId,
@@ -279,11 +302,17 @@ async function listAllMarkRowsByTag(tagId: number, deleted: SqlDeletedFilter): P
       limit: MARK_LIST_PAGE_SIZE,
     })
     rows.push(...page)
+    pages += 1
     if (page.length < MARK_LIST_PAGE_SIZE) {
       hasMore = false
     } else {
       const last = page[page.length - 1]
-      cursor = `${last.createdAt}:${last.id}`
+      const nextCursor = `${last.createdAt}:${last.id}`
+      if (seenCursors.has(nextCursor)) {
+        throw new Error(`listAllMarkRowsByTag: cursor ${nextCursor} repeated`)
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
     }
   }
   return rows

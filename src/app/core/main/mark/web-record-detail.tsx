@@ -161,8 +161,16 @@ export function WebRecordDetail({
         setTodoPriority(todo.priority);
       }
       return fresh;
-    } catch {
-      setNotice(t("notFound"));
+    } catch (error) {
+      // DA11-20: a reload that fails because the record is gone is
+      // not the same as a reload that fails for another reason; the
+      // notice must not claim the record no longer exists when the
+      // request itself failed.
+      setNotice(
+        apiErrorWireCode(error) === "not_found"
+          ? t("notFound")
+          : tList("errorGeneric"),
+      );
       return null;
     }
   }
@@ -301,7 +309,7 @@ export function WebRecordDetail({
             <DialogTitle className="flex items-center gap-2">
               <RecordTypeBadge type={current.type} />
               <span className="truncate">
-                {recordDisplayTitle(current) || t("notFound")}
+                {recordDisplayTitle(current) || t("untitled")}
               </span>
             </DialogTitle>
             <DialogDescription>
@@ -517,14 +525,16 @@ export function WebRecordDetail({
             >
               {current.deleted ? t("restore") : t("delete")}
             </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => setConfirmPermanent(true)}
-            >
-              {t("deleteForever")}
-            </Button>
+            {current.deleted && (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => setConfirmPermanent(true)}
+              >
+                {t("deleteForever")}
+              </Button>
+            )}
           </div>
         </DialogContent>
       </Dialog>
