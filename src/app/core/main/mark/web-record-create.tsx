@@ -263,6 +263,9 @@ export function WebRecordCreate({
                 caption,
                 selection,
                 getSourceId("upload", seed),
+                // DA-11-05: empty caption falls back to the file
+                // name so the image record stays searchable.
+                uploaded.fileName,
               )
             : buildFileCreateBody(
                 uploaded.assetKey,
