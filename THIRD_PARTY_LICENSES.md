@@ -18,8 +18,8 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 
 - Trunk yang diinventaris: commit `2cd58757fbcf0aacd9d399e810b77ab1449eaec7`
   (branch `web`), 18 November 2026.
-- Sumber paket: bagian `packages:` di `pnpm-lock.yaml` root (1411 paket
-  unik nama@versi) dan `server/pnpm-lock.yaml` (240 paket); gabungan 1540
+- Sumber paket: bagian `packages:` di `pnpm-lock.yaml` root (1392 paket
+  unik nama@versi) dan `server/pnpm-lock.yaml` (240 paket); gabungan 1521
   paket unik. Varian peer digabung per nama@versi karena lisensi melekat
   pada paket. Hitung ulang independen (parser awk berbeda) mengonfirmasi
   1411 / 240 / 1540.
@@ -29,11 +29,23 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
   dari instalasi ditambah paket ber-flag (193 kueri); (3) teks berkas
   LICENSE paket terpasang untuk 4 paket yang field-nya kosong di kedua
   sumber (lihat bagian 5). `pnpm-lock.yaml` v9 tidak memuat info lisensi.
-- Hasil: 1540 dari 1540 teridentifikasi (100 persen); 0 konflik
+- Hasil: 1521 dari 1521 teridentifikasi (100 persen); 0 konflik
   root-vs-server, 0 konflik registri-vs-instalasi, 0 paket terpasang di
   luar lockfile. Skrip dan output mentah disimpan di luar repo (evidence
   perencanaan gelombang 5, slot W5-LICENSE r14); berkas ini adalah
   ringkasan tercatat yang wajib dibuat ulang bila lockfile berubah.
+- Amandemen G-F2-6 W9-C (DA-27-F07/F08, 2 Des 2026): lockfile root
+  kehilangan 19 entri unik nama@versi, semuanya MIT/PERMISIF/root-only:
+  dayjs 1.11.13 diselaraskan ke 1.11.19 yang sudah dipakai mermaid, dan
+  subpohon radix vaul diselaraskan ke dialog 1.1.19/context 1.2.0/primitive
+  1.1.5 yang sudah dipakai payung radix-ui. Root 1411 ke 1392, gabungan
+  1540 ke 1521, MIT 1305 ke 1286, PERMISIF 1512 ke 1493, hanya-root 1300
+  ke 1281; server tetap 240, hanya-server 129, kedua lockfile 111.
+  Inventaris ini kini mencerminkan lockfile root pada branch
+  fase2/gf26-w9-c (basis trunk 296acbee), bukan lagi commit 2cd58757.
+  Tabel bagian 8 diperbarui dengan menghapus 19 baris yang bersangkutan,
+  mengikuti preseden amandemen F06 (W9-A); metode hitung diverifikasi
+  mereproduksi 1411/240/1540 atas lockfile sebelum perubahan.
 - Di luar cakupan: crate Rust (`src-tauri/Cargo.lock`, 918 entri, 769 nama
   unik) dan aset non-kode. Keputusan cakupan: rilis web pertama tidak
   memakai Rust/Tauri di image (F10 bagian 5.1), sehingga inventaris crate
@@ -47,7 +59,7 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 
 | Lisensi (verbatim) | Jumlah |
 | --- | ---: |
-| MIT | 1305 |
+| MIT | 1286 |
 | ISC | 71 |
 | Apache-2.0 | 49 |
 | BSD-3-Clause | 24 |
@@ -70,7 +82,7 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 | (MIT OR CC0-1.0) | 1 |
 | MIT AND ISC | 1 |
 
-Total: 1540 paket.
+Total: 1521 paket.
 
 ## 3. Kategori kompatibilitas
 
@@ -86,12 +98,12 @@ peninjau/koordinator. Tidak ada paket berkategori BLOKIR pada trunk ini.
 
 | Kategori | Jumlah |
 | --- | ---: |
-| PERMISIF | 1512 |
+| PERMISIF | 1493 |
 | TINJAU_LGPL | 13 |
 | TINJAU_COPYLEFT_LEMAH | 13 |
 | TINJAU_DWI_LISENSI | 2 |
 
-Per asal lockfile: hanya root 1300, hanya server 129, kedua lockfile 111.
+Per asal lockfile: hanya root 1281, hanya server 129, kedua lockfile 111.
 
 ## 4. Catatan peninjauan (28 paket)
 
@@ -503,7 +515,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @playwright/test | 1.65.1 | Apache-2.0 | PERMISIF | root | node_modules |  |
 | @popperjs/core | 2.11.8 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/number | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/primitive | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/primitive | 1.1.5 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-accessible-icon | 1.1.11 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-accordion | 1.2.16 | MIT | PERMISIF | root | node_modules |  |
@@ -514,24 +525,17 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @radix-ui/react-checkbox | 1.3.7 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-collapsible | 1.1.16 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-collection | 1.1.12 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-compose-refs | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-compose-refs | 1.1.3 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-context | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-context | 1.2.0 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-context-menu | 2.3.3 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-dialog | 1.1.14 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-dialog | 1.1.19 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-direction | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-dismissable-layer | 1.1.10 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-dismissable-layer | 1.1.15 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-dropdown-menu | 2.1.20 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-focus-guards | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-focus-guards | 1.1.4 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-focus-scope | 1.1.12 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-focus-scope | 1.1.7 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-form | 0.1.12 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-hover-card | 1.1.19 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-id | 1.1.1 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-id | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-label | 2.1.11 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-menu | 2.1.20 | MIT | PERMISIF | root | node_modules |  |
@@ -542,10 +546,7 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @radix-ui/react-popover | 1.1.19 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-popper | 1.3.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-portal | 1.1.13 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-portal | 1.1.9 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-presence | 1.1.4 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-presence | 1.1.7 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-primitive | 2.1.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-primitive | 2.1.7 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-progress | 1.1.12 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-radio-group | 1.4.3 | MIT | PERMISIF | root | node_modules |  |
@@ -554,7 +555,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @radix-ui/react-select | 2.3.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-separator | 1.1.11 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-slider | 1.4.3 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-slot | 1.2.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-slot | 1.3.0 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-switch | 1.3.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-tabs | 1.1.17 | MIT | PERMISIF | root | node_modules |  |
@@ -563,16 +563,11 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @radix-ui/react-toggle-group | 1.1.15 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-toolbar | 1.1.15 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-tooltip | 1.2.12 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-use-callback-ref | 1.1.1 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-callback-ref | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-use-controllable-state | 1.2.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-controllable-state | 1.2.3 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-use-effect-event | 0.0.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-effect-event | 0.0.3 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-use-escape-keydown | 1.1.1 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-escape-keydown | 1.1.3 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-is-hydrated | 0.1.1 | MIT | PERMISIF | root | node_modules |  |
-| @radix-ui/react-use-layout-effect | 1.1.1 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-layout-effect | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-previous | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
 | @radix-ui/react-use-rect | 1.1.2 | MIT | PERMISIF | root | node_modules |  |
@@ -985,7 +980,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | data-view-byte-length | 1.0.2 | MIT | PERMISIF | root | node_modules |  |
 | data-view-byte-offset | 1.0.1 | MIT | PERMISIF | root | node_modules |  |
 | date-fns | 4.1.0 | MIT | PERMISIF | root | node_modules |  |
-| dayjs | 1.11.13 | MIT | PERMISIF | root | node_modules |  |
 | dayjs | 1.11.19 | MIT | PERMISIF | root | node_modules |  |
 | debounce-fn | 4.0.0 | MIT | PERMISIF | root | node_modules |  |
 | debug | 3.2.7 | MIT | PERMISIF | root | node_modules |  |
@@ -1540,7 +1534,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | react-is | 16.13.1 | MIT | PERMISIF | root | node_modules |  |
 | react-photo-view | 1.2.7 | Apache-2.0 | PERMISIF | root | node_modules |  |
 | react-redux | 9.3.0 | MIT | PERMISIF | root | node_modules |  |
-| react-remove-scroll | 2.7.1 | MIT | PERMISIF | root | node_modules |  |
 | react-remove-scroll | 2.7.2 | MIT | PERMISIF | root | node_modules |  |
 | react-remove-scroll-bar | 2.3.8 | MIT | PERMISIF | root | node_modules |  |
 | react-resizable-panels | 4.12.2 | MIT | PERMISIF | root | node_modules |  |
