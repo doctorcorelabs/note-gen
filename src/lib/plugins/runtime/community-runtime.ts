@@ -43,6 +43,11 @@ import { onPluginViewChange, onPluginDialogClose, usePluginUiStore } from '@/lib
 import { isPluginExportDialogOpen } from '@/lib/plugins/document-output'
 
 const MAX_NETWORK_TIMEOUT_MS = 30_000
+// DA-27-F11: version stamp for the plugin worker asset, mirroring
+// MARKDOWN_LEXER_VERSION in markdown-lexer-protocol.ts. Bump this
+// number whenever public/plugin-runtime.js is rebuilt with a
+// behavior change, so a stale cached worker cannot survive a deploy.
+export const PLUGIN_RUNTIME_VERSION = 1
 const ASYNC_OPERATION_GRACE_MS = 15_000
 const ACTIVATION_TIMEOUT_MS = MAX_NETWORK_TIMEOUT_MS + ASYNC_OPERATION_GRACE_MS
 const COMMAND_TIMEOUT_MS = MAX_NETWORK_TIMEOUT_MS + ASYNC_OPERATION_GRACE_MS
@@ -187,7 +192,7 @@ export class CommunityPluginRuntime {
     try {
       // Built separately: Next 15 Turbopack otherwise emits raw TypeScript as an asset.
       // Use the browser constructor so Turbopack leaves this public asset URL intact.
-      const worker = new window.Worker('/plugin-runtime.js', {
+      const worker = new window.Worker(`/plugin-runtime.js?v=${PLUGIN_RUNTIME_VERSION}`, {
         type: 'module',
         name: `notegen-plugin:${this.plugin.manifest.id}`,
       })

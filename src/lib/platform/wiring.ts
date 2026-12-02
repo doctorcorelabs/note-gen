@@ -169,14 +169,16 @@ export interface WebAdapterWiringOptions {
    * V3-30 seam owned by boot. Same contract as
    * WebFsAdapterDeps.getCsrfToken: return null when no token is
    * available instead of throwing. When absent, fs mutations go
-   * out without the header and the server answers honestly. The
-   * fs adapter has no csrf_invalid refresh retry: its transport
-   * returns raw responses, so a retry would need a clone-based
-   * design; that is recorded as an open follow-up, not fixed
-   * here. The store and sql adapters do refresh and retry once
-   * (see their refresh options below).
+   * out without the header and the server answers honestly.
    */
   getFsCsrfToken?: WebFsAdapterDeps["getCsrfToken"];
+  /**
+   * CSRF token refresher for fs mutations, from the one shared
+   * V3-30 seam owned by boot. The fs adapter refreshes once and
+   * retries once after a 403 `csrf_invalid` (DA-28-16); without
+   * it a stale token fails the request with the server error.
+   */
+  refreshFsCsrfToken?: WebFsAdapterDeps["refreshCsrfToken"];
   /**
    * CSRF token provider for store mutations, from the one shared
    * V3-30 seam owned by boot. Same contract as
@@ -280,8 +282,7 @@ async function probeSqlHealth(): Promise<SqlHealthProbeResult> {
  * module header). The sql adapter is built with a db-client port
  * plus the health probe; its CSRF provider and refresher arrive
  * through options the same way. The fs adapter receives its CSRF
- * provider through options too; it has no refresh retry (see the
- * option comment).
+ * provider and refresher through options too (DA-28-16).
  */
 export function registerWebAdapters(
   options: WebAdapterWiringOptions = {},
@@ -294,7 +295,10 @@ export function registerWebAdapters(
   registerPlatformAdapter("event", createWebEventAdapter(), ["web"]);
   registerPlatformAdapter(
     "fs",
-    createWebFsAdapter({ getCsrfToken: options.getFsCsrfToken }),
+    createWebFsAdapter({
+      getCsrfToken: options.getFsCsrfToken,
+      refreshCsrfToken: options.refreshFsCsrfToken,
+    }),
     ["web"],
   );
   registerPlatformAdapter("http", createWebHttpAdapter(), ["web"]);

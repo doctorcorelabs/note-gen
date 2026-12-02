@@ -12,9 +12,8 @@
  *    throws; on a browser without POC keys it finds nothing.
  * 2. initializeWebPlatform, which registers every web adapter and
  *    freezes the registry. The fs, store, and sql adapters
- *    receive their CSRF token providers from the one shared
- *    V3-30 seam (see below); the store and sql adapters also
- *    receive its token refresher.
+ *    receive their CSRF token providers and refreshers from the
+ *    one shared V3-30 seam (see below).
  *
  * Call site: the root layout module scope (src/app/layout.tsx),
  * which wraps every route, so module evaluation precedes all
@@ -39,13 +38,10 @@
  * honestly). Boot never creates a second token store: the session,
  * its seam, and its in-memory token stay the single instance owned
  * by auth-client. A stale cached token is refreshed on this path:
- * the store and sql adapters refresh once and retry once after a
- * 403 `csrf_invalid` (their refreshers below call the seam
+ * the store, sql, and fs adapters refresh once and retry once
+ * after a 403 `csrf_invalid` (their refreshers below call the seam
  * `refreshToken`, which fetches fresh and discards the in-flight
- * result). The fs adapter receives its provider but has no
- * refresh retry yet: its transport returns raw responses, so a
- * retry would need a clone-based design; that follow-up is
- * recorded in wiring.ts, not fixed here.
+ * result).
  */
 
 import { isTauri } from "../platform/detect";
@@ -90,6 +86,18 @@ export async function getFsCsrfTokenFromSharedSeam(): Promise<
   string | null
 > {
   return getCsrfTokenFromSharedSeam();
+}
+
+/**
+ * CSRF token refresher for fs mutations, from the one shared
+ * V3-30 seam (see refreshCsrfTokenFromSharedSeam). Exported for
+ * the boot spec; production code reaches it only through
+ * ensureWebPlatformInitialized.
+ */
+export async function refreshFsCsrfTokenFromSharedSeam(): Promise<
+  string
+> {
+  return refreshCsrfTokenFromSharedSeam();
 }
 
 /**
@@ -156,6 +164,7 @@ export function ensureWebPlatformInitialized(): void {
   runPocCleanupOnce();
   initializeWebPlatform({
     getFsCsrfToken: getFsCsrfTokenFromSharedSeam,
+    refreshFsCsrfToken: refreshFsCsrfTokenFromSharedSeam,
     getStoreCsrfToken: getStoreCsrfTokenFromSharedSeam,
     refreshStoreCsrfToken: refreshStoreCsrfTokenFromSharedSeam,
     getSqlCsrfToken: getSqlCsrfTokenFromSharedSeam,

@@ -22,7 +22,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card"
 import { useRef } from "react";
 import { ScreenshotImage } from "note-gen/screenshot"
-import Cropper from 'cropperjs';
+import type Cropper from 'cropperjs';
 import 'cropperjs/dist/cropper.css';
 import './crop.css'
 import Image from 'next/image'
@@ -209,14 +209,18 @@ export function ControlScan() {
     }
   }, [cleanupTempScreenshots])
 
-  function initCropper() {
+  async function initCropper() {
     cropperRef.current?.destroy()
     cropperRef.current = null
     cropBoxRef.current?.removeEventListener('dblclick', cropEnd)
     cropBoxRef.current = null
     const image = document.getElementById('cropper') as HTMLImageElement;
     if (!image) return
-    cropperRef.current = new Cropper(image, {
+    // DA-27-F10: cropperjs loads on demand when the scan dialog opens,
+    // so it no longer joins the initial shell bundle. The type-only
+    // import above keeps the Cropper type without pulling the module.
+    const { default: CropperCtor } = await import('cropperjs');
+    cropperRef.current = new CropperCtor(image, {
       background: false,
       viewMode: 1,
       responsive: true,
@@ -618,7 +622,7 @@ export function ControlScan() {
   const handleCropperImageLoad = useCallback(() => {
     window.requestAnimationFrame(() => {
       if (open) {
-        initCropper()
+        void initCropper()
       }
     })
   }, [open])

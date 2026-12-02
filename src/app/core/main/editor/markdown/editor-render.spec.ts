@@ -302,6 +302,18 @@ describe("lowlight highlighting", () => {
   );
 });
 
+describe("plugin runtime worker version (DA-27-F11)", () => {
+  it("versions the plugin worker URL with PLUGIN_RUNTIME_VERSION", () => {
+    const source = readRepoFile(
+      "../../../../../lib/plugins/runtime/community-runtime.ts",
+    );
+    expect(source).toContain("export const PLUGIN_RUNTIME_VERSION = 1");
+    expect(source).toContain(
+      "`/plugin-runtime.js?v=${PLUGIN_RUNTIME_VERSION}`",
+    );
+  });
+});
+
 describe("render configuration guards", () => {
   it("sets Mermaid securityLevel strict exactly once", () => {
     const source = readEditorFile("mermaid-extension.tsx");

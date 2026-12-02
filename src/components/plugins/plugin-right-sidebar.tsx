@@ -6,7 +6,13 @@ import { usePluginLocalization } from '@/lib/plugins/localization'
 import { useEffect } from 'react'
 import { MessageSquare } from 'lucide-react'
 import { PluginIcon } from './plugin-icon'
-import Chat from '@/app/core/main/chat'
+import dynamic from 'next/dynamic'
+// DA-27-F10: Chat is loaded on demand (ssr false) instead of
+// statically, so the chat-AI stack (streamdown, KaTeX, shiki) no
+// longer joins the initial shell bundle. The surface still returns
+// unchanged when the ai-chat flag turns on: the chunk loads when
+// Chat first renders.
+const Chat = dynamic(() => import('@/app/core/main/chat'), { ssr: false })
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PluginViewSurface } from '@/components/plugins/plugin-view-surface'
 import { usePluginUiStore } from '@/lib/plugins/ui-registry'
@@ -29,8 +35,8 @@ export function PluginRightSidebar() {
   // transport in this phase, so gate its mount on the ai-chat
   // feature flag and render the disabled panel instead of mounting
   // Chat (whose store init rejects in web mode). Wiring per
-  // disabled-feature-panels.tsx; the Chat import stays so the
-  // surface returns unchanged when the flag turns on.
+  // disabled-feature-panels.tsx; the Chat chunk loads on demand
+  // (dynamic import, DA-27-F10) when the flag turns on.
   const { enabled: aiChatEnabled } = useFeatureFlag('ai-chat')
   const active = usePluginUiStore((state) => state.activeRightView)
   const setActive = usePluginUiStore((state) => state.setActiveRightView)

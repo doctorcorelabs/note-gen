@@ -25,8 +25,8 @@ const WORKER_BUNDLES = [
     label: 'markdown lexer worker bundle (/markdown-lexer.js?v=4)',
   },
   {
-    path: '/plugin-runtime.js',
-    label: 'plugin runtime bundle (/plugin-runtime.js)',
+    path: '/plugin-runtime.js?v=1',
+    label: 'plugin runtime bundle (/plugin-runtime.js?v=1)',
   },
 ] as const
 

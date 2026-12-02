@@ -88,6 +88,12 @@ class FakeKindSql implements KindSqlAdapter {
   private nextTagId = 3;
   private nextMarkId = 100;
   private clock = 1_700_000_000_000;
+  /**
+   * Test-only seam (DA-28-19): when set, the next marks.list
+   * returns these rows verbatim, modeling a server that sent a
+   * malformed row on the wire. The seam clears itself on use.
+   */
+  rawMarksList: SqlMarkRow[] | null = null;
 
   constructor(withLockedDefault = true, seedTags?: FakeTagState[]) {
     if (seedTags !== undefined) {
@@ -173,8 +179,14 @@ class FakeKindSql implements KindSqlAdapter {
   private doQuery(op: DbReadOperation): unknown[] {
     switch (op.kind) {
       case "marks.list":
-      case "marks.listByTag":
+      case "marks.listByTag": {
+        if (op.kind === "marks.list" && this.rawMarksList !== null) {
+          const rows = this.rawMarksList;
+          this.rawMarksList = null;
+          return rows;
+        }
         return this.listMarks(op);
+      }
       case "marks.get": {
         const row = this.marks.get(op.id);
         return row === undefined ? [] : [{ ...row, tagIds: [...row.tagIds] }];
@@ -418,6 +430,7 @@ class FakeKindSql implements KindSqlAdapter {
 
 function makeApi(withLockedDefault = true, seedTags?: FakeTagState[]): {
   api: KindRecordsApi;
+  sql: FakeKindSql;
   uploads: Array<{ file: Blob; fileName: string | undefined }>;
 } {
   const uploads: Array<{ file: Blob; fileName: string | undefined }> = [];
@@ -437,11 +450,12 @@ function makeApi(withLockedDefault = true, seedTags?: FakeTagState[]): {
       };
     },
   };
+  const sql = new FakeKindSql(withLockedDefault, seedTags);
   const api = new KindRecordsApi({
-    sql: new FakeKindSql(withLockedDefault, seedTags),
+    sql,
     assets,
   });
-  return { api, uploads };
+  return { api, sql, uploads };
 }
 
 describe("KindRecordsApi behavior gate: five records, two tags", () => {
@@ -969,5 +983,59 @@ describe("translateKindError", () => {
     expect(translateKindError(apiError)).toBe(apiError);
     const plain = new Error("local validation");
     expect(translateKindError(plain)).toBe(plain);
+  });
+});
+
+describe("KindRecordsApi malformed rows (DA-28-19)", () => {
+  const goodRow: SqlMarkRow = {
+    id: 100,
+    tagId: 1,
+    tagIds: [1],
+    tagUpdatedAt: 1_700_000_000_000,
+    type: "text",
+    content: "hello",
+    desc: "",
+    url: "",
+    deleted: false,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    version: 1,
+  };
+
+  it("rejects a record row with a missing tagIds as invalid_response", async () => {
+    const { api, sql } = makeApi();
+    sql.rawMarksList = [{ ...goodRow, tagIds: undefined as unknown as number[] }];
+    await expect(api.listRecords({})).rejects.toMatchObject({
+      name: "ApiError",
+      localCode: "SERVER_ERROR",
+      wireCode: "invalid_response",
+    });
+  });
+
+  it("rejects a record row with a non-numeric version as invalid_response", async () => {
+    const { api, sql } = makeApi();
+    sql.rawMarksList = [{ ...goodRow, version: "1" as unknown as number }];
+    await expect(api.listRecords({})).rejects.toMatchObject({
+      name: "ApiError",
+      localCode: "SERVER_ERROR",
+      wireCode: "invalid_response",
+    });
+  });
+
+  it("rejects a tag row with a non-string name as invalid_response", async () => {
+    const { api } = makeApi(false, [
+      {
+        id: 1,
+        name: 42 as unknown as string,
+        isLocked: true,
+        isPin: true,
+        sortOrder: 0,
+      },
+    ]);
+    await expect(api.listTags()).rejects.toMatchObject({
+      name: "ApiError",
+      localCode: "SERVER_ERROR",
+      wireCode: "invalid_response",
+    });
   });
 });
