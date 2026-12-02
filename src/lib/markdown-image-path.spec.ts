@@ -78,10 +78,9 @@ describe("adapter input contract", () => {
     const workspaceImagePath = "notes/assets/uuid-1.png";
     const markdownRelative = toMarkdownImagePath(markdownPath, workspaceImagePath);
     expect(markdownRelative).toBe("assets/uuid-1.png");
-    const normalized = toWorkspaceMediaRelativePath(
-      resolveImagePathFromMarkdown(markdownPath, markdownRelative),
-      false,
-    );
+    const resolved = resolveImagePathFromMarkdown(markdownPath, markdownRelative);
+    expect(resolved).toBe(workspaceImagePath);
+    const normalized = toWorkspaceMediaRelativePath(resolved ?? "", false);
     expect(normalized).toBe(workspaceImagePath);
   });
 
@@ -93,5 +92,58 @@ describe("adapter input contract", () => {
 
   it("leaves traversal visible instead of resolving it upward", () => {
     expect(toWorkspaceMediaRelativePath("../secret.png", false)).toBe("../secret.png");
+  });
+});
+
+describe("DA-10-F16 resolveImagePathFromMarkdown escapes the root explicitly", () => {
+  it("returns null instead of clamping silently at the root", () => {
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "../../secret.png")).toBeNull();
+    expect(resolveImagePathFromMarkdown("meeting.md", "../secret.png")).toBeNull();
+    expect(resolveImagePathFromMarkdown("notes/sub/meeting.md", "../../../secret.png")).toBeNull();
+  });
+
+  it("treats encoded traversal exactly like plain traversal", () => {
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "..%2f..%2fsecret.png")).toBeNull();
+    // One encoded ".." from notes/ stays inside the root, exactly
+    // like the plain form: both resolve to the root file.
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "%2e%2e%2fsecret.png")).toBe(
+      "secret.png",
+    );
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "../secret.png")).toBe("secret.png");
+    // Two encoded ".." from notes/ escape the root.
+    expect(
+      resolveImagePathFromMarkdown("notes/meeting.md", "%2e%2e%2f%2e%2e%2fsecret.png"),
+    ).toBeNull();
+    expect(resolveImagePathFromMarkdown("meeting.md", "..%2Fsecret.png")).toBeNull();
+    expect(
+      resolveImagePathFromMarkdown("notes/sub/meeting.md", "..%2f..%2f..%2fsecret.png"),
+    ).toBeNull();
+  });
+
+  it("still resolves traversal that stays inside the root", () => {
+    expect(resolveImagePathFromMarkdown("notes/sub/meeting.md", "../assets/x.png")).toBe(
+      "notes/assets/x.png",
+    );
+    expect(resolveImagePathFromMarkdown("notes/sub/meeting.md", "..%2fassets%2fx.png")).toBe(
+      "notes/assets/x.png",
+    );
+  });
+
+  it("decodes the whole path before splitting, so encoded separators count", () => {
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "assets%2Fdiagram.png")).toBe(
+      "notes/assets/diagram.png",
+    );
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "assets%20name/diagram.png")).toBe(
+      "notes/assets name/diagram.png",
+    );
+  });
+
+  it("keeps plain relative resolution unchanged", () => {
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "assets/diagram.png")).toBe(
+      "notes/assets/diagram.png",
+    );
+    expect(resolveImagePathFromMarkdown("notes/meeting.md", "./assets/diagram.png")).toBe(
+      "notes/assets/diagram.png",
+    );
   });
 });

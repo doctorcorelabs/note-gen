@@ -34,28 +34,39 @@ function getMarkdownDirSegments(markdownPath: string): string[] {
   return segments.slice(0, -1)
 }
 
-// Markdown 链接中的路径通常经过 URL 编码（如空格为 %20），解析为磁盘路径时需解码
-function decodePathSegment(segment: string): string {
-  if (!segment.includes('%')) {
-    return segment
+// Markdown 链接中的路径通常经过 URL 编码（如空格为 %20），解析为磁盘路径时需解码.
+// DA-10-F16: decode the WHOLE path before splitting it, so every
+// encoded form (%2e%2e%2f, %2F, %5C) is treated exactly like its
+// decoded spelling. Decoding per segment after the split let an
+// encoded ".." slip past the traversal check as a literal segment.
+// A malformed escape falls back to the raw string instead of
+// throwing, so one bad reference cannot break the whole document.
+function decodeWholePath(path: string): string {
+  if (!path.includes('%')) {
+    return path
   }
 
   try {
-    return decodeURIComponent(segment)
+    return decodeURIComponent(path)
   } catch {
-    return segment
+    return path
   }
 }
 
-export function resolveImagePathFromMarkdown(markdownPath: string, imagePath: string): string {
+// Resolves a markdown-relative image reference to a
+// workspace-relative path, or null when the resolution would escape
+// the workspace root. DA-10-F16: an escaping ".." fails explicitly
+// instead of clamping silently at the root (the old code popped
+// only while segments remained, so a reference that escaped the
+// root quietly resolved to a different file at the root). Callers
+// treat null as a broken image instead of resolving it anywhere.
+export function resolveImagePathFromMarkdown(markdownPath: string, imagePath: string): string | null {
   const markdownDirSegments = getMarkdownDirSegments(markdownPath)
-  const imageSegments = imagePath
-    .trim()
+  const imageSegments = decodeWholePath(imagePath.trim())
     .replace(/\\/g, '/')
     .replace(/\/+/g, '/')
     .split('/')
     .filter(Boolean)
-    .map(decodePathSegment)
 
   const resolvedSegments = [...markdownDirSegments]
 
@@ -65,9 +76,10 @@ export function resolveImagePathFromMarkdown(markdownPath: string, imagePath: st
     }
 
     if (segment === '..') {
-      if (resolvedSegments.length > 0) {
-        resolvedSegments.pop()
+      if (resolvedSegments.length === 0) {
+        return null
       }
+      resolvedSegments.pop()
       continue
     }
 
