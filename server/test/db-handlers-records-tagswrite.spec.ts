@@ -29,6 +29,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../src/plugins/envelope.js';
 import {
+  activityEvents,
+  chatMessages,
+  conversations,
   createDb,
   marks,
   markTags,
@@ -331,6 +334,40 @@ dbDescribe('tags write handlers against Postgres', () => {
     return rows[0];
   }
 
+  // DA-08-24: chat messages and activity events reference tags
+  // through SET NULL foreign keys; they count as use and move
+  // with reassignTo instead of being detached silently.
+  async function makeChatMessage(ws: string, tagId: number): Promise<number> {
+    const convRows = await db
+      .insert(conversations)
+      .values({ workspaceId: ws, title: 'tagswrite' })
+      .returning({ id: conversations.id });
+    const conversationId = convRows[0]?.id as number;
+    const rows = await db
+      .insert(chatMessages)
+      .values({ workspaceId: ws, conversationId, tagId, role: 'user', type: 'text', content: 'hi' })
+      .returning({ id: chatMessages.id });
+    return rows[0]?.id as number;
+  }
+
+  async function readChatMessage(id: number) {
+    const rows = await db.select().from(chatMessages).where(eq(chatMessages.id, id)).limit(1);
+    return rows[0];
+  }
+
+  async function makeActivityEvent(ws: string, tagId: number): Promise<number> {
+    const rows = await db
+      .insert(activityEvents)
+      .values({ workspaceId: ws, tagId, source: 'tagswrite', title: 'tagged' })
+      .returning({ id: activityEvents.id });
+    return rows[0]?.id as number;
+  }
+
+  async function readActivityEvent(id: number) {
+    const rows = await db.select().from(activityEvents).where(eq(activityEvents.id, id)).limit(1);
+    return rows[0];
+  }
+
   it('create: inserts a new tag with defaults and reports affected 1', async () => {
     const ws = await freshWorkspace();
     const result = await run(tagsCreate, { kind: 'tags.create', name: 'Work' }, ws);
@@ -616,7 +653,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 2, noteCount: 0 });
+    expect(error.details).toEqual({ recordCount: 2, noteCount: 0, messageCount: 0, activityCount: 0 });
     expect((await listTags(ws)).map((row) => row.name).sort()).toEqual(['A', 'B']);
     expect((await readMark(first))?.tagId).toBe(id);
     expect((await readMark(first))?.deletedAt).toBeNull();
@@ -633,7 +670,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 1, noteCount: 0 });
+    expect(error.details).toEqual({ recordCount: 1, noteCount: 0, messageCount: 0, activityCount: 0 });
     expect((await listTags(ws)).length).toBe(1);
   });
 
@@ -684,6 +721,40 @@ dbDescribe('tags write handlers against Postgres', () => {
     const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
     expect(result).toEqual({ affected: 1, id });
     expect((await readNote(note))?.tagId).toBe(target);
+    expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+  });
+
+  it('delete: chat messages referencing the tag count as use and move with reassignTo', async () => {
+    const ws = await freshWorkspace();
+    const id = await makeTag(ws, 'A');
+    const target = await makeTag(ws, 'B');
+    const message = await makeChatMessage(ws, id);
+    const error = await expectHandleError(
+      run(tagsDelete, { kind: 'tags.delete', id }, ws),
+      409,
+      'tag_in_use',
+    );
+    expect(error.details).toEqual({ recordCount: 0, noteCount: 0, messageCount: 1, activityCount: 0 });
+    const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
+    expect(result).toEqual({ affected: 1, id });
+    expect((await readChatMessage(message))?.tagId).toBe(target);
+    expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+  });
+
+  it('delete: activity events referencing the tag count as use and move with reassignTo', async () => {
+    const ws = await freshWorkspace();
+    const id = await makeTag(ws, 'A');
+    const target = await makeTag(ws, 'B');
+    const event = await makeActivityEvent(ws, id);
+    const error = await expectHandleError(
+      run(tagsDelete, { kind: 'tags.delete', id }, ws),
+      409,
+      'tag_in_use',
+    );
+    expect(error.details).toEqual({ recordCount: 0, noteCount: 0, messageCount: 0, activityCount: 1 });
+    const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
+    expect(result).toEqual({ affected: 1, id });
+    expect((await readActivityEvent(event))?.tagId).toBe(target);
     expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
   });
 

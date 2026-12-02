@@ -10,6 +10,22 @@
 // resolver returns the earliest workspace the user belongs to,
 // ordered by creation time, then id, for determinism.
 //
+// WARNING (DA-22-10): this resolver ignores the member role. It
+// returns the earliest workspace the user is a member of whatever
+// that role is, and the owner fallback below returns an owned
+// workspace even when the member row is missing. That is safe
+// only while owner member rows are the only ones that can be
+// created (the single-user MVP): a member with a lesser role
+// would resolve the same workspace as an owner, so the resolver
+// cannot be the authorization boundary. When collaboration lands
+// and non-owner member rows become creatable, the resolver must
+// filter to the roles allowed for the operation (or every handler
+// must enforce per-role rights itself), and the owner fallback
+// must be recorded as an explicit decision, not a silent default.
+// Until then, do not treat a resolved workspace id as proof of
+// any role.
+
+//
 // Resolution order:
 // 1. A workspace with a workspace_members row for the user (the
 //    authorization model: no member row means no access).

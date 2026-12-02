@@ -97,6 +97,9 @@ const UNAVAILABLE_RECORDS: RecordsRepository = {
   async listTags(): Promise<never> {
     return unavailable();
   },
+  async getTag(): Promise<never> {
+    return unavailable();
+  },
   async createTag(): Promise<never> {
     return unavailable();
   },

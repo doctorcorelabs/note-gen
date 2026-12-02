@@ -347,9 +347,28 @@ export class FakeAuthStore implements AuthStore {
     return next;
   }
 
+  async findDefaultWorkspaceForUser(userId: string): Promise<AuthWorkspaceRow | null> {
+    const memberWorkspaceIds = this.members
+      .filter((member) => member.userId === userId)
+      .map((member) => member.workspaceId);
+    const memberRows = this.workspaces
+      .filter((row) => memberWorkspaceIds.includes(row.id))
+      .sort(
+        (a, b) =>
+          a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    if (memberRows[0] !== undefined) {
+      return memberRows[0];
+    }
+    return this.findFirstWorkspaceByOwner(userId);
+  }
+
   async findFirstWorkspaceByOwner(userId: string): Promise<AuthWorkspaceRow | null> {
     const owned = this.workspaces.filter((row) => row.ownerUserId === userId);
-    owned.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    owned.sort(
+      (a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
     return owned[0] ?? null;
   }
 

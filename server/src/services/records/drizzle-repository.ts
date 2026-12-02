@@ -799,6 +799,30 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
       return tagRows.map((row) => toTagRow(row, countByTag.get(row.id) ?? 0));
     },
 
+    async getTag(workspaceId: string, tagId: number): Promise<TagRow | null> {
+      const tagRows = await db
+        .select()
+        .from(tags)
+        .where(and(eq(tags.workspaceId, workspaceId), eq(tags.id, tagId)))
+        .limit(1);
+      const row = tagRows[0];
+      if (row === undefined) {
+        return null;
+      }
+      const counts = await db
+        .select({
+          tagId: markTags.tagId,
+          count: sql<number>`count(distinct ${markTags.markId})`,
+        })
+        .from(markTags)
+        .innerJoin(marks, eq(marks.id, markTags.markId))
+        .where(
+          and(eq(markTags.workspaceId, workspaceId), eq(markTags.tagId, tagId), isNull(marks.deletedAt)),
+        )
+        .groupBy(markTags.tagId);
+      return toTagRow(row, Number(counts[0]?.count ?? 0));
+    },
+
     async createTag(workspaceId: string, name: string): Promise<TagRow> {
       return db.transaction(async (tx) => {
         const inserted = await tx

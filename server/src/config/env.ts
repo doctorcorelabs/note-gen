@@ -104,6 +104,15 @@ export const DEFAULT_PORT = 3001;
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_CHECK_TIMEOUT_MS = 2000;
 export const DEFAULT_OVERALL_TIMEOUT_MS = 5000;
+// DA-09-N10: health timeout bounds. A per-check timeout below
+// 100 ms trips on any slow check and one above 30 s stalls
+// readiness past any caller budget; the overall budget must
+// cover at least one check plus margin (500 ms floor) and must
+// stay within a minute.
+export const MIN_CHECK_TIMEOUT_MS = 100;
+export const MAX_CHECK_TIMEOUT_MS = 30000;
+export const MIN_OVERALL_TIMEOUT_MS = 500;
+export const MAX_OVERALL_TIMEOUT_MS = 60000;
 export const DEFAULT_BODY_LIMIT_BYTES = 1048576;
 export const MAX_BODY_LIMIT_BYTES = 104857600;
 export const DEFAULT_JWKS_CACHE_TTL_SECONDS = 3600;
@@ -127,6 +136,22 @@ function parsePositiveInt(raw: string | undefined): number | undefined {
     return undefined;
   }
   const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    return undefined;
+  }
+  return n;
+}
+
+// DA-09-N10: strict decimal integer for the health timeouts.
+// parsePositiveInt accepts Number() forms such as "1e3" (1000)
+// and "0x10" (16); a timeout var must be plain digits so the
+// configured value is exactly the value an operator reads.
+function parseHealthTimeoutMs(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return undefined;
+  }
+  const n = Number(trimmed);
   if (!Number.isInteger(n) || n <= 0) {
     return undefined;
   }
@@ -227,29 +252,45 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     }
   }
 
+  // DA-09-N10: health timeouts are bounded and fail closed. An
+  // unbounded check timeout can stall readiness past any caller
+  // budget, and a silent fallback to the default hides a bad
+  // value; a misconfigured server refuses to boot instead of
+  // starting with a timeout nobody asked for.
   let checkTimeoutMs = DEFAULT_CHECK_TIMEOUT_MS;
   if (env.HEALTH_CHECK_TIMEOUT_MS !== undefined && nonEmpty(env.HEALTH_CHECK_TIMEOUT_MS) !== undefined) {
-    const parsed = parsePositiveInt(env.HEALTH_CHECK_TIMEOUT_MS);
+    const parsed = parseHealthTimeoutMs(env.HEALTH_CHECK_TIMEOUT_MS);
     if (parsed === undefined) {
-      warnings.push('HEALTH_CHECK_TIMEOUT_MS is not valid, using the default.');
-    } else {
-      checkTimeoutMs = parsed;
+      throw new Error('HEALTH_CHECK_TIMEOUT_MS is not valid: it must be a positive integer.');
     }
+    if (parsed < MIN_CHECK_TIMEOUT_MS || parsed > MAX_CHECK_TIMEOUT_MS) {
+      throw new Error(
+        `HEALTH_CHECK_TIMEOUT_MS is out of range: it must be from ${MIN_CHECK_TIMEOUT_MS} to ${MAX_CHECK_TIMEOUT_MS}.`,
+      );
+    }
+    checkTimeoutMs = parsed;
   }
 
   let overallTimeoutMs = DEFAULT_OVERALL_TIMEOUT_MS;
   if (env.HEALTH_OVERALL_TIMEOUT_MS !== undefined && nonEmpty(env.HEALTH_OVERALL_TIMEOUT_MS) !== undefined) {
-    const parsed = parsePositiveInt(env.HEALTH_OVERALL_TIMEOUT_MS);
+    const parsed = parseHealthTimeoutMs(env.HEALTH_OVERALL_TIMEOUT_MS);
     if (parsed === undefined) {
-      warnings.push('HEALTH_OVERALL_TIMEOUT_MS is not valid, using the default.');
-    } else {
-      overallTimeoutMs = parsed;
+      throw new Error('HEALTH_OVERALL_TIMEOUT_MS is not valid: it must be a positive integer.');
     }
+    if (parsed < MIN_OVERALL_TIMEOUT_MS || parsed > MAX_OVERALL_TIMEOUT_MS) {
+      throw new Error(
+        `HEALTH_OVERALL_TIMEOUT_MS is out of range: it must be from ${MIN_OVERALL_TIMEOUT_MS} to ${MAX_OVERALL_TIMEOUT_MS}.`,
+      );
+    }
+    overallTimeoutMs = parsed;
   }
 
+  // DA-09-N10: the overall budget must exceed the per-check
+  // budget on the FINAL effective values, not only on the raw
+  // ones. Resetting overall to the default when check was
+  // configured large could still leave overall below check.
   if (overallTimeoutMs <= checkTimeoutMs) {
-    warnings.push('HEALTH_OVERALL_TIMEOUT_MS must be larger than HEALTH_CHECK_TIMEOUT_MS, using the default.');
-    overallTimeoutMs = DEFAULT_OVERALL_TIMEOUT_MS;
+    throw new Error('HEALTH_OVERALL_TIMEOUT_MS must be larger than HEALTH_CHECK_TIMEOUT_MS.');
   }
 
   let registrationMode: 'closed' | 'invitation' | 'open' = 'closed';

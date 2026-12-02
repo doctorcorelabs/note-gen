@@ -80,9 +80,10 @@ export async function registerTagsRoutes(app: FastifyInstance, deps: RecordsRout
     async (request: FastifyRequest) => {
       const workspaceId = await workspaceIdOf(request, deps.resolveWorkspaceId);
       const tagId = parseTagIdParam((request.params as { tagId?: unknown }).tagId);
-      const rows = await deps.repository.listTags(workspaceId);
-      const found = rows.find((row) => row.id === tagId);
-      if (found === undefined) {
+      // DA-08-23: indexed single-tag query; the route used to load
+      // the whole tag list and find in JS.
+      const found = await deps.repository.getTag(workspaceId, tagId);
+      if (found === null) {
         throw ApiError.notFound();
       }
       return successEnvelope(toApiTag(found));

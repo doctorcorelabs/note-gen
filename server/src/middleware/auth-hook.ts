@@ -42,13 +42,17 @@
 // healthchecks carry no credentials, and a 401 from the API itself
 // would break watchdog diagnosis. The Cloudflare Access perimeter
 // still guards public probes. This exemption is tested explicitly.
-// Two more no-session paths are exempt as wiring only (their endpoints
-// belong to other workers): POST /api/csp-reports, which browsers send
-// without a session, and GET /api/backups/downloads/:downloadToken,
-// which authenticates with its single-use token in the path
-// (kontrak-api-kanonis.md section 10.7 item 4). No endpoint is built
-// here; the exemptions only keep the hook from 401ing those routes
-// when they land.
+// One more no-session path is exempt as wiring only (its endpoint
+// belongs to another worker): POST /api/csp-reports, which browsers
+// send without a session. No endpoint is built here; the exemption
+// only keeps the hook from 401ing that route when it lands.
+// The former GET /api/backups/downloads/:downloadToken exemption
+// was REMOVED (DA-6 A26-04, DA-22-12): the backup-download exception
+// is authorized only together with the route and its own single-use
+// token validation, and no such route exists yet. Reintroduce the
+// exemption together with the route when backups are built; until
+// then a backup-download path answers 401 without a session, and
+// the hook tests lock that in.
 //
 // Public mutation routes (login, setup) are NOT covered by the global
 // hook: they have no session yet, so CSRF token checks cannot apply.

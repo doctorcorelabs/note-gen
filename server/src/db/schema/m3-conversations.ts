@@ -24,6 +24,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { workspaces } from './m1-foundation.js';
@@ -141,6 +142,18 @@ export const conversationCompactions = pgTable(
     check(
       'conversation_compactions_pruned_tool_token_count_check',
       sql`${t.prunedToolTokenCount} >= 0`,
+    ),
+    // G25: revision uniqueness per conversation was guarded only
+    // by the conversation row lock (max+1 under FOR UPDATE in
+    // compactions-insert.ts). The unique index makes the guarantee
+    // structural, parallel to memory_jobs above: a second insert
+    // for the same revision now fails at the database instead of
+    // silently duplicating history.
+    uniqueIndex('conversation_compactions_workspace_conversation_revision_key').on(
+      t.workspaceId,
+      t.conversationId,
+      t.revision,
+    ),
     ),
   ],
 );

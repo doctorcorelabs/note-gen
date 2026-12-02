@@ -642,7 +642,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
       throw ApiError.unauthenticated();
     }
     const store = requireStore(auth);
-    const workspace = await unavailableOnDbError(() => store.findFirstWorkspaceByOwner(loaded.user.id));
+    // G48: the default workspace is member-first, mirroring
+    // resolveDefaultWorkspaceId, so a non-owner member sees the
+    // workspace data endpoints serve them instead of null.
+    const workspace = await unavailableOnDbError(() => store.findDefaultWorkspaceForUser(loaded.user.id));
     const body: MeData = {
       id: loaded.user.id,
       email: loaded.user.email,

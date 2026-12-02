@@ -273,3 +273,46 @@ describe('optional deployment roots (W4-WIRE)', () => {
     expect(config.trashRoot).toBeUndefined();
   });
 });
+
+describe('health timeouts (DA-09-N10)', () => {
+  it('defaults to 2000 ms check and 5000 ms overall', () => {
+    const config = loadConfig({});
+    expect(config.checkTimeoutMs).toBe(2000);
+    expect(config.overallTimeoutMs).toBe(5000);
+  });
+
+  it('accepts in-range values', () => {
+    const config = loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '100', HEALTH_OVERALL_TIMEOUT_MS: '60000' });
+    expect(config.checkTimeoutMs).toBe(100);
+    expect(config.overallTimeoutMs).toBe(60000);
+  });
+
+  it('refuses boot for an unparseable value instead of falling back to the default', () => {
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: 'soon' })).toThrow(/HEALTH_CHECK_TIMEOUT_MS/);
+    expect(() => loadConfig({ HEALTH_OVERALL_TIMEOUT_MS: 'soon' })).toThrow(
+      /HEALTH_OVERALL_TIMEOUT_MS/,
+    );
+  });
+
+  it('refuses Number() forms such as 1e3: the value must be plain digits', () => {
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '1e3' })).toThrow(/HEALTH_CHECK_TIMEOUT_MS/);
+  });
+
+  it('refuses out-of-range values', () => {
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '99' })).toThrow(/out of range/);
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '30001' })).toThrow(/out of range/);
+    expect(() => loadConfig({ HEALTH_OVERALL_TIMEOUT_MS: '499' })).toThrow(/out of range/);
+    expect(() => loadConfig({ HEALTH_OVERALL_TIMEOUT_MS: '60001' })).toThrow(/out of range/);
+  });
+
+  it('refuses overall at or below check on the final effective values', () => {
+    // A large check with the default overall used to reset overall
+    // to 5000, which can still sit below the check.
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '8000' })).toThrow(
+      /HEALTH_OVERALL_TIMEOUT_MS must be larger/,
+    );
+    expect(() =>
+      loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '2000', HEALTH_OVERALL_TIMEOUT_MS: '2000' }),
+    ).toThrow(/HEALTH_OVERALL_TIMEOUT_MS must be larger/);
+  });
+});
