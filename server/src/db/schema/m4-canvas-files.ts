@@ -49,7 +49,17 @@ export const canvases = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [index('canvases_workspace_idx').on(t.workspaceId)],
+  (t) => [
+    // DA-07-11: canvas types from CANVAS_TYPES in
+    // src/services/db/canvases-create.ts.
+    check(
+      'canvases_type_check',
+      sql`${t.canvasType} IN ('blank', 'flowchart', 'mindmap', 'timeline', 'quadrant', 'kanban', 'swot')`,
+    ),
+    check('canvases_version_check', sql`${t.version} >= 0`),
+    check('canvases_schema_version_check', sql`${t.schemaVersion} >= 0`),
+    index('canvases_workspace_idx').on(t.workspaceId),
+  ],
 );
 
 export const files = pgTable(
@@ -76,6 +86,9 @@ export const files = pgTable(
       .on(t.workspaceId, t.path)
       .where(sql`${t.deletedAt} IS NULL`),
     index('files_workspace_path_idx').on(t.workspaceId, t.path),
+    // DA-07-11: size and version are counters, never negative.
+    check('files_size_bytes_check', sql`${t.sizeBytes} >= 0`),
+    check('files_version_check', sql`${t.version} >= 0`),
   ],
 );
 

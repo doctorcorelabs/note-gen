@@ -73,6 +73,32 @@ export const memories = pgTable(
   },
   (t) => [
     check('memories_category_check', sql`${t.category} IN ('preference', 'memory')`),
+    // DA-07-11: value sets from src/services/db/memories-create.ts
+    // (kind, scopeType, applyMode, status, origin, sensitivity).
+    check(
+      'memories_kind_check',
+      sql`${t.kind} IN ('preference', 'fact', 'experience', 'decision')`,
+    ),
+    check('memories_scope_type_check', sql`${t.scopeType} IN ('global', 'workspace')`),
+    check('memories_apply_mode_check', sql`${t.applyMode} IN ('always', 'relevant')`),
+    check(
+      'memories_status_check',
+      sql`${t.status} IN ('active', 'pending', 'archived')`,
+    ),
+    check(
+      'memories_origin_check',
+      sql`${t.origin} IN ('manual', 'explicit_chat', 'auto_chat')`,
+    ),
+    check(
+      'memories_sensitivity_check',
+      sql`${t.sensitivity} IN ('normal', 'suspected_sensitive')`,
+    ),
+    check('memories_confidence_check', sql`${t.confidence} >= 0 AND ${t.confidence} <= 1`),
+    check(
+      'memories_embedding_dimensions_check',
+      sql`${t.embeddingDimensions} > 0`,
+    ),
+    check('memories_access_count_check', sql`${t.accessCount} >= 0`),
     index('memories_workspace_category_idx').on(t.workspaceId, t.category),
     index('memories_workspace_access_idx').on(t.workspaceId, t.accessCount),
     index('memories_workspace_scope_idx').on(t.workspaceId, t.scopeType, t.scopeId, t.status),

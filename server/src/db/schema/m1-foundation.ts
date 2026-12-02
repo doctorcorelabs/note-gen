@@ -82,6 +82,15 @@ export const users = pgTable(
     index('users_status_idx').on(t.status),
     check('users_role_check', sql`${t.role} IN ('user', 'admin')`),
     check('users_status_check', sql`${t.status} IN ('active', 'disabled')`),
+    // DA-07-11: email contract, mirroring the app rule in
+    // src/auth/crypto.ts (normalizeEmail + isPlausibleEmail): the only
+    // production write path is the setup route, which normalizes the
+    // address before insert, so every stored value is already trimmed
+    // and lowercase. The length bound matches isPlausibleEmail (3..254).
+    check('users_email_format_check', sql`${t.email} ~ '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'`),
+    check('users_email_lower_check', sql`${t.email} = lower(${t.email})`),
+    check('users_email_length_check', sql`char_length(${t.email}) BETWEEN 3 AND 254`),
+    check('users_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
   ],
 );
 
@@ -108,14 +117,10 @@ export const sessions = pgTable(
     // created_at + 30 days, never extended. Idle expiry is computed in
     // code from last_seen_at + 24 hours, not from a column.
     absoluteExpiresAt: timestamp('absolute_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
-    // Kept for audit compatibility (R6); revocation is a hard delete
-    // and the audit trail lives in audit_events.
-    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
     stepUpAt: timestamp('step_up_at', { withTimezone: true, mode: 'date' }),
   },
   (t) => [
     uniqueIndex('sessions_session_hash_key').on(t.sessionHash),
-    index('sessions_user_id_idx').on(t.userId),
     index('sessions_user_created_idx').on(t.userId, t.createdAt),
     index('sessions_absolute_expires_idx').on(t.absoluteExpiresAt),
   ],
@@ -197,7 +202,13 @@ export const secrets = pgTable(
     keyVersion: integer('key_version').notNull(),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'date' }),
   },
-  (t) => [uniqueIndex('secrets_user_kind_ref_key').on(t.userId, t.kind, t.ref)],
+  (t) => [
+    uniqueIndex('secrets_user_kind_ref_key').on(t.userId, t.kind, t.ref),
+    // DA-07-11: 'ai_provider' is the only kind in use anywhere in the
+    // codebase (SECRET_KIND_AI_PROVIDER, src/services/settings/crypto-seam.ts).
+    // Adding a new kind requires amending this CHECK by migration.
+    check('secrets_kind_check', sql`${t.kind} = 'ai_provider'`),
+  ],
 );
 
 export const auditEvents = pgTable(

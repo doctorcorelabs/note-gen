@@ -47,7 +47,6 @@ export const tags = pgTable(
     // Case-sensitive, like the upstream SQLite behavior: names that differ
     // only by case are distinct.
     uniqueIndex('tags_workspace_name_key').on(t.workspaceId, t.name),
-    index('tags_workspace_idx').on(t.workspaceId),
   ],
 );
 
@@ -86,6 +85,8 @@ export const marks = pgTable(
       'marks_type_check',
       sql`${t.type} IN ('scan', 'text', 'image', 'link', 'file', 'recording', 'todo')`,
     ),
+    // DA-07-11: version is a revision counter, never negative.
+    check('marks_version_check', sql`${t.version} >= 0`),
     uniqueIndex('marks_workspace_source_key').on(t.workspaceId, t.sourceId).where(sql`${t.sourceId} IS NOT NULL`),
     index('marks_workspace_tag_created_idx').on(t.workspaceId, t.tagId, desc(t.createdAt)),
     index('marks_workspace_source_idx').on(t.workspaceId, t.sourceId),

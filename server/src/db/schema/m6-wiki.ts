@@ -17,7 +17,9 @@
 // No created or updated timestamp columns exist on wiki tables in V1-03;
 // versioning is carried inside the payloads and the version column.
 
+import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   jsonb,
@@ -44,7 +46,16 @@ export const wikiSources = pgTable(
     version: integer('version').notNull().default(1),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.contextId, t.stableId] })],
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.contextId, t.stableId] }),
+    // DA-07-11: value set from src/services/db/wiki-get-active-revisions.ts
+    // (WikiSourceStatus) and the wiki-get-active-revisions handler.
+    check(
+      'wiki_sources_status_check',
+      sql`${t.status} IN ('pending', 'processing', 'ready', 'failed', 'deleted', 'excluded', 'unavailable')`,
+    ),
+    check('wiki_sources_version_check', sql`${t.version} >= 0`),
+  ],
 );
 
 export const wikiRevisions = pgTable(
@@ -83,7 +94,13 @@ export const wikiPages = pgTable(
     status: text('status').notNull(),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.contextId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.contextId, t.id] }),
+    // DA-07-11: value sets from src/services/db/wiki-upsert-page.ts
+    // (kind 'source'|'topic', status 'ready'|'stale'|'archived').
+    check('wiki_pages_kind_check', sql`${t.kind} IN ('source', 'topic')`),
+    check('wiki_pages_status_check', sql`${t.status} IN ('ready', 'stale', 'archived')`),
+  ],
 );
 
 export const wikiJobs = pgTable(
@@ -98,7 +115,15 @@ export const wikiJobs = pgTable(
     readyAt: timestamp('ready_at', { withTimezone: true, mode: 'date' }),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.contextId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.contextId, t.id] }),
+    // DA-07-11: value set from src/services/db/wiki-upsert-job.ts
+    // (status 'pending'|'running'|'failed'|'paused').
+    check(
+      'wiki_jobs_status_check',
+      sql`${t.status} IN ('pending', 'running', 'failed', 'paused')`,
+    ),
+  ],
 );
 
 export const wikiSegments = pgTable(

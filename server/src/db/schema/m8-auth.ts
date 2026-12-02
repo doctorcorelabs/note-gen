@@ -115,6 +115,11 @@ export const recoveryCodes = pgTable(
     batchId: uuid('batch_id').notNull(),
   },
   (t) => [
+    // DA-07-09: the lookup is (user_id, code_hash, used_at IS NULL);
+    // batch replacement deletes all old rows of the user first
+    // (src/services/auth/totp-enroll.ts), so no two live rows of one
+    // user can share a code hash. A unique index enforces that.
+    uniqueIndex('recovery_codes_user_code_hash_key').on(t.userId, t.codeHash),
     index('recovery_codes_user_used_idx').on(t.userId, t.usedAt),
     index('recovery_codes_batch_idx').on(t.batchId),
   ],
@@ -138,6 +143,8 @@ export const loginChallenges = pgTable(
   (t) => [
     uniqueIndex('login_challenges_challenge_hash_key').on(t.challengeHash),
     index('login_challenges_expires_idx').on(t.expiresAt),
+    // DA-07-11: attempts is a counter, never negative.
+    check('login_challenges_attempts_check', sql`${t.attempts} >= 0`),
   ],
 );
 
@@ -182,6 +189,8 @@ export const rateLimitBuckets = pgTable(
   (t) => [
     primaryKey({ columns: [t.scope, t.rateKey, t.windowStart] }),
     index('rate_limit_buckets_expires_idx').on(t.expiresAt),
+    // DA-07-11: hits is a counter, never negative.
+    check('rate_limit_buckets_hits_check', sql`${t.hits} >= 0`),
   ],
 );
 
@@ -194,7 +203,11 @@ export const accountLockouts = pgTable('account_lockouts', {
   lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'date' }),
   lastFailureAt: timestamp('last_failure_at', { withTimezone: true, mode: 'date' }),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
-});
+}, (t) => [
+  // DA-07-11, same counter class as hits/attempts: never negative.
+  check('account_lockouts_failures_check', sql`${t.consecutiveFailures} >= 0`),
+  check('account_lockouts_level_check', sql`${t.lockoutLevel} >= 0`),
+]);
 
 export const installationState = pgTable(
   'installation_state',

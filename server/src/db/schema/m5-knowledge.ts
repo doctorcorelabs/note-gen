@@ -92,12 +92,17 @@ export const vectorChunks = pgTable(
       'vector_chunks_source_type_check',
       sql`${t.sourceType} IN ('article', 'record', 'canvas')`,
     ),
+    // DA-07-11: chunk ids are 0-based sequence numbers; a dimension of
+    // 0 or less is not a real embedding. Both columns are nullable-safe:
+    // a CHECK on NULL passes, so the dimension check only constrains
+    // rows that carry a dimension.
+    check('vector_chunks_chunk_id_check', sql`${t.chunkId} >= 0`),
+    check('vector_chunks_embedding_dimensions_check', sql`${t.embeddingDimensions} > 0`),
     uniqueIndex('vector_chunks_workspace_source_chunk_key').on(
       t.workspaceId,
       t.sourceType,
       t.sourceId,
       t.chunkId,
     ),
-    index('vector_chunks_workspace_source_idx').on(t.workspaceId, t.sourceType, t.sourceId),
   ],
 );
