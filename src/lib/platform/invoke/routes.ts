@@ -75,7 +75,10 @@ export const BACKEND_ROUTES: readonly BackendRoute[] = Object.freeze([
   // Notion import (phase 3e).
   { command: "import_notion_zip", method: "POST", path: "/api/imports/notion", group: "imports", phase: "3e" },
 
-  // Plugin host and installation (phase 3b).
+  // Plugin host and installation (phase 3b). DA-14-N14: placement of
+  // the package store is undecided (F8 seksi 12 Q1); these routes
+  // assume a server-side store. Do not build on this shape until
+  // the placement decision exists.
   { command: "plugin_read_host_state", method: "GET", path: "/api/plugins/host-state", group: "plugins", phase: "3b" },
   { command: "plugin_commit_host_state", method: "PUT", path: "/api/plugins/host-state", group: "plugins", phase: "3b" },
   { command: "plugin_list_installed", method: "GET", path: "/api/plugins/installed", group: "plugins", phase: "3b" },
