@@ -1,6 +1,8 @@
 'use client'
 
 import { isPluginDisplayVisible } from '@/lib/plugins/display-preferences'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
+import { shouldFallBackFromUnavailablePluginTab } from '@/lib/plugins/plugin-off-fallback'
 
 import { usePluginLocalization } from '@/lib/plugins/localization'
 import { useEffect } from 'react'
@@ -53,6 +55,10 @@ export function LeftSidebar() {
   const canvasDisabled = isEditorFeatureDisabled('canvas')
   const locale = useLocale()
   const pluginsInitialized = usePluginStore((state) => state.initialized)
+  // DA13-N04: explicit OFF branch. While the kill switch is active
+  // the host never initializes, so the fallback must not wait for
+  // `pluginsInitialized`; the plugin surface is known to be empty now.
+  const killSwitchActive = isPluginKillSwitchActive()
   const displaySettings = usePluginStore(state => state.deviceSettings)
   const installed = usePluginStore((state) => state.installed)
   usePluginLocalization(installed, locale)
@@ -73,9 +79,13 @@ export function LeftSidebar() {
   const activeTabAvailable = allTabs.some((tab) => tab.id === leftSidebarTab)
 
   useEffect(() => {
-    if (!settingsReady || !pluginsInitialized || activeTabAvailable) return
-    void setLeftSidebarTab('files')
-  }, [activeTabAvailable, pluginsInitialized, setLeftSidebarTab, settingsReady])
+    if (shouldFallBackFromUnavailablePluginTab({
+      settingsReady,
+      activeTabAvailable,
+      pluginsInitialized,
+      killSwitchActive,
+    })) void setLeftSidebarTab('files')
+  }, [activeTabAvailable, killSwitchActive, pluginsInitialized, setLeftSidebarTab, settingsReady])
 
   const handleTabChange = (index: number | null) => {
     if (index !== null) {

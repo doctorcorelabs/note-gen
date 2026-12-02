@@ -3,10 +3,10 @@ import {
   PLUGIN_ERROR_CODES,
   PluginError,
   type PluginErrorCode,
-  type PluginPlatform,
 } from '@notegen/plugin-api'
 import { checkIsTauri } from '@/lib/check'
 import { assertPluginsEnabled } from '@/lib/plugins/plugin-kill-switch'
+import type { ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
 import type {
   InstalledPlugin,
   PluginMarketCatalog,
@@ -65,8 +65,12 @@ export async function invokePluginBackend<T>(
   }
 }
 
-export async function getPluginPlatform(): Promise<PluginPlatform> {
-  if (!checkIsTauri()) return 'desktop'
+export async function getPluginPlatform(): Promise<ForkPluginPlatform> {
+  // DA14-N05: the web build is a platform of its own. The old code
+  // answered 'desktop' here because the SDK type (PluginPlatform)
+  // cannot spell 'web'; the fork type ForkPluginPlatform can, so
+  // the web branch returns 'web' honestly instead of casting.
+  if (!checkIsTauri()) return 'web'
   const current = platform.os.platform()
   if (current === 'ios') return 'ios'
   if (current === 'android') return 'android'
@@ -74,7 +78,10 @@ export async function getPluginPlatform(): Promise<PluginPlatform> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!checkIsTauri()) return '0.0.0'
+  // DA14-N06: the web build reports the fork version from the OS
+  // adapter (FORK_APP_VERSION, "0.39.2"), not the '0.0.0'
+  // placeholder the old web branch returned. The adapter is the
+  // single seam for the version in both builds.
   return platform.os.getAppVersion()
 }
 

@@ -22,6 +22,7 @@ import type {
   PluginWorkerToHostMessage,
 } from '@/lib/plugins/runtime/protocol'
 import { PLUGIN_RPC_METHODS } from '@/lib/plugins/runtime/protocol'
+import { getAdvertisedPluginCapabilities } from '@/lib/plugins/plugin-phase-sets'
 
 const MEMORY_LIMIT_BYTES = 32 * 1_048_576
 const STACK_LIMIT_BYTES = 512 * 1_024
@@ -772,7 +773,11 @@ async function initialize(message: Extract<PluginHostToWorkerMessage, { type: 'i
       id: message.manifest.id,
       version: message.manifest.version,
       apiVersion: PLUGIN_API_VERSION,
-      capabilities: message.surface === 'editor-window' ? ['document-rendering', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles'] : ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'related-notes-search'],
+      // DA13-N03: capabilities are derived from the effective phase
+      // for this surface, never hardcoded. While the phase gate is
+      // missing the effective phase is 'off' and this list is empty,
+      // so a plugin is never promised a method its phase blocks.
+      capabilities: getAdvertisedPluginCapabilities(message.surface ?? 'main'),
     },
     commands: (message.manifest.contributes.commands ?? []).map((command) => command.id),
     statusItems: (message.manifest.contributes.statusBar ?? []).map((item) => item.id),

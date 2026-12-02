@@ -20,8 +20,10 @@ import {
   setPluginActivationResolver,
 } from '@/lib/plugins/command-registry'
 import { hasActiveMarkdownPluginEditor, onDidChangeActivePluginEditor } from '@/lib/plugins/editor-bridge'
-import { getPluginPlatform, readPluginEntry } from '@/lib/plugins/backend'
+import { getAppVersion, getPluginPlatform, readPluginEntry } from '@/lib/plugins/backend'
 import { assertPluginsEnabled, isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
+import { assertPluginCompatibility } from '@/lib/plugins/manifest'
+import { manifestDeclaresExecutionPlatform, type ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
 import { loadPluginMessages } from '@/lib/plugins/localization'
 import { CommunityPluginRuntime } from '@/lib/plugins/runtime/community-runtime'
 import {
@@ -94,7 +96,7 @@ export class PluginHost {
   private marketRefreshTimer: ReturnType<typeof setInterval> | null = null
   private initialized = false
   private locale = 'en'
-  private platform: 'desktop' | 'ios' | 'android' = 'desktop'
+  private platform: ForkPluginPlatform = 'desktop'
   private surface: PluginHostSurface = 'main'
   private storeUnsubscribe: (() => void) | null = null
   private settingsUnsubscribe: (() => void) | null = null
@@ -326,12 +328,16 @@ export class PluginHost {
       const isCommand = activationEvent.startsWith('onCommand:')
       if (!isCommand) return
     }
-    if (!plugin.manifest.platforms.includes(this.platform)) {
-      throw new PluginError('UnavailableOnPlatform', 'Plugin is unavailable on this platform')
-    }
-    if (this.platform !== 'desktop') {
-      throw new PluginError('UnavailableOnPlatform', 'Plugin execution is desktop-only')
-    }
+    // DA14-N05/N06: the platform gate is now the manifest check in
+    // assertPluginCompatibility (declares 'desktop' or 'web'), not a
+    // desktop-only rule. The kill switch was already asserted by
+    // activate(), which is the only caller of activateOnce, so
+    // reaching this point means plugins are enabled. The version
+    // passed in is the fork version ('0.39.2' in web).
+    assertPluginCompatibility(plugin.manifest, {
+      appVersion: await getAppVersion(),
+      platform: this.platform,
+    })
     if (plugin.source === 'development' && !useSettingStore.getState().developerMode) {
       throw new PluginError('PermissionDenied', 'Developer Mode is required to run a development plugin')
     }
@@ -354,9 +360,6 @@ export class PluginHost {
       this.assertActivationCurrent(pluginId, generation, activationId)
       assertPluginWorkspaceBinding(workspaceBinding)
       this.ensureContributions(plugin, messages)
-      if (!plugin.manifest.platforms.includes('desktop')) {
-        throw new PluginError('UnavailableOnPlatform', 'Plugin execution is desktop-only')
-      }
       const runtime = new CommunityPluginRuntime({
         plugin,
         locale: this.locale,
@@ -528,8 +531,11 @@ export class PluginHost {
       store.installed
         .filter((plugin) => (
           store.isEnabled(plugin.manifest.id)
-          && plugin.manifest.platforms.includes(this.platform)
-          && this.platform === 'desktop'
+          // DA14-N05: the execution-platform check, not a desktop
+          // rule. The kill switch already gates this path: reconcile
+          // only runs after initialize(), which returns early while
+          // the kill switch is active.
+          && manifestDeclaresExecutionPlatform(plugin.manifest.platforms)
           && (plugin.source !== 'development' || developerMode)
           && this.supportsCurrentSurface(plugin)
         ))
@@ -641,8 +647,9 @@ export class PluginHost {
     const plugins = store.installed.filter((plugin) => (
       store.isEnabled(plugin.manifest.id)
       && plugin.manifest.activationEvents.includes('onEditor:markdown')
-      && plugin.manifest.platforms.includes(this.platform)
-      && this.platform === 'desktop'
+      // DA14-N05: the execution-platform check, not a desktop rule.
+      // The kill switch already gates this path (see reconcileNow).
+      && manifestDeclaresExecutionPlatform(plugin.manifest.platforms)
       && (plugin.source !== 'development' || useSettingStore.getState().developerMode)
       && this.supportsCurrentSurface(plugin)
     ))
