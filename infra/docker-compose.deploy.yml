@@ -94,12 +94,13 @@ services:
     # dev adalah pola DEV ONLY dan TIDAK disalin ke produksi.
     # Tanpa ports: hanya internal 80, dijangkau Caddy sebagai web:80.
     # Healthcheck: bentuk wget disalin dari compose dev (V1-07). Bentuk
-    # probe liveness web produksi adalah KONFLIK TERBUKA D-W5
-    # (spesifikasi-watchdog.md): healthcheck nginx statis (pola dev) vs
-    # route handler live (AD-19/F10 9.4). Bentuk ini juga MENGASUMSIKAN
-    # image web menyediakan wget; asumsi itu WAJIB diverifikasi saat
-    # image web dirancang (K-15). Watchdog menilai web lewat status
-    # container + healthcheck apa pun bentuknya, tanpa probe HTTP khusus.
+    # probe liveness web produksi DIPUTUS AD-146 butir 3 (D-W5): TETAP
+    # `wget --spider` ke `/` (10s/5s/5/10s); route handler live TIDAK
+    # diadopsi untuk Fase 1. Bentuk ini juga MENGASUMSIKAN image web
+    # menyediakan wget; bila wget hilang di image masa depan, tambah wget
+    # eksplisit di Dockerfile.web + build ulang + verifikasi ulang
+    # (tangga AD-97). Watchdog menilai web lewat status container +
+    # healthcheck apa pun bentuknya, tanpa probe HTTP khusus.
     image: ghcr.io/doctorcorelabs/note-gen-web:PLACEHOLDER_TAG
     restart: unless-stopped
     expose:
@@ -144,9 +145,12 @@ services:
       WORKSPACE_ROOT: "/workspace"
       ASSET_ROOT: "/assets"
     volumes:
-      # Bind mount kandidat F10 bagian 4.2. Keputusan bind mount vs named
-      # volume untuk workspace produksi adalah K-06 (belum diputuskan);
-      # pemakaian bind mount di sini adalah USULAN (diwarisi DEP-01).
+      # Bind mount kandidat F10 bagian 4.2. K-06 DIPUTUS AD-146 butir 1:
+      # bind mount workspace `/data/home/note-gen-web/data/workspace:/workspace`
+      # untuk service api (dan worker masa depan pada path host yang sama);
+      # named volume polos adalah pola DEV ONLY. Syarat: direktori dibuat
+      # sebelum up pertama; kepemilikan/izin host diverifikasi pada jalan G1
+      # pertama.
       # Bila service worker ditambahkan (gelombang 5), worker WAJIB
       # me-mount path host yang sama ke /workspace (rencana bagian 3.3).
       - /data/home/note-gen-web/data/workspace:/workspace
@@ -156,10 +160,12 @@ services:
         condition: service_healthy
     healthcheck:
       # Probe live (bukan ready): proses hidup tanpa I/O. Sumber: F10
-      # bagian 9.4 dan rencana-t16-deploy.md bagian 3.3. KONFLIK TERBUKA:
-      # tabel F10 bagian 4.1 menulis healthcheck api ke /api/health/ready,
-      # dan desain health 5.1 juga memakai ready; keputusan D-W4 belum
-      # diambil koordinator. Draf ini memakai live mengikuti preseden dev.
+      # bagian 9.4 dan rencana-t16-deploy.md bagian 3.3. D-W4 DIPUTUS
+      # AD-146 butir 2: healthcheck container api TETAP ke
+      # /api/health/live (bentuk node/fetch kini); /api/health/ready tetap
+      # probe kesiapan eksternal (T16 + watchdog), bukan healthcheck
+      # container. Tabel F10 bagian 4.1 dan desain health 5.1 yang menulis
+      # healthcheck ke ready DISELESAIKAN untuk live oleh putusan ini.
       # Bentuk probe node/fetch disalin verbatim dari compose dev karena
       # image runner Node tidak dijamin menyediakan curl/wget (V1-07).
       # Asumsi yang wajib diverifikasi saat image api ada: biner node
