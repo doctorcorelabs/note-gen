@@ -358,7 +358,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
         : { originalMessageCount: patch.originalMessageCount }),
       ...(patch.uiBlocks === undefined ? {} : { uiBlocks: patch.uiBlocks as unknown as unknown[] }),
     })
-    .where(eq(chatMessages.id, current.id));
+    .where(and(eq(chatMessages.workspaceId, ctx.workspaceId), eq(chatMessages.id, current.id)));
   if (patch.conversationId !== undefined && patch.conversationId !== current.conversationId) {
     // DA-08-02: a move changes the contents of both conversations, so
     // both denormalized counters and both versions must move in the

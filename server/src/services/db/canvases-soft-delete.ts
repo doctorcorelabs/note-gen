@@ -10,6 +10,13 @@
 // row owned by another workspace answers the generic 404,
 // indistinguishable from a missing row.
 //
+// A repeat on an already deleted canvas is a no-op: it writes
+// nothing and reports affected 0 with the current version, so the
+// row keeps its deletedAt, updatedAt, and version (DA-08-12, the
+// marks.softDelete precedent). The follow-up update carries the
+// workspace predicate as well (DA-08-16), so the statement is safe
+// standing alone, not only through the scoped load above it.
+//
 // This file stands alone: it imports only trunk modules (the Drizzle
 // schema accessor, the canonical error type, drizzle-orm). It imports
 // no other handler file and no shared helper.
@@ -84,11 +91,14 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (current === undefined) {
     throw ApiError.notFound();
   }
+  if (current.deletedAt !== null) {
+    return { affected: 0, id: current.id, version: current.version };
+  }
   const now = new Date();
   const nextVersion = current.version + 1;
   await ctx.tx
     .update(canvases)
     .set({ deletedAt: now, updatedAt: now, version: nextVersion })
-    .where(eq(canvases.id, current.id));
+    .where(and(eq(canvases.workspaceId, ctx.workspaceId), eq(canvases.id, current.id)));
   return { affected: 1, id: current.id, version: nextVersion };
 }

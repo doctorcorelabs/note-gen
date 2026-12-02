@@ -348,3 +348,28 @@ untuk operator runbook.
   tidak menduplikasi aturan itu. Bila berkas token tidak ada
   atau formatnya salah, watchdog tunnel gagal bersih tanpa
   probe; itu masalah kredensial, bukan masalah tunnel.
+
+## 8. Migrasi kontrak: DROP TABLE tanpa CASCADE + backup dulu
+
+Aturan ini lahir dari DA-07-20. Migrasi kontrak 0004
+(`server/drizzle/0004_m8-contract-tables.sql`) menjatuhkan
+`api_tokens` dan `devices` dengan `DROP TABLE ... CASCADE`,
+padahal satu-satunya foreign key yang relevan (ke `devices`)
+sudah dijatuhkan di 0003 dan `api_tokens` tidak dirujuk siapa
+pun: CASCADE di sana tidak perlu, dan diam-diam akan
+menjatuhkan dependen yang tidak dikenal bila ada. Migrasi yang
+sudah diterapkan tidak pernah diedit (forward-only, AD-25),
+jadi 0004 dibiarkan apa adanya; aturan di bawah berlaku untuk
+migrasi kontrak berikutnya.
+
+- Sebelum migrasi kontrak apa pun berjalan, buat backup database
+  dulu dan catat lokasi backup di log deploy. Tanpa backup yang
+  terverifikasi ada, migrasi kontrak tidak jalan.
+- Tulis `DROP TABLE <nama>` tanpa CASCADE. Bila ada dependen
+  yang menghalangi, hapus dependen itu secara eksplisit di
+  migrasi yang sama (atau di migrasi sebelumnya), dan sebutkan
+  tiap dependen yang dihapus di pesan commit migrasi.
+- Bila `DROP TABLE` tanpa CASCADE gagal karena dependen yang
+  tidak dikenal, itu sinyal berhenti, bukan alasan menambah
+  CASCADE: kenali dulu dependennya, putuskan nasibnya secara
+  eksplisit, baru lanjutkan.

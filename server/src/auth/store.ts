@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, count, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/index.js';
-import { INSTALLATION_LOCK_NAME } from './crypto.js';
+import { INSTALLATION_LOCK_NAME, normalizeEmail } from './crypto.js';
 import {
   accountLockouts,
   agentTokens,
@@ -122,6 +122,8 @@ export interface AuthStore {
   isInstallationCompleted(): Promise<boolean>;
   createFirstAccount(input: { email: string; passwordHash: string; workspaceName: string; now: Date; ip: string | null; userAgent: string | null }): Promise<{ userId: string; workspaceId: string }>;
 
+  // DA-08-19: the unique index is lower(email), so the lookup itself
+  // compares case-insensitively; no caller must remember to normalize.
   findUserByEmail(email: string): Promise<AuthUserRow | null>;
   findUserById(id: string): Promise<AuthUserRow | null>;
   updateUserPasswordHash(userId: string, passwordHash: string): Promise<void>;
@@ -291,7 +293,11 @@ export class DrizzleAuthStore implements AuthStore {
   }
 
   async findUserByEmail(email: string): Promise<AuthUserRow | null> {
-    const rows = await this.db.select().from(users).where(eq(users.email, email)).limit(1);
+    const rows = await this.db
+      .select()
+      .from(users)
+      .where(eq(sql`lower(${users.email})`, normalizeEmail(email)))
+      .limit(1);
     return rows[0] ?? null;
   }
 

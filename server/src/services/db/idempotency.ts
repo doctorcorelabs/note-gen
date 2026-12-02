@@ -86,7 +86,13 @@ export const drizzleIdempotencyStore: IdempotencyStore = {
     }
     const row = rows[0];
     if (row.expiresAt.getTime() <= Date.now()) {
-      await tx.delete(idempotencyKeys).where(eq(idempotencyKeys.id, row.id));
+      await tx.delete(idempotencyKeys).where(
+        and(
+          eq(idempotencyKeys.userId, input.userId),
+          eq(idempotencyKeys.scope, input.scope),
+          eq(idempotencyKeys.key, input.key),
+        ),
+      );
       return null;
     }
     return { requestHash: row.requestHash, status: row.responseStatus, data: row.responseBody };

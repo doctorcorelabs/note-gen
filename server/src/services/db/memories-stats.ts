@@ -12,11 +12,18 @@
 // returned as a one-element array. Only the three counted columns
 // are read; no embedding is ever selected.
 //
+// DA-08-11: the counts are aggregated in the database (one GROUP
+// BY over status and kind), following the knowledge.stats
+// precedent; the handler no longer loads every memory row into
+// application memory to count it. The grouped rows are few (at
+// most one per status/kind pair), so the JavaScript fold over them
+// is bounded.
+//
 // This file stands alone: it imports only trunk modules (the Drizzle
 // schema accessor, the canonical error type, drizzle-orm). It imports
 // no other handler file and no shared helper.
 
-import { eq } from 'drizzle-orm';
+import { count, eq, sql } from 'drizzle-orm';
 import { ApiError } from '../../plugins/envelope.js';
 import { memories, type Database } from '../../db/index.js';
 
@@ -72,9 +79,15 @@ export function validate(op: unknown): asserts op is HandlerOperation {
 export async function handle(ctx: HandlerContext, op: unknown): Promise<readonly MemoryStats[]> {
   validate(op);
   const rows = await ctx.tx
-    .select({ status: memories.status, kind: memories.kind, accessCount: memories.accessCount })
+    .select({
+      status: memories.status,
+      kind: memories.kind,
+      n: count(),
+      accessTotal: sql<number>`coalesce(sum(${memories.accessCount}), 0)`,
+    })
     .from(memories)
-    .where(eq(memories.workspaceId, ctx.workspaceId));
+    .where(eq(memories.workspaceId, ctx.workspaceId))
+    .groupBy(memories.status, memories.kind);
   let active = 0;
   let pending = 0;
   let archived = 0;
@@ -82,18 +95,19 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<readonly
   let memoryKind = 0;
   let totalAccessCount = 0;
   for (const row of rows) {
-    totalAccessCount += row.accessCount;
+    const n = Number(row.n);
+    totalAccessCount += Number(row.accessTotal);
     if (row.status === 'active') {
-      active += 1;
+      active += n;
       if (row.kind === 'preference') {
-        preferences += 1;
+        preferences += n;
       } else {
-        memoryKind += 1;
+        memoryKind += n;
       }
     } else if (row.status === 'pending') {
-      pending += 1;
+      pending += n;
     } else if (row.status === 'archived') {
-      archived += 1;
+      archived += n;
     }
   }
   return [

@@ -90,7 +90,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (current === undefined) {
     throw ApiError.notFound();
   }
-  await ctx.tx.delete(chatMessages).where(eq(chatMessages.id, current.id));
+  await ctx.tx.delete(chatMessages).where(and(eq(chatMessages.workspaceId, ctx.workspaceId), eq(chatMessages.id, current.id)));
   const locked = await ctx.tx
     .select()
     .from(conversations)
@@ -117,7 +117,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
         version: conversation.version + 1,
         updatedAt: now,
       })
-      .where(eq(conversations.id, conversation.id));
+      .where(and(eq(conversations.workspaceId, ctx.workspaceId), eq(conversations.id, conversation.id)));
   }
   await ctx.tx.delete(conversationCompactions).where(
     and(

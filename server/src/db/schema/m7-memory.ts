@@ -10,6 +10,14 @@
 // string when the client sends no id. The embedding column is JSON text
 // per AD-10, same as vector_chunks.
 //
+// DA-07-19: the id has no database default, so the server is the only
+// id generator. When the memories.create handler is built in Fase 2
+// (it is still a 410 stub), the UUID must be generated in exactly one
+// place in that handler: generate server-side when the client sends no
+// id, keep the client id when one is sent, and cover both branches with
+// a test. Until then the contract is documented intent, not verified
+// behavior.
+//
 // memory_policies defaults follow the upstream seed in
 // src/db/memory-policy.ts at HEAD 4dcaa3f: use_memories, generate_memories,
 // and exclude_external_context are all seeded true, with defaults_version

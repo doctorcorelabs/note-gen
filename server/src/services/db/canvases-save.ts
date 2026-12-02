@@ -13,6 +13,13 @@
 // field must be present. An explicit null thumbnailPath or pinnedAt
 // clears the field. A successful save bumps version by 1.
 //
+// A soft-deleted row answers the generic 404, indistinguishable
+// from a missing row (DA-08-13, the marks.update precedent); a
+// save never resurrects or edits a deleted canvas. The follow-up
+// update carries the workspace predicate as well (DA-08-16), so
+// the statement is safe standing alone, not only through the
+// scoped load above it.
+//
 // Audit note: a force save must be recorded in audit_events with
 // action canvas.force_save (G-07), but the handler context carries no
 // IP hash and the audit table requires one, and no target convention
@@ -156,7 +163,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     .limit(1)
     .for('update');
   const current = rows[0];
-  if (current === undefined) {
+  if (current === undefined || current.deletedAt !== null) {
     throw ApiError.notFound();
   }
   if (op.expected.version !== current.version && op.force !== true) {
@@ -190,6 +197,6 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
       version: nextVersion,
       updatedAt: new Date(),
     })
-    .where(eq(canvases.id, current.id));
+    .where(and(eq(canvases.workspaceId, ctx.workspaceId), eq(canvases.id, current.id)));
   return { affected: 1, id: current.id, version: nextVersion };
 }

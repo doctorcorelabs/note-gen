@@ -3,6 +3,9 @@
 // See LICENSE and FORK.md.
 
 // Pins finding 30-F4-5: closing the app closes the db runner.
+// DA-08-20 extends the pin: the same close step also closes the
+// getDb() singleton, so the expected close order is auth, then the
+// db runner, then the singleton.
 //
 // buildApp has no db-dependency injection point (AD-40), so this file
 // observes the wiring through a module mock: only the
@@ -55,6 +58,19 @@ vi.mock('../src/services/db/deps.js', async (importOriginal) => {
   };
 });
 
+// DA-08-20: the db close step also closes the getDb() singleton.
+// Only closeDb is replaced, so the rest of the db accessor stays
+// real; the mock records the call instead of touching a pool.
+vi.mock('../src/db/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/db/index.js')>();
+  return {
+    ...original,
+    closeDb: async (): Promise<void> => {
+      closeEvents.push('singleton');
+    },
+  };
+});
+
 function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   return {
     host: '127.0.0.1',
@@ -101,7 +117,7 @@ describe('app close closes the db runner', () => {
     expect(vi.mocked(createDefaultDbRouteDeps)).toHaveBeenCalledTimes(1);
     expect(closeEvents).toEqual([]);
     await app.close();
-    expect(closeEvents).toEqual(['auth', 'db']);
+    expect(closeEvents).toEqual(['auth', 'db', 'singleton']);
   });
 
   it('closeDbRouteDeps awaits runner.close()', async () => {

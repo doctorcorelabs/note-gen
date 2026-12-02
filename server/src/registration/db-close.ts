@@ -13,11 +13,19 @@
 // the auth adapter via registerCloseHook, and the hook body reads
 // the registry at close time.
 
+import { closeDb } from '../db/index.js';
 import { closeDbRouteDeps, type DbRouteDeps } from '../services/db/deps.js';
 import type { CloseRegistry } from './close-registry.js';
 
 export function registerDbCloseStep(registry: CloseRegistry, dbDeps: DbRouteDeps): void {
   registry.append(async () => {
     await closeDbRouteDeps(dbDeps);
+    // DA-08-20: the getDb() singleton is a second handle on the same
+    // shared pool (auth routes and the settings store use it), and
+    // it was never closed: closeDb() had no caller. closeDb()
+    // releases one shared-pool reference and ends the pool only when
+    // the count reaches zero, so closing it after the runner close
+    // above is safe, and a never-created singleton is a no-op.
+    await closeDb();
   });
 }

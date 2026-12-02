@@ -330,6 +330,7 @@ async function countDirectMembership(
     eq(markTags.workspaceId, workspaceId),
     eq(markTags.tagId, tagId),
     eq(marks.id, markTags.markId),
+    eq(marks.workspaceId, workspaceId),
   ];
   if (activeOnly) {
     conditions.push(isNull(marks.deletedAt));
@@ -793,7 +794,13 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
         })
         .from(markTags)
         .innerJoin(marks, eq(marks.id, markTags.markId))
-        .where(and(eq(markTags.workspaceId, workspaceId), isNull(marks.deletedAt)))
+        .where(
+          and(
+            eq(markTags.workspaceId, workspaceId),
+            eq(marks.workspaceId, workspaceId),
+            isNull(marks.deletedAt),
+          ),
+        )
         .groupBy(markTags.tagId);
       const countByTag = new Map(counts.map((row) => [row.tagId, Number(row.count)]));
       return tagRows.map((row) => toTagRow(row, countByTag.get(row.id) ?? 0));

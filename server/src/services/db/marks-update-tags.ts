@@ -248,13 +248,13 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   const finalSet = sortedUnique([...filtered, ...newTagIds, current.tagId]);
   const now = new Date();
   const nextVersion = current.version + 1;
-  await ctx.tx.delete(markTags).where(eq(markTags.markId, current.id));
+  await ctx.tx.delete(markTags).where(and(eq(markTags.workspaceId, ctx.workspaceId), eq(markTags.markId, current.id)));
   await ctx.tx.insert(markTags).values(
     finalSet.map((tagId) => ({ markId: current.id, tagId, workspaceId: ctx.workspaceId })),
   );
   await ctx.tx
     .update(marks)
     .set({ tagUpdatedAt: now, version: nextVersion, updatedAt: now })
-    .where(eq(marks.id, current.id));
+    .where(and(eq(marks.workspaceId, ctx.workspaceId), eq(marks.id, current.id)));
   return { affected: 1, id: current.id, version: nextVersion };
 }

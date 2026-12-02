@@ -42,6 +42,22 @@
 // through Number(), and numeric stays a string, exactly as the
 // postgres.js driver returned. Raw sql<number> counts are already
 // wrapped with Number() at their call sites.
+//
+// Id limits (DA-07-19, latent; no current impact):
+// - Every bigint primary key is GENERATED ALWAYS AS IDENTITY, so an
+//   insert with an explicit id is rejected unless it says
+//   OVERRIDING SYSTEM VALUE. Any future import or replay that
+//   restores ids must use that clause; the migration files
+//   themselves never insert explicit ids.
+// - Those bigint columns are mapped mode 'number', so a value above
+//   2^53 loses precision when read. That is safe today (no id is
+//   near that bound), but a read that needs full precision must use
+//   mode 'bigint' for that column, which is a design decision, not
+//   a silent change: it changes the TypeScript type of the id.
+// - memories.id is text with no database default (see
+//   schema/m7-memory.ts): the server is the only id generator for
+//   it, and the memories.create handler is still a 410 stub, so
+//   that contract is untested until the handler is built.
 
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
@@ -127,8 +143,9 @@ export function getDb(databaseUrl?: string): Database {
 }
 
 // Closes the singleton client, if one was created. Safe to call when no
-// singleton exists. Server shutdown wiring calls this after closing the
-// HTTP server.
+// singleton exists. The db close adapter (registration/db-close.ts)
+// appends this to the shared close registry, so server shutdown
+// closes the runner first and the singleton second.
 export async function closeDb(): Promise<void> {
   if (singleton !== null) {
     const handle = singleton;
