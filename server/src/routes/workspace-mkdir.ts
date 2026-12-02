@@ -74,6 +74,7 @@ import {
   validateWorkspacePath,
 } from '../lib/paths.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
+import { requirePrincipal } from './settings.js';
 import type { WorkspaceEntry } from '../services/workspace/read.js';
 import { fieldError, rejectUnknownFields } from '../services/workspace/write-guards.js';
 
@@ -169,6 +170,8 @@ export async function registerWorkspaceMkdirRoutes(
     '/api/workspace/mkdir',
     { config: { requiresAuth: true }, bodyLimit: MKDIR_BODY_LIMIT_BYTES },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const body = requireMkdirBody(request.body);
       rejectUnknownFields(body, ['path']);
       const rawPath = body['path'];

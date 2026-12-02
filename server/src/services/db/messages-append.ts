@@ -266,7 +266,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     throw ApiError.revisionConflict({
       currentVersion: conversation.version,
       currentMessageCount: conversation.messageCount,
-    });
+    }, { status: 409 });
   }
   if (message.tagId !== undefined) {
     const tagRows = await ctx.tx

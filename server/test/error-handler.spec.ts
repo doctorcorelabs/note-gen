@@ -15,10 +15,17 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { ServerConfig } from '../src/config.js';
-import { pathMatchesRoutePattern, requestFailLogLevel } from '../src/plugins/error-handler.js';
+import { ApiError } from '../src/plugins/envelope.js';
+import {
+  RATE_LIMITED_RETRY_AFTER_DEFAULT_SECONDS,
+  pathMatchesRoutePattern,
+  registerErrorHandling,
+  requestFailLogLevel,
+} from '../src/plugins/error-handler.js';
 
 describe('pathMatchesRoutePattern', () => {
   it('matches exact literal paths only', () => {
@@ -153,6 +160,41 @@ describe('not-found handler over HTTP', () => {
         const body = res.json() as { ok: boolean; error: Record<string, unknown> };
         expect(body.error['code']).toBe('not_found');
       }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('error handler Retry-After default (DA-06-10)', () => {
+  it('sets a default Retry-After of 60 seconds on a thrown rate_limited error', async () => {
+    const app = Fastify();
+    registerErrorHandling(app, { version: 'test' });
+    app.get('/boom', () => {
+      throw ApiError.rateLimited();
+    });
+    try {
+      const res = await app.inject({ method: 'GET', url: '/boom' });
+      expect(res.statusCode).toBe(429);
+      const body = res.json() as { ok: boolean; error: Record<string, unknown> };
+      expect(body.error['code']).toBe('rate_limited');
+      expect(res.headers['retry-after']).toBe(String(RATE_LIMITED_RETRY_AFTER_DEFAULT_SECONDS));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('does not overwrite a Retry-After header set before the error', async () => {
+    const app = Fastify();
+    registerErrorHandling(app, { version: 'test' });
+    app.get('/boom', (_request, reply) => {
+      reply.header('Retry-After', '120');
+      throw ApiError.rateLimited();
+    });
+    try {
+      const res = await app.inject({ method: 'GET', url: '/boom' });
+      expect(res.statusCode).toBe(429);
+      expect(res.headers['retry-after']).toBe('120');
     } finally {
       await app.close();
     }

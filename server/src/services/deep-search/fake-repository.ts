@@ -214,7 +214,7 @@ export function createFakeDeepSearchRepository(workspaceId: string): FakeDeepSea
       ) {
         throw ApiError.revisionConflict(
           { status: row.status },
-          {},
+          { status: 409 },
           'The job can no longer be cancelled.',
         );
       }
@@ -229,7 +229,7 @@ export function createFakeDeepSearchRepository(workspaceId: string): FakeDeepSea
       if (row.status !== 'failed') {
         throw ApiError.revisionConflict(
           { status: row.status },
-          {},
+          { status: 409 },
           'Only a failed job can be retried.',
         );
       }
@@ -615,7 +615,7 @@ export function createFakeDeepSearchRepository(workspaceId: string): FakeDeepSea
       ) {
         throw ApiError.revisionConflict(
           { status: row.status },
-          {},
+          { status: 409 },
           'The job can no longer be approved for writing.',
         );
       }

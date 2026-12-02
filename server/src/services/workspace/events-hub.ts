@@ -39,13 +39,30 @@ export interface HubConnection {
   send(message: ServerMessage): void;
 }
 
+// Connection limits (DA-05-14, kontrak 9): an authenticated
+// client could open unbounded WebSocket connections, each holding
+// a socket and a heartbeat interval. The hub caps connections per
+// user and in total; the route rejects a handshake past either cap
+// with 429 before the 101 upgrade.
+export const MAX_CONNECTIONS_PER_USER = 10;
+export const MAX_CONNECTIONS_TOTAL = 100;
+
+export interface WorkspaceEventsHubOptions {
+  maxConnectionsPerUser?: number;
+  maxConnectionsTotal?: number;
+}
+
 export class WorkspaceEventsHub {
   readonly #buffer: EventRingBuffer;
   readonly #allocator = new InMemorySeqAllocator();
   readonly #connections = new Set<HubConnection>();
+  readonly #maxConnectionsPerUser: number;
+  readonly #maxConnectionsTotal: number;
 
-  constructor(buffer: EventRingBuffer = new EventRingBuffer()) {
+  constructor(buffer: EventRingBuffer = new EventRingBuffer(), options: WorkspaceEventsHubOptions = {}) {
     this.#buffer = buffer;
+    this.#maxConnectionsPerUser = options.maxConnectionsPerUser ?? MAX_CONNECTIONS_PER_USER;
+    this.#maxConnectionsTotal = options.maxConnectionsTotal ?? MAX_CONNECTIONS_TOTAL;
   }
 
   get lastSeq(): number {
@@ -60,8 +77,42 @@ export class WorkspaceEventsHub {
     return this.#buffer;
   }
 
-  attach(connection: HubConnection): void {
+  get maxConnectionsPerUser(): number {
+    return this.#maxConnectionsPerUser;
+  }
+
+  get maxConnectionsTotal(): number {
+    return this.#maxConnectionsTotal;
+  }
+
+  connectionCountFor(userId: string): number {
+    let count = 0;
+    for (const connection of this.#connections) {
+      if (connection.userId === userId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  // True when one more connection for this user fits under both
+  // caps. The route checks this before the 101 upgrade.
+  canAttach(userId: string): boolean {
+    return (
+      this.#connections.size < this.#maxConnectionsTotal &&
+      this.connectionCountFor(userId) < this.#maxConnectionsPerUser
+    );
+  }
+
+  // Attaches a connection, or refuses it (false) when a cap is
+  // hit. A refused connection must never be added: the caller
+  // closes it instead.
+  attach(connection: HubConnection): boolean {
+    if (!this.canAttach(connection.userId)) {
+      return false;
+    }
     this.#connections.add(connection);
+    return true;
   }
 
   detach(connection: HubConnection): void {

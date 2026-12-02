@@ -312,8 +312,17 @@ export async function registerWorkspaceWriteRoutes(
     return service;
   }
 
-  function principalOf(request: FastifyRequest): SessionPrincipal | undefined {
-    return getPrincipal(request);
+  function principalOf(request: FastifyRequest): SessionPrincipal {
+    // DA-05-12: the handler re-checks the principal the hook
+    // attached (the requirePrincipal pattern from settings.ts).
+    // A missing principal means the hook did not run, so the
+    // write fails closed 401 instead of continuing anonymously
+    // on a bare Fastify app without the hook.
+    const principal = getPrincipal(request);
+    if (principal === undefined) {
+      throw ApiError.unauthenticated();
+    }
+    return principal;
   }
 
   // PUT /api/workspace/file: create or overwrite a text file.

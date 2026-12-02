@@ -1022,7 +1022,7 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     await app.close();
   });
 
-  it('a bare thrown rate_limited carries no Retry-After: setting the header is the rate-limit middleware job', async () => {
+  it('a bare thrown rate_limited carries the default Retry-After from the global handler (DA-06-10)', async () => {
     const app = await buildApp({ config: testConfig(), pool: null, version: VERSION });
     app.get(
       '/api/test-throw-limited',
@@ -1034,7 +1034,11 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     const res = await app.inject({ method: 'GET', url: '/api/test-throw-limited' });
     expect(res.statusCode).toBe(429);
     expect(errorOf(res).code).toBe('rate_limited');
-    expect(res.headers['retry-after']).toBeUndefined();
+    // DA-06-10: the global handler sets a default Retry-After of
+    // 60s on every 429 that reaches it without one (kontrak 1.2
+    // item 6). The rate-limit middleware still sets its own value
+    // where it applies; the handler only fills the gap.
+    expect(res.headers['retry-after']).toBe('60');
     await app.close();
   });
 

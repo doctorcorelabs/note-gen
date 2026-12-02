@@ -69,7 +69,7 @@
 // media block (AD-40 contract order), passing the same deps shape as
 // the read routes. This module never edits app.ts itself.
 
-import { constants as fsConstants, lstat, open, realpath, stat } from 'node:fs/promises';
+import { constants as fsConstants, lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   InvalidWorkspacePathError,
@@ -78,14 +78,34 @@ import {
   assertNoSymlinkComponents,
   validateWorkspacePath,
 } from '../lib/paths.js';
-import { buildRevision, ifNoneMatchMatches, quoteETag } from '../lib/revision.js';
+import { buildRevision, buildRevisionFromChunks, ifNoneMatchMatches, quoteETag } from '../lib/revision.js';
 import { ApiError } from '../plugins/envelope.js';
+import { requirePrincipal } from './settings.js';
 import type { WorkspaceReaderDeps } from '../services/workspace/read.js';
-import { validateMedia, type MediaValidation } from '../services/workspace/write-media.js';
+import {
+  detectMediaType,
+  extensionOf,
+  validateMedia,
+  validateMediaParts,
+  type MediaValidation,
+} from '../services/workspace/write-media.js';
 
 export type WorkspaceMediaReadRouteDeps = WorkspaceReaderDeps;
 
 const MEDIA_PREFIX = '/api/workspace/media/';
+
+// DA-05-10: files at or below this size keep the current full-buffer
+// read. Larger files stream (hash, validation, body) so a media
+// read never holds a whole file in memory. The bound matches the
+// listing revision cap MAX_ENTRY_REVISION_BYTES in read.ts.
+const MEDIA_READ_FULL_MAX_BYTES = 8 * 1024 * 1024;
+
+// First bytes read for magic detection. detectMediaType only
+// inspects the first 512 bytes (12 for magic, 512 for the text
+// sniff), so a prefix this size decides exactly like the full
+// buffer.
+const MEDIA_DETECT_PREFIX_BYTES = 512;
+const MEDIA_READ_CHUNK_BYTES = 64 * 1024;
 
 // Safe serving facts for a file the upload validator would reject:
 // never inline, never a sniffable type.
@@ -196,6 +216,24 @@ async function readFileNoFollow(fsPath: string): Promise<Buffer | null> {
   }
 }
 
+// Open a handle for streaming a large-file body (DA-05-10).
+// Returns null when the file vanished between the facts pass and
+// the body read. The caller owns the handle; the stream closes it
+// (autoClose) when it ends or errors.
+async function openBodyHandle(fsPath: string): Promise<FileHandle | null> {
+  try {
+    return await open(fsPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR') {
+        return null;
+      }
+    }
+    throw error;
+  }
+}
+
 // Serving facts from the upload validator, so reads match writes.
 // Only the 415 rejection degrades to the safe fallback; any other
 // error propagates.
@@ -207,6 +245,83 @@ function servingFacts(normalizedPath: string, bytes: Buffer): MediaValidation {
       return REJECTED_FALLBACK;
     }
     throw error;
+  }
+}
+
+// Same degradation as servingFacts, for the streaming path where
+// only the detection prefix and a precomputed UTF-8 verdict exist.
+function servingFactsFromParts(
+  normalizedPath: string,
+  detected: string,
+  utf8Valid: boolean,
+): MediaValidation {
+  try {
+    return validateMediaParts(normalizedPath, detected, utf8Valid);
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'unsupported_media_type') {
+      return REJECTED_FALLBACK;
+    }
+    throw error;
+  }
+}
+
+// Revision + serving facts for a large file, in one streaming pass:
+// the detection prefix comes from a positional read, the revision
+// from buildRevisionFromChunks over the whole file, and for .md/.txt
+// the same pass runs a fatal streaming UTF-8 check, so invalid UTF-8
+// anywhere in the file is caught even though only the prefix is
+// buffered. Returns null when the file vanished between lstat and
+// open. The handle is closed here; the body is streamed from a
+// fresh handle by the caller.
+async function readLargeFileFacts(
+  fsPath: string,
+  workspaceKey: string,
+  normalizedPath: string,
+): Promise<{ revision: string; facts: MediaValidation } | null> {
+  let handle;
+  try {
+    handle = await open(fsPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR') {
+        return null;
+      }
+    }
+    throw error;
+  }
+  try {
+    const prefixBuffer = Buffer.alloc(MEDIA_DETECT_PREFIX_BYTES);
+    const { bytesRead } = await handle.read(prefixBuffer, 0, MEDIA_DETECT_PREFIX_BYTES, 0);
+    const detected = detectMediaType(prefixBuffer.subarray(0, bytesRead));
+    const ext = extensionOf(normalizedPath);
+    const needsUtf8 = ext === '.md' || ext === '.txt';
+    const decoder = needsUtf8 ? new TextDecoder('utf-8', { fatal: true }) : null;
+    let utf8Valid = true;
+    const revision = await buildRevisionFromChunks(
+      workspaceKey,
+      normalizedPath,
+      handle.createReadStream({ start: 0, highWaterMark: MEDIA_READ_CHUNK_BYTES }),
+      (chunk) => {
+        if (decoder !== null && utf8Valid) {
+          try {
+            decoder.decode(chunk, { stream: true });
+          } catch {
+            utf8Valid = false;
+          }
+        }
+      },
+    );
+    if (decoder !== null && utf8Valid) {
+      try {
+        decoder.decode();
+      } catch {
+        utf8Valid = false;
+      }
+    }
+    return { revision, facts: servingFactsFromParts(normalizedPath, detected, utf8Valid) };
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }
 
@@ -323,6 +438,8 @@ export async function registerWorkspaceMediaReadRoutes(
     url: '/api/workspace/media/*',
     config: { requiresAuth: true },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const extracted = extractMediaPath(request);
       if (extracted.kind === 'absent') {
         throw ApiError.notFound();
@@ -356,14 +473,31 @@ export async function registerWorkspaceMediaReadRoutes(
       if (stats.isSymbolicLink() || !stats.isFile()) {
         throw ApiError.notFound();
       }
-      const bytes = await readFileNoFollow(fsPath);
-      if (bytes === null) {
-        throw ApiError.notFound();
+      // DA-05-10: small files keep the full-buffer path. Large
+      // files stream the revision and the validation in one pass
+      // and stream the body, so no whole file is ever held in
+      // memory here.
+      let revision: string;
+      let facts: MediaValidation;
+      let bytes: Buffer | null = null;
+      if (stats.size <= MEDIA_READ_FULL_MAX_BYTES) {
+        bytes = await readFileNoFollow(fsPath);
+        if (bytes === null) {
+          throw ApiError.notFound();
+        }
+        revision = buildRevision(workspaceKey, validated.path, bytes);
+        facts = servingFacts(validated.path, bytes);
+      } else {
+        const large = await readLargeFileFacts(fsPath, workspaceKey, validated.path);
+        if (large === null) {
+          throw ApiError.notFound();
+        }
+        revision = large.revision;
+        facts = large.facts;
       }
-      const revision = buildRevision(workspaceKey, validated.path, bytes);
+      const size = bytes === null ? stats.size : bytes.length;
       const version =
         deps.resolveVersion === undefined ? null : await deps.resolveVersion(validated.path);
-      const facts = servingFacts(validated.path, bytes);
       setMediaHeaders(reply, {
         facts,
         revision,
@@ -375,29 +509,40 @@ export async function registerWorkspaceMediaReadRoutes(
       if (ifNoneMatchMatches(request.headers['if-none-match'], revision)) {
         return reply.code(304).send();
       }
-      const range = parseRange(request.headers['range'], bytes.length);
+      const range = parseRange(request.headers['range'], size);
       if (range.kind === 'unsatisfiable') {
-        reply.header('Content-Range', `bytes */${bytes.length}`);
+        reply.header('Content-Range', `bytes */${size}`);
         throw new ApiError(416, 'range_not_satisfiable', 'The requested range is not satisfiable.');
       }
       const isHead = request.method === 'HEAD';
       if (range.kind === 'range') {
-        const slice = bytes.subarray(range.range.start, range.range.end + 1);
-        reply.header(
-          'Content-Range',
-          `bytes ${range.range.start}-${range.range.end}/${bytes.length}`,
-        );
-        reply.header('Content-Length', String(slice.length));
+        const { start, end } = range.range;
+        reply.header('Content-Range', `bytes ${start}-${end}/${size}`);
+        reply.header('Content-Length', String(end - start + 1));
         if (isHead) {
           return reply.code(206).send();
         }
-        return reply.code(206).send(slice);
+        if (bytes !== null) {
+          return reply.code(206).send(bytes.subarray(start, end + 1));
+        }
+        const bodyHandle = await openBodyHandle(fsPath);
+        if (bodyHandle === null) {
+          throw ApiError.notFound();
+        }
+        return reply.code(206).send(bodyHandle.createReadStream({ start, end }));
       }
-      reply.header('Content-Length', String(bytes.length));
+      reply.header('Content-Length', String(size));
       if (isHead) {
         return reply.code(200).send();
       }
-      return reply.code(200).send(bytes);
+      if (bytes !== null) {
+        return reply.code(200).send(bytes);
+      }
+      const bodyHandle = await openBodyHandle(fsPath);
+      if (bodyHandle === null) {
+        throw ApiError.notFound();
+      }
+      return reply.code(200).send(bodyHandle.createReadStream({ start: 0 }));
     },
   });
 }

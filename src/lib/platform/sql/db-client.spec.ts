@@ -51,6 +51,7 @@ import {
   type DbReadOperation,
   type DbWriteOperation,
 } from "./ops-catalog";
+import { API_ERROR_CODES, WIRE_TO_LOCAL_CODE } from "../../web/errors";
 
 // ---------------------------------------------------------------------------
 // Fakes and helpers
@@ -796,6 +797,21 @@ describe("mapWireCodeToLocalCode", () => {
     expect(mapWireCodeToLocalCode("something_new", 429)).toBe("RATE_LIMITED");
     expect(mapWireCodeToLocalCode("something_new", 418)).toBe("VALIDATION_ERROR");
     expect(mapWireCodeToLocalCode("something_new", 500)).toBe("SERVER_ERROR");
+  });
+
+  // DA-06-24: the per-family sets in db-client.ts must stay
+  // equivalent to the canonical WIRE_TO_LOCAL_CODE table in
+  // lib/web/errors.ts over every catalog code. The table is not
+  // imported at runtime (platform code must not depend on lib/web);
+  // this test is the single-source-of-truth lock instead. Adding a
+  // code to API_ERROR_CODES without a row in both places fails
+  // here (and the canonical table is itself exhaustiveness-checked
+  // by TypeScript).
+  it("matches WIRE_TO_LOCAL_CODE for every catalog code (DA-06-24)", () => {
+    expect(API_ERROR_CODES).toHaveLength(62);
+    for (const wireCode of API_ERROR_CODES) {
+      expect(mapWireCodeToLocalCode(wireCode, null)).toBe(WIRE_TO_LOCAL_CODE[wireCode]);
+    }
   });
 
   it("falls back to SERVER_ERROR with no code and no status", () => {

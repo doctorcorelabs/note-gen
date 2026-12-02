@@ -58,7 +58,7 @@ import {
   validateWorkspacePath,
   type ValidatedWorkspacePath,
 } from '../../lib/paths.js';
-import { buildRevision, ifNoneMatchMatches } from '../../lib/revision.js';
+import { buildRevision, buildRevisionFromChunks, ifNoneMatchMatches } from '../../lib/revision.js';
 
 export const DEFAULT_LIST_LIMIT = 500;
 export const MAX_LIST_LIMIT = 1000;
@@ -744,18 +744,48 @@ export function createWorkspaceReader(deps: WorkspaceReaderDeps) {
     }
     // HEAD answers 200 for non-text and invalid-UTF-8 files: 415 and
     // 422 do not apply to HEAD (kontrak 3.1). The revision is still
-    // computed from the raw bytes.
-    const bytes = await readFileNoFollow(fsPath);
-    if (bytes === null) {
-      throw ApiError.notFound();
+    // computed from the raw bytes. DA-05-10: files larger than the
+    // listing revision cap stream the hash instead of loading the
+    // whole file just for the revision.
+    let revision: string;
+    let size: number;
+    if (stats.size <= MAX_ENTRY_REVISION_BYTES) {
+      const bytes = await readFileNoFollow(fsPath);
+      if (bytes === null) {
+        throw ApiError.notFound();
+      }
+      revision = buildRevision(workspaceKey, validated.path, bytes);
+      size = bytes.length;
+    } else {
+      let handle;
+      try {
+        handle = await open(fsPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'code' in error) {
+          const code = (error as { code?: unknown }).code;
+          if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR' || code === 'ENAMETOOLONG') {
+            throw ApiError.notFound();
+          }
+        }
+        throw error;
+      }
+      try {
+        revision = await buildRevisionFromChunks(
+          workspaceKey,
+          validated.path,
+          handle.createReadStream({ start: 0, highWaterMark: 64 * 1024 }),
+        );
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+      size = stats.size;
     }
-    const revision = buildRevision(workspaceKey, validated.path, bytes);
     const version = resolveVersion === undefined ? null : await resolveVersion(validated.path);
     return {
       contentType: textContentTypeForPath(validated.path) ?? 'application/octet-stream',
       revision,
       version,
-      size: bytes.length,
+      size,
       modifiedAt: stats.mtime,
     };
   }

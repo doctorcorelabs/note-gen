@@ -31,7 +31,9 @@
 //   validation_failed, malformed JSON becomes invalid_json, oversized
 //   bodies become payload_too_large, and anything unexpected becomes a
 //   generic internal_error. Raw error messages, stack traces, and
-//   config values never enter a body.
+//   config values never enter a body. A 429 that reaches the handler
+//   without a Retry-After header gets the default of 60 seconds
+//   (DA-06-10), so no 429 ever leaves without one.
 // - Logs carry only the machine error code and the status code. The
 //   request id is attached by the logger itself. Error messages are not
 //   logged: a driver or library message can carry host, path, or
@@ -42,6 +44,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { buildEmergencyEnvelope, HEALTH_PATHS } from '../routes/health.js';
 import { errorEnvelope, toErrorEnvelope, type BodyTooLargeMapping } from './envelope.js';
+
+// Default Retry-After (seconds) for a 429 that reaches the global
+// handler without one: a thrown ApiError.rateLimited or a Fastify
+// 429. The rate-limit middleware sets its own header when it
+// answers directly (sendRateLimited); this default only fills the
+// gap, so no 429 ever leaves without a Retry-After.
+export const RATE_LIMITED_RETRY_AFTER_DEFAULT_SECONDS = 60;
 
 export interface ErrorHandlingDeps {
   version: string;
@@ -189,6 +198,16 @@ export function registerErrorHandling(app: FastifyInstance, deps: ErrorHandlingD
       request.log.info({ code: envelope.error.code, statusCode }, 'request failed');
     } else {
       request.log.warn({ code: envelope.error.code, statusCode }, 'request failed');
+    }
+    // DA-06-10: a 429 that arrives without a Retry-After header
+    // (a thrown rateLimited error or a Fastify 429) gets the
+    // default of 60 seconds. A header set earlier (for example by
+    // the rate-limit middleware) is left alone. Read with
+    // getHeader: reply.header(name) with one argument is a setter
+    // whose value defaults to '' in Fastify 5, so it must never
+    // be used to probe for a header.
+    if (envelope.error.code === 'rate_limited' && reply.getHeader('Retry-After') === undefined) {
+      reply.header('Retry-After', String(RATE_LIMITED_RETRY_AFTER_DEFAULT_SECONDS));
     }
     if (!reply.sent) {
       reply.code(statusCode).send(envelope);

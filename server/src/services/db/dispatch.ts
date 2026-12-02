@@ -105,10 +105,12 @@ function withOperationContext(error: unknown, operationIndex: number, kind: stri
 }
 
 function unavailableForKind(kind: string, operationIndex: number): ApiError {
+  // DA-06-19: fixed message text; the kind rides in details, never
+  // interpolated into the message.
   return new ApiError(
     410,
     'capability_unavailable',
-    `The ${kind} operation is not available in Fase 1; it is planned for Fase 2.`,
+    'The operation is not available in Fase 1; it is planned for Fase 2.',
     {
       details: { capability: kind, phase: 'Fase 2', operationIndex, kind },
     },

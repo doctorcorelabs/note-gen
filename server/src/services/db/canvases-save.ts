@@ -167,7 +167,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
         version: current.version,
         updatedAt: current.updatedAt.getTime(),
       },
-    });
+    }, { status: 409 });
   }
   const patch = op.patch;
   const nextVersion = current.version + 1;

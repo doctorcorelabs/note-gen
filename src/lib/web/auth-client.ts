@@ -164,10 +164,27 @@ export class AuthClientError extends Error {
   readonly status: number | null;
   readonly requestId: string | null;
   readonly retryable: boolean;
+  // DA-06-08: the wire code as the server sent it, kept for
+  // diagnosis. The display code deliberately collapses several
+  // wire codes: csrf_invalid, origin_rejected, and forbidden all
+  // become REQUEST_REJECTED (one user-facing message), so the
+  // distinction survives only here, never in the page text.
+  // SESSION_EXPIRED and STEP_UP_REQUIRED are kept in the code
+  // vocabulary for use outside the four page contexts:
+  // SESSION_EXPIRED via context "me" is unreachable today because
+  // fetchCurrentAccount returns null for every 401 before the
+  // mapping runs, and the server never returns step_up_required
+  // on these four contexts.
+  readonly wireCode: string | null;
 
   constructor(
     code: AuthClientErrorCode,
-    options: { status?: number | null; requestId?: string | null; retryable?: boolean } = {},
+    options: {
+      status?: number | null;
+      requestId?: string | null;
+      retryable?: boolean;
+      wireCode?: string | null;
+    } = {},
   ) {
     super(`Auth request failed (${code})`);
     this.name = "AuthClientError";
@@ -175,6 +192,7 @@ export class AuthClientError extends Error {
     this.status = options.status ?? null;
     this.requestId = options.requestId ?? null;
     this.retryable = options.retryable ?? false;
+    this.wireCode = options.wireCode ?? null;
   }
 }
 
@@ -373,6 +391,7 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
         status: null,
         requestId: error.requestId,
         retryable: error.retryable,
+        wireCode: error.wireCode ?? null,
       });
     }
     const wireCode = error.wireCode;
@@ -400,6 +419,7 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       status: error.status,
       requestId: error.requestId,
       retryable: error.retryable,
+      wireCode: wireCode ?? null,
     });
   }
   return new AuthClientError("SERVER_ERROR");

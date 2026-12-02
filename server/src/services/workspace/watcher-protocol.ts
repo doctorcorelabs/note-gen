@@ -226,6 +226,10 @@ export interface WatcherErrorMessage {
   type: 'error';
   code: string;
   message: string;
+  // DA-06-15: the connection the error belongs to, so a client
+  // with several sockets can tell which one errored. Omitted when
+  // the sender does not know it (unit-built messages).
+  connectionId?: string;
 }
 
 export interface PongMessage {
@@ -476,11 +480,14 @@ export function buildPong(serverTime: string): PongMessage {
   return { type: 'pong', serverTime };
 }
 
-export function buildError(code: string, message: string): WatcherErrorMessage {
+export function buildError(code: string, message: string, connectionId?: string): WatcherErrorMessage {
   if (code === '') {
     throw new WatcherProtocolError('Invalid error message: code must not be empty');
   }
-  return { type: 'error', code, message };
+  if (connectionId === undefined) {
+    return { type: 'error', code, message };
+  }
+  return { type: 'error', code, message, connectionId };
 }
 
 /** One batch message. Throws when empty or over the 500 cap (A-W8);
@@ -591,6 +598,9 @@ export function validateServerMessage(value: unknown): ValidationResult<ServerMe
       if (typeof value['message'] !== 'string') {
         errors.push('message must be a string');
       }
+      if (value['connectionId'] !== undefined && typeof value['connectionId'] !== 'string') {
+        errors.push('connectionId must be a string');
+      }
       return errors.length === 0
         ? { ok: true, message: value as unknown as WatcherErrorMessage }
         : { ok: false, errors };
@@ -632,6 +642,11 @@ export type ClientMessageParseResult =
 /** Parse one raw client JSON text. Only `ping` and `resync` exist
  * in MVP. Malformed input counts toward the 1008 close policy;
  * unknown types are answered with `error` and ignored (A-W2). */
+
+// DA-06-15: the unknown type echoed into the error text is capped,
+// so a client cannot make the server repeat an unbounded string.
+export const MAX_ECHOED_CLIENT_TYPE_LENGTH = 64;
+
 export function parseClientMessage(raw: string): ClientMessageParseResult {
   let parsed: unknown;
   try {
@@ -652,12 +667,18 @@ export function parseClientMessage(raw: string): ClientMessageParseResult {
       }
       return { outcome: 'ok', message: { type: 'resync', sinceSeq: sinceSeq as number } };
     }
-    default:
+    default: {
+      const rawType = String(parsed['type']);
+      const shownType =
+        rawType.length > MAX_ECHOED_CLIENT_TYPE_LENGTH
+          ? `${rawType.slice(0, MAX_ECHOED_CLIENT_TYPE_LENGTH)}...`
+          : rawType;
       return {
         outcome: 'unknown-type',
-        type: String(parsed['type']),
-        errors: [`unknown client message type: ${String(parsed['type'])}`],
+        type: rawType,
+        errors: [`unknown client message type: ${shownType}`],
       };
+    }
   }
 }
 

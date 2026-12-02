@@ -456,6 +456,18 @@ const UNAVAILABLE_WIRE_CODES: ReadonlySet<string> = new Set([
  * though the 14c coarse mapping folds it into VALIDATION_ERROR:
  * this adapter has a dedicated NOT_FOUND code and the reconciled
  * design assigns 404 to it.
+ *
+ * DA-06-24: this SqlErrorCode vocabulary is an intentional
+ * projection of the canonical WIRE_TO_LOCAL_CODE table
+ * (lib/web/errors.ts) into the adapter's own codes, not a second
+ * copy of that table: UNAUTHORIZED/FORBIDDEN split the canonical
+ * AUTH_REQUIRED family, NOT_FOUND/UNKNOWN have no canonical
+ * counterpart, and the family assignment of every shared code
+ * follows the canonical rows. The db-client side of the same
+ * canonical table is locked by the DA-06-24 equivalence test in
+ * db-client.spec.ts. fs.web.ts is out of this comparison: it
+ * carries the wire code verbatim on FsAdapterError (plus
+ * retryAfterSeconds from the Retry-After header) and maps nothing.
  */
 export function sqlErrorCodeFromWireCode(
   wireCode: string | null,

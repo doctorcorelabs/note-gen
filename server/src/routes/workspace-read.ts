@@ -28,6 +28,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { quoteETag } from '../lib/revision.js';
 import { successEnvelope } from '../plugins/envelope.js';
+import { requirePrincipal } from './settings.js';
 import { createWorkspaceReader, type WorkspaceReaderDeps } from '../services/workspace/read.js';
 
 export type WorkspaceReadRouteDeps = WorkspaceReaderDeps;
@@ -71,6 +72,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/list',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const query = queryRecord(request);
       const result = await reader.list(query['path'], {
         cursor: query['cursor'],
@@ -89,6 +92,8 @@ export async function registerWorkspaceReadRoutes(
     url: '/api/workspace/file',
     config: { requiresAuth: true },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const query = queryRecord(request);
       if (request.method === 'HEAD') {
         const head = await reader.headFile(query['path']);
@@ -110,6 +115,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/scan',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const query = queryRecord(request);
       const result = await reader.scan(query['folder'], {
         cursor: query['cursor'],
@@ -124,6 +131,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/stat',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const query = queryRecord(request);
       const result = await reader.stat(query['path']);
       if (result.entry.isFile && result.revision !== null && result.modifiedAt !== null) {
