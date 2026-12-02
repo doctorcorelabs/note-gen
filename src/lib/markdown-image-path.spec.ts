@@ -67,7 +67,7 @@ describe("adapter input contract", () => {
       "assets/diagram.png",
     );
     expect(workspacePath).toBe("notes/assets/diagram.png");
-    const normalized = toWorkspaceMediaRelativePath(workspacePath, false);
+    const normalized = toWorkspaceMediaRelativePath(workspacePath ?? "", false);
     expect(normalized).toBe("notes/assets/diagram.png");
     expect(normalized.startsWith("/")).toBe(false);
     expect(normalized.startsWith("http")).toBe(false);
