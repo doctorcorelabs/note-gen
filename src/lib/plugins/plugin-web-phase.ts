@@ -26,3 +26,19 @@
 export type PluginWebPhase = 'off' | 'p1' | 'p2' | 'p3'
 
 export const PLUGIN_WEB_PHASE: PluginWebPhase = 'off'
+
+/**
+ * Effective phase: the phase enforcement may act on. This is NOT the
+ * declared phase above. DA13-N02 (G21) requires fail-closed handling:
+ * a non-off declared phase is treated as off until the per-phase RPC
+ * sets, the capability filter, and the backend gate have all landed.
+ * The capability filter lands with DA13-N03 (G-F2-6 W6); the RPC sets
+ * and the backend gate are G21 (W6-A). Until G21 lands, this function
+ * returns 'off' whatever the declared constant says, so flipping the
+ * constant alone cannot open plugin methods. G21 must change this
+ * function to return PLUGIN_WEB_PHASE when its gate lands, and the
+ * test in plugin-phase-capabilities.spec.ts locks the current value.
+ */
+export function getEffectivePluginWebPhase(): PluginWebPhase {
+  return 'off'
+}

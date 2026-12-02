@@ -158,7 +158,7 @@ const manifestSchema = z.object({
   version: semverSchema,
   apiVersion: semverRangeSchema,
   minAppVersion: semverSchema,
-  platforms: z.array(z.enum(['desktop', 'ios', 'android'])).min(1).max(3),
+  platforms: z.array(z.enum(['desktop', 'ios', 'android', 'web'])).min(1).max(4),
   resources: z.unknown().optional().superRefine((value, ctx) => {
     if (value === undefined) return
     try { validateHostPluginResources(value) } catch (error) { ctx.addIssue({ code: z.ZodIssueCode.custom, message: String(error) }) }
@@ -483,8 +483,8 @@ export function parsePluginManifest(value: unknown): PluginManifestV1 {
   }
   if (manifest.resources?.documentPreviews?.length && !manifest.permissions['attachments.read']) throw new PluginError('InvalidManifest', 'Previews require attachments.read')
   if ((manifest.resources as unknown as { embeddedViews?: unknown[] } | undefined)?.embeddedViews?.length
-    && !manifest.platforms.includes('desktop')) {
-    throw new PluginError('InvalidManifest', 'Embedded views require desktop support')
+    && !manifest.platforms.includes('desktop') && !manifest.platforms.includes('web' as PluginPlatform)) {
+    throw new PluginError('InvalidManifest', 'Embedded views require desktop or web support')
   }
   validatePermissionScopes(manifest)
   validateContributions(manifest)
@@ -501,6 +501,60 @@ export function assertPluginCompatibility(
   },
 ): void {
   if (!manifest.platforms.includes(options.platform)) {
+    throw new PluginError('Incompatible', `Plugin does not support ${options.platform}`)
+  }
+  if (compareSemver(options.appVersion, manifest.minAppVersion) < 0) {
+    throw new PluginError('Incompatible', `Plugin requires NoteGen ${manifest.minAppVersion} or newer`)
+  }
+  if (!satisfiesSemverRange(options.apiVersion ?? PLUGIN_API_VERSION, manifest.apiVersion)) {
+    throw new PluginError('Incompatible', `Plugin API ${manifest.apiVersion} is not supported`)
+  }
+}
+
+/**
+ * Fork plugin platform. The SDK type PluginPlatform ('desktop' | 'ios' |
+ * 'android') is defined in the external @notegen/plugin-api package,
+ * which the fork does not modify (H4-KILL section 6: the SDK is not
+ * forked), so 'web' cannot be added there. The web platform is carried
+ * as this fork-local union instead, until the SDK defines 'web'.
+ * DA14-N05.
+ */
+export type ForkPluginPlatform = PluginPlatform | 'web'
+
+/**
+ * Whether a manifest's platform list accepts a platform. A web host
+ * accepts a plugin that declares 'desktop' or 'web' (F8 section 3.1:
+ * the web plugin host runs desktop plugins that do not need a native
+ * shell); every other platform requires an exact match. The platforms
+ * array is read as strings because a parsed manifest may carry 'web',
+ * which the SDK static type does not know.
+ */
+export function manifestSupportsPlatform(
+  platforms: readonly string[],
+  platform: ForkPluginPlatform,
+): boolean {
+  if (platform === 'web') return platforms.includes('desktop') || platforms.includes('web')
+  return platforms.includes(platform)
+}
+
+/**
+ * Fork compatibility check (DA14-N06). Same version and API checks as
+ * assertPluginCompatibility, plus the fork platform acceptance rule
+ * above. It exists because assertPluginCompatibility takes the SDK
+ * PluginPlatform type, which cannot accept 'web'. Desktop behavior is
+ * identical by construction (see the parity tests in
+ * manifest-compatibility.spec.ts); if the SDK ever adds 'web', this
+ * wrapper collapses back into assertPluginCompatibility.
+ */
+export function assertForkPluginCompatibility(
+  manifest: PluginManifestV1,
+  options: {
+    appVersion: string
+    platform: ForkPluginPlatform
+    apiVersion?: string
+  },
+): void {
+  if (!manifestSupportsPlatform(manifest.platforms, options.platform)) {
     throw new PluginError('Incompatible', `Plugin does not support ${options.platform}`)
   }
   if (compareSemver(options.appVersion, manifest.minAppVersion) < 0) {

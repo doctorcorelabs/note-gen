@@ -767,12 +767,15 @@ async function initialize(message: Extract<PluginHostToWorkerMessage, { type: 'i
   const readyToken = createReadyToken()
   installHostBridge(context, readyToken)
 
+  // DA13-N03: use the host-computed capabilities when present (same
+  // source as the broker); fall back to the surface default only for
+  // initialize messages from an older host that did not send the field.
   const metadata = {
     plugin: {
       id: message.manifest.id,
       version: message.manifest.version,
       apiVersion: PLUGIN_API_VERSION,
-      capabilities: message.surface === 'editor-window' ? ['document-rendering', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles'] : ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'related-notes-search'],
+      capabilities: message.capabilities ?? (message.surface === 'editor-window' ? ['document-rendering', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles'] : ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'related-notes-search']),
     },
     commands: (message.manifest.contributes.commands ?? []).map((command) => command.id),
     statusItems: (message.manifest.contributes.statusBar ?? []).map((item) => item.id),

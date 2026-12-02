@@ -969,6 +969,7 @@
         "homepage": "Homepage",
         "noPermissions": "No protected permissions requested",
         "unavailable": "Unavailable",
+        "webIncompatible": "Not compatible with web",
         "categoryLabel": "Category",
         "allCategories": "All",
         "sortLabel": "Sort plugins",

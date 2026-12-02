@@ -56,6 +56,8 @@ import { readPluginEditorTarget } from '@/lib/plugins/editor-targets'
 import { registerPluginCommandHandler } from '@/lib/plugins/command-registry'
 import { invokePluginBackend } from '@/lib/plugins/backend'
 import { assertPluginsEnabled } from '@/lib/plugins/plugin-kill-switch'
+import { getEffectivePluginWebPhase } from '@/lib/plugins/plugin-web-phase'
+import { getPluginCapabilitiesForPhase } from '@/lib/plugins/plugin-phase-capabilities'
 import {
   getPluginManifestFingerprint,
   type InstalledPlugin,
@@ -1502,7 +1504,11 @@ export function createPluginContext(options: {
       id: pluginId,
       version: plugin.manifest.version,
       apiVersion: PLUGIN_API_VERSION,
-      capabilities: ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'related-notes-search'] as PluginContext['plugin']['capabilities'],
+      // DA13-N03: capabilities are derived from the effective phase, not
+      // hardcoded. While the effective phase is off (G21 not landed yet),
+      // nothing is advertised. See plugin-phase-capabilities.ts for the
+      // derivation table.
+      capabilities: getPluginCapabilitiesForPhase(getEffectivePluginWebPhase()) as PluginContext['plugin']['capabilities'],
     },
     log: {
       info: message => { guard(); usePluginStore.getState().addLog({ pluginId, level: 'info', message }) },

@@ -27,6 +27,7 @@ import SecuritySettingsPage from '../security/page'
 import { gatedSettingPages } from './setting-disabled-notice'
 import { SettingTab } from './setting-tab'
 import { hasPluginSettingsContent } from '@/lib/plugins/display-preferences'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
 import { useShallow } from 'zustand/react/shallow'
 import { usePluginStore } from '@/stores/plugins'
 import { PluginSettingsPage } from '../plugins/plugin-settings-page'
@@ -61,17 +62,24 @@ export function SettingsDialog() {
   const [mountedSections, setMountedSections] = useState<SettingSection[]>([activeSection])
   const pluginSectionAvailable = useCallback((section: string) => settingsPlugins.some(plugin =>
     `plugin:${plugin.manifest.id}` === section), [settingsPlugins])
-  const selectedSection = isPluginSettingSection(activeSection) && initialized && !pluginSectionAvailable(activeSection)
+  // DA13-N04: when the plugin kill switch is active, the plugin store
+  // never reaches initialized in web (the host never initializes it),
+  // so both fallbacks below would wait forever and render a blank
+  // dialog. pluginsOff makes the fallback to 'plugins' run at once.
+  // initialized is NOT set to true: that would turn the mobile plugin
+  // page from a closed failure alert into a misleading empty list.
+  const pluginsOff = isPluginKillSwitchActive()
+  const selectedSection = isPluginSettingSection(activeSection) && !pluginSectionAvailable(activeSection) && (pluginsOff || initialized)
     ? 'plugins' : activeSection
   const sectionsToRender = [...new Set([...mountedSections, selectedSection])].filter(section =>
     !isPluginSettingSection(section) || pluginSectionAvailable(section))
 
   useEffect(() => {
-    if (initialized && isPluginSettingSection(activeSection) && !pluginSectionAvailable(activeSection)) {
+    if (isPluginSettingSection(activeSection) && !pluginSectionAvailable(activeSection) && (pluginsOff || initialized)) {
       setActiveSection('plugins')
       setLastSettingPage('plugins')
     }
-  }, [initialized, pluginSectionAvailable, activeSection, setActiveSection, setLastSettingPage])
+  }, [initialized, pluginSectionAvailable, activeSection, setActiveSection, setLastSettingPage, pluginsOff])
 
   useEffect(() => {
     if (open) return
@@ -83,7 +91,7 @@ export function SettingsDialog() {
           ? 'record'
           : lastSettingPage
     if (isPluginSettingSection(storedSection)) {
-      if (!initialized) return
+      if (!initialized && !pluginsOff) return
       const nextSection = pluginSectionAvailable(storedSection) ? storedSection : 'plugins'
       setActiveSection(nextSection)
       if (nextSection !== storedSection) setLastSettingPage(nextSection)
@@ -93,7 +101,7 @@ export function SettingsDialog() {
     if (lastSettingPage === 'dev' || lastSettingPage === 'chat' || lastSettingPage === 'webClipper') {
       setLastSettingPage(lastSettingPage === 'webClipper' ? 'record' : 'general')
     }
-  }, [lastSettingPage, open, setActiveSection, setLastSettingPage, initialized, pluginSectionAvailable])
+  }, [lastSettingPage, open, setActiveSection, setLastSettingPage, initialized, pluginSectionAvailable, pluginsOff])
 
   useLayoutEffect(() => {
     const scrollViewport = contentRef.current?.querySelector<HTMLElement>('[data-setting-scroll] [data-slot="scroll-area-viewport"]')

@@ -22,6 +22,7 @@ import { SidebarSearch } from './sidebar-search'
 import { getPluginIcon } from '@/components/plugins/plugin-icon'
 import { PluginViewSurface, PluginViewToolbar } from '@/components/plugins/plugin-view-surface'
 import { isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
 import { usePluginStore } from '@/stores/plugins'
 import { resolvePluginViewTitle } from '@/app/core/setting/plugins/plugin-display'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
@@ -72,10 +73,15 @@ export function LeftSidebar() {
   ]
   const activeTabAvailable = allTabs.some((tab) => tab.id === leftSidebarTab)
 
+  // DA13-N04: same OFF branch as the settings dialog. When the kill
+  // switch is active the plugin store never initializes in web, so
+  // waiting for pluginsInitialized would leave a stale plugin tab
+  // selected with no fallback to 'files'.
+  const pluginsOff = isPluginKillSwitchActive()
   useEffect(() => {
-    if (!settingsReady || !pluginsInitialized || activeTabAvailable) return
+    if (!settingsReady || (!pluginsInitialized && !pluginsOff) || activeTabAvailable) return
     void setLeftSidebarTab('files')
-  }, [activeTabAvailable, pluginsInitialized, setLeftSidebarTab, settingsReady])
+  }, [activeTabAvailable, pluginsInitialized, setLeftSidebarTab, settingsReady, pluginsOff])
 
   const handleTabChange = (index: number | null) => {
     if (index !== null) {

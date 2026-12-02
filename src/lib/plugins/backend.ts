@@ -3,10 +3,10 @@ import {
   PLUGIN_ERROR_CODES,
   PluginError,
   type PluginErrorCode,
-  type PluginPlatform,
 } from '@notegen/plugin-api'
 import { checkIsTauri } from '@/lib/check'
 import { assertPluginsEnabled } from '@/lib/plugins/plugin-kill-switch'
+import type { ForkPluginPlatform } from '@/lib/plugins/manifest'
 import type {
   InstalledPlugin,
   PluginMarketCatalog,
@@ -65,8 +65,8 @@ export async function invokePluginBackend<T>(
   }
 }
 
-export async function getPluginPlatform(): Promise<PluginPlatform> {
-  if (!checkIsTauri()) return 'desktop'
+export async function getPluginPlatform(): Promise<ForkPluginPlatform> {
+  if (!checkIsTauri()) return 'web'
   const current = platform.os.platform()
   if (current === 'ios') return 'ios'
   if (current === 'android') return 'android'
@@ -74,7 +74,10 @@ export async function getPluginPlatform(): Promise<PluginPlatform> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!checkIsTauri()) return '0.0.0'
+  // In web mode the OS adapter returns the build version (FORK_APP_VERSION,
+  // 0.39.2 today), not the '0.0.0' placeholder the seam used to return.
+  // There is still no fork version of its own (AD-03 not landed), so the
+  // upstream base version is what compatibility checks compare against.
   return platform.os.getAppVersion()
 }
 

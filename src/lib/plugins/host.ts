@@ -20,7 +20,12 @@ import {
   setPluginActivationResolver,
 } from '@/lib/plugins/command-registry'
 import { hasActiveMarkdownPluginEditor, onDidChangeActivePluginEditor } from '@/lib/plugins/editor-bridge'
-import { getPluginPlatform, readPluginEntry } from '@/lib/plugins/backend'
+import { getAppVersion, getPluginPlatform, readPluginEntry } from '@/lib/plugins/backend'
+import {
+  assertForkPluginCompatibility,
+  manifestSupportsPlatform,
+  type ForkPluginPlatform,
+} from '@/lib/plugins/manifest'
 import { assertPluginsEnabled, isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
 import { loadPluginMessages } from '@/lib/plugins/localization'
 import { CommunityPluginRuntime } from '@/lib/plugins/runtime/community-runtime'
@@ -42,6 +47,24 @@ interface ActiveRuntime {
 }
 
 export type PluginHostSurface = 'main' | 'editor-window'
+
+/**
+ * Market refresh pulls the desktop market catalog. The web market is
+ * off (AD-14) and has no refreshable catalog, so only desktop refreshes.
+ * Named predicate so the exclusion of web is a documented decision,
+ * not a silent platform comparison. DA14-N05.
+ */
+function platformSupportsMarketRefresh(platform: ForkPluginPlatform): boolean {
+  return platform === 'desktop'
+}
+
+/**
+ * Development auto-reload watches the local plugin directory on disk;
+ * there is no web equivalent, so only desktop auto-reloads. DA14-N05.
+ */
+function platformSupportsDevelopmentAutoReload(platform: ForkPluginPlatform): boolean {
+  return platform === 'desktop'
+}
 
 function settingsFor(plugin: InstalledPlugin): Record<string, PluginSettingValue> {
   return Object.fromEntries(
@@ -94,7 +117,7 @@ export class PluginHost {
   private marketRefreshTimer: ReturnType<typeof setInterval> | null = null
   private initialized = false
   private locale = 'en'
-  private platform: 'desktop' | 'ios' | 'android' = 'desktop'
+  private platform: ForkPluginPlatform = 'desktop'
   private surface: PluginHostSurface = 'main'
   private storeUnsubscribe: (() => void) | null = null
   private settingsUnsubscribe: (() => void) | null = null
@@ -145,13 +168,13 @@ export class PluginHost {
     }
 
     this.initialized = true
-    if (this.platform === 'desktop') {
+    if (platformSupportsMarketRefresh(this.platform)) {
       void usePluginStore.getState().refreshMarket(true)
       this.marketRefreshTimer = setInterval(() => {
         if (!usePluginStore.getState().marketLoading) void usePluginStore.getState().refreshMarket(true)
       }, 30 * 60 * 1_000)
     }
-    if (this.surface === 'main' && this.platform === 'desktop') this.stopDevelopmentReload = startDevelopmentAutoReload()
+    if (this.surface === 'main' && platformSupportsDevelopmentAutoReload(this.platform)) this.stopDevelopmentReload = startDevelopmentAutoReload()
     setPluginActivationResolver((pluginId, commandId) => this.activate(pluginId, `onCommand:${commandId}`))
     setPluginViewActivationResolver(pluginId => this.activate(pluginId))
     this.editorSubscription = onDidChangeActivePluginEditor((event) => {
@@ -326,12 +349,18 @@ export class PluginHost {
       const isCommand = activationEvent.startsWith('onCommand:')
       if (!isCommand) return
     }
-    if (!plugin.manifest.platforms.includes(this.platform)) {
+    if (!manifestSupportsPlatform(plugin.manifest.platforms, this.platform)) {
       throw new PluginError('UnavailableOnPlatform', 'Plugin is unavailable on this platform')
     }
-    if (this.platform !== 'desktop') {
-      throw new PluginError('UnavailableOnPlatform', 'Plugin execution is desktop-only')
-    }
+    // DA14-N06: wire the compatibility check on activation. The check
+    // runs against the live app version and the current platform; a
+    // plugin whose minAppVersion is above the fork version is rejected
+    // here with an explicit Incompatible error instead of failing later
+    // inside the runtime.
+    assertForkPluginCompatibility(plugin.manifest, {
+      appVersion: await getAppVersion(),
+      platform: this.platform,
+    })
     if (plugin.source === 'development' && !useSettingStore.getState().developerMode) {
       throw new PluginError('PermissionDenied', 'Developer Mode is required to run a development plugin')
     }
@@ -354,8 +383,8 @@ export class PluginHost {
       this.assertActivationCurrent(pluginId, generation, activationId)
       assertPluginWorkspaceBinding(workspaceBinding)
       this.ensureContributions(plugin, messages)
-      if (!plugin.manifest.platforms.includes('desktop')) {
-        throw new PluginError('UnavailableOnPlatform', 'Plugin execution is desktop-only')
+      if (!manifestSupportsPlatform(plugin.manifest.platforms, this.platform)) {
+        throw new PluginError('UnavailableOnPlatform', 'Plugin execution is unavailable on this platform')
       }
       const runtime = new CommunityPluginRuntime({
         plugin,
@@ -528,8 +557,7 @@ export class PluginHost {
       store.installed
         .filter((plugin) => (
           store.isEnabled(plugin.manifest.id)
-          && plugin.manifest.platforms.includes(this.platform)
-          && this.platform === 'desktop'
+          && manifestSupportsPlatform(plugin.manifest.platforms, this.platform)
           && (plugin.source !== 'development' || developerMode)
           && this.supportsCurrentSurface(plugin)
         ))
@@ -641,8 +669,7 @@ export class PluginHost {
     const plugins = store.installed.filter((plugin) => (
       store.isEnabled(plugin.manifest.id)
       && plugin.manifest.activationEvents.includes('onEditor:markdown')
-      && plugin.manifest.platforms.includes(this.platform)
-      && this.platform === 'desktop'
+      && manifestSupportsPlatform(plugin.manifest.platforms, this.platform)
       && (plugin.source !== 'development' || useSettingStore.getState().developerMode)
       && this.supportsCurrentSurface(plugin)
     ))

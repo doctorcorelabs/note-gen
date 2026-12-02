@@ -9,6 +9,8 @@ import {
   commitPluginHostState,
   fetchPluginMarketCatalog,
   fetchPluginMarketStatistics,
+  getAppVersion,
+  getPluginPlatform,
   importDevelopmentPlugin,
   installPluginFromMarket,
   listInstalledPluginPackages,
@@ -16,6 +18,7 @@ import {
   rollbackPluginPackage,
   uninstallPluginPackage,
 } from '@/lib/plugins/backend'
+import { assertForkPluginCompatibility } from '@/lib/plugins/manifest'
 import { getPluginSourceIdentity, isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
 import type {
   InstalledPlugin,
@@ -1081,6 +1084,16 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     try {
       const previous = get().installed.find((item) => item.manifest.id === pluginId)
       const result = await installPluginFromMarket(pluginId, version)
+      // DA14-N06: compatibility is checked client-side immediately after
+      // the backend returns, before the plugin is committed to the
+      // store. A plugin whose minAppVersion is above the fork version
+      // (or whose platform list rejects this platform) is rejected
+      // here with an explicit Incompatible error; committedPlugin is
+      // still undefined, so the plain error propagates.
+      assertForkPluginCompatibility(result.plugin.manifest, {
+        appVersion: await getAppVersion(),
+        platform: await getPluginPlatform(),
+      })
       committedPlugin = result.plugin
       const installed = mergeInstalled([
         ...get().installed.filter((item) => item.manifest.id !== pluginId),
@@ -1123,6 +1136,11 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     let committedPlugin: InstalledPlugin | undefined
     try {
       const result = await importDevelopmentPlugin(path, useSettingStore.getState().developerMode, expectedPluginId)
+      // DA14-N06: same client-side compatibility check as installFromMarket.
+      assertForkPluginCompatibility(result.plugin.manifest, {
+        appVersion: await getAppVersion(),
+        platform: await getPluginPlatform(),
+      })
       committedPlugin = result.plugin
       const previous = get().installed.find(
         (item) => item.manifest.id === result.plugin.manifest.id,
