@@ -39,8 +39,7 @@
     "close": "关闭贴图",
     "copied": "已复制图片",
     "zoomLabel": "缩放 {percent}%",
-    "hint": "拖动顶部栏移动；滚轮缩放；Esc 关闭",
-    "webUnavailable": "Pinned screenshots are not available in the web version."
+    "hint": "拖动顶部栏移动；滚轮缩放；Esc 关闭"
   },
   "screenshotEditor": {
     "title": "桌面截图",
@@ -79,8 +78,7 @@
     "addText": "添加文字",
     "discardText": "取消文字",
     "pixelSize": "{width} × {height} px",
-    "retry": "重试",
-    "webUnavailable": "Desktop screenshot capture is not available in the web version."
+    "retry": "重试"
   },
   "appLock": {
     "title": "启动密码锁",
@@ -3869,9 +3867,7 @@
       "ttsResultInvalid": "TTS模型返回格式不正确",
       "embeddingModelNotConfigured": "未配置嵌入模型或模型配置不正确",
       "embeddingModelConfigIncomplete": "嵌入模型配置不完整",
-      "embeddingResultFormatInvalid": "嵌入结果格式不正确",
       "batchEmbeddingCountMismatch": "批量嵌入结果数量不匹配",
-      "rerankResultFormatInvalid": "重排序结果格式不正确",
       "rerankResultNoValidScores": "重排序结果没有有效分数",
       "embeddingIncompleteResult": "Embedding 返回不完整",
       "noProvider": {
@@ -3963,8 +3959,7 @@
       "conflictGlobal": "与全局快捷键「{name}」冲突",
       "globalShortcuts": {
         "title": "全局快捷键",
-        "desc": "这些快捷键由系统注册，NoteGen 不在前台时也可能触发。",
-        "webUnavailable": "Global shortcuts are only available in the desktop app. In the browser, shortcuts cannot capture keys pressed outside this tab."
+        "desc": "这些快捷键由系统注册，NoteGen 不在前台时也可能触发。"
       },
       "editorShortcuts": {
         "title": "编辑器快捷键",
@@ -6519,7 +6514,17 @@
   "sync": {
     "status": "同步仓库状态",
     "imageRepo": "图床仓库",
-    "articleRepo": "文章仓库"
+    "articleRepo": "文章仓库",
+    "pull": {
+      "conflict": "冲突",
+      "updateAvailable": "有可用更新",
+      "pull": "拉取",
+      "pulling": "拉取中...",
+      "checking": "检查中",
+      "resolveConflict": "解决冲突",
+      "pullUpdates": "拉取更新",
+      "manualPull": "手动拉取远程文件"
+    }
   },
   "ai": {
     "thinking": "思考",
@@ -6542,7 +6547,23 @@
       "changes": "变更",
       "confirmMessage": "确认要拉取远程版本并覆盖本地文件吗？此操作无法撤销。",
       "cancel": "取消",
-      "confirmPull": "确认拉取"
+      "confirmPull": "确认拉取",
+      "ignore": "忽略",
+      "conflictTitle": "检测到文件冲突",
+      "conflictDescription": "文件 {fileName} 存在冲突",
+      "remoteVersionInfo": "远程版本信息",
+      "conflictMessage": "请选择如何处理此冲突：保留本地版本、保留远程版本，或取消并手动合并。",
+      "keepLocal": "保留本地",
+      "keepRemote": "保留远程",
+      "mergeBoth": "合并两者",
+      "shaMismatchTitle": "检测到同步冲突",
+      "shaMismatchDescription": "文件 {fileName} 推送失败",
+      "shaMismatchMessage": "远程文件 SHA 与本地记录不一致，可能已被其他设备修改。",
+      "localRecordSha": "本地记录 SHA：",
+      "remoteFileSha": "远程文件 SHA：",
+      "none": "无",
+      "forceUpload": "强制上传",
+      "forceUploadOverwrite": "强制上传（覆盖远程）"
     },
     "emptyState": {
       "title": "先记录，再整理",

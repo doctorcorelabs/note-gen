@@ -1,6 +1,7 @@
 'use client'
 
 import { useUserErrorMessage } from '@/lib/use-user-error-message'
+import { useTranslations } from 'next-intl'
 import { Editor } from '@tiptap/react'
 import { ArrowDownCircle, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -295,6 +296,7 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
 }
 
 export function PullButton(props: PullButtonProps) {
+  const t = useTranslations('sync.pull')
   const {
     configured: isConfigured,
     path: activeFilePath,
@@ -313,43 +315,43 @@ export function PullButton(props: PullButtonProps) {
         {pullStatus === 'pulling' ? (
           <span className="text-xs text-muted-foreground flex items-center gap-1">
             <Loader2 size={12} className="animate-spin" />
-            Pulling...
+            {t('pulling')}
           </span>
         ) : pullStatus === 'conflict' ? (
           /* 冲突状态 - 提示用户处理 */
           <button
             onClick={handleConflict}
             className="p-0.5 rounded transition-colors hover:bg-red-500/10 text-red-500 flex items-center gap-1"
-            title="Resolve conflict"
+            title={t('resolveConflict')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">Conflict</span>
+            <span className="text-xs">{t('conflict')}</span>
           </button>
         ) : hasUpdate ? (
           /* 有更新可以拉取 */
           <button
             onClick={handlePull}
             className="p-0.5 rounded transition-colors hover:bg-amber-500/10 text-amber-500 flex items-center gap-1"
-            title="Pull updates"
+            title={t('pullUpdates')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">Update available</span>
+            <span className="text-xs">{t('updateAvailable')}</span>
           </button>
         ) : pullStatus === 'checking' ? (
           /* 检查中状态 */
           <span className="text-xs text-muted-foreground flex items-center gap-1">
             <Loader2 size={12} className="animate-spin" />
-            Checking
+            {t('checking')}
           </span>
         ) : (
           /* 无需拉取时也显示可点击的按钮，让用户可以手动拉取 */
           <button
             onClick={handlePull}
             className="p-0.5 rounded transition-colors hover:bg-accent text-muted-foreground flex items-center gap-1"
-            title="Manually pull the remote file"
+            title={t('manualPull')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">Pull</span>
+            <span className="text-xs">{t('pull')}</span>
           </button>
         )}
       </div>
