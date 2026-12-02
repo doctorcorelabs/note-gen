@@ -47,9 +47,11 @@ import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { createOriginPreHandler, getPrincipal } from '../middleware/auth-hook.js';
 import { csrfTokenForSession } from '../middleware/csrf.js';
 import {
+  LOGIN_LOCKED_AUDIT_SCOPE,
   checkAndCountSetupAttempt,
   checkLockout,
   checkLoginBuckets,
+  recordFailureBucket,
   recordLoginFailureBuckets,
   recordLoginFailureLockout,
   recordLoginIpFailureBucket,
@@ -83,7 +85,7 @@ import {
   type MeData,
 } from '../auth/service.js';
 import { InstallationAlreadyCompletedError, type AuthUserRow } from '../auth/store.js';
-import { deriveSealKey, unsealTotpSecret } from '../auth/totp-seal.js';
+import { deriveTotpSealKeys, unsealTotpSecretWithKeys } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../auth/totp-verify.js';
 import {
   optionalString,
@@ -168,6 +170,11 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
       auditFailed(request, 'login_succeeded'),
     );
     if (options.recoveryCodeUsed) {
+      // The code was already marked used before this function ran,
+      // so the count below is the remaining balance after this
+      // login (G47): the audit event carries the number, never a
+      // code value.
+      const remaining = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(user.id));
       await recordAudit(
         store,
         {
@@ -176,7 +183,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'recovery_code_used',
           ip,
           userAgent,
-          metadata: {},
+          metadata: { remainingRecoveryCodes: remaining },
         },
         auditFailed(request, 'recovery_code_used'),
       );
@@ -307,23 +314,39 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (user !== null) {
       const lockout = await checkLockout(store, user.id, nowMs);
       if (lockout.locked) {
-        // One login_locked event per locked attempt (katalog 12.1):
-        // repeated attempts inside the lockout window each write
-        // one event, so the audit trail shows every enforcement.
+        // The cheap 429 path is bounded: record the IP login bucket
+        // so repeated locked attempts trip the 20/15min IP limit
+        // (DA-03-F03). Without this, the lockout branch answered
+        // 429 forever without counting anything.
+        await recordLoginIpFailureBucket({ store, ip, authSecret: auth.authSecret, nowMs });
+        // At most one login_locked event per account per 15-minute
+        // window (DA-03-F03): the katalog 12.1 event means "lockout
+        // applied", not "a locked attempt was made", so one event
+        // per locked attempt floods the audit table under attack.
         // Best-effort like the sibling login events: a failed audit
         // write logs a warning and never changes the 429.
-        await recordAudit(
+        const auditCount = await recordFailureBucket({
           store,
-          {
-            userId: user.id,
-            actorUserId: null,
-            eventType: 'login_locked',
-            ip: ip ?? null,
-            userAgent: truncateUserAgent(requestUserAgent(request)),
-            metadata: { lockoutLevel: lockout.lockoutLevel, lockoutDurationMs: lockout.lockoutDurationMs },
-          },
-          auditFailed(request, 'login_locked'),
-        );
+          scope: LOGIN_LOCKED_AUDIT_SCOPE,
+          rawKey: user.id,
+          authSecret: auth.authSecret,
+          windowMs: 15 * 60 * 1000,
+          nowMs,
+        });
+        if (auditCount === 1) {
+          await recordAudit(
+            store,
+            {
+              userId: user.id,
+              actorUserId: null,
+              eventType: 'login_locked',
+              ip: ip ?? null,
+              userAgent: truncateUserAgent(requestUserAgent(request)),
+              metadata: { lockoutLevel: lockout.lockoutLevel, lockoutDurationMs: lockout.lockoutDurationMs },
+            },
+            auditFailed(request, 'login_locked'),
+          );
+        }
         sendRateLimited(reply, request.id, lockout.retryAfterSeconds);
         return reply;
       }
@@ -448,10 +471,12 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     let usedRecovery = false;
     if (code !== undefined) {
       const credential = await unavailableOnDbError(() => store.findTotpCredential(user.id));
-      const key = deriveSealKey(auth.encryptionKey);
+      // Previous keys are tried in order (DA-02-K02): a credential
+      // sealed before a rotation still verifies.
+      const keys = deriveTotpSealKeys(auth.encryptionKey, auth.previousEncryptionKeys);
       const secret =
-        credential !== null && key !== null
-          ? unsealTotpSecret(credential.secretSealed, key, credential.keyVersion)
+        credential !== null
+          ? unsealTotpSecretWithKeys(credential.secretSealed, keys, credential.keyVersion)
           : null;
       if (secret !== null && credential !== null) {
         const result = verifyTotpCode({
@@ -643,11 +668,15 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     }
     const store = requireStore(auth);
     const workspace = await unavailableOnDbError(() => store.findFirstWorkspaceByOwner(loaded.user.id));
+    const recoveryCodesRemaining = loaded.user.totpEnabled
+      ? await unavailableOnDbError(() => store.countUnusedRecoveryCodes(loaded.user.id))
+      : null;
     const body: MeData = {
       id: loaded.user.id,
       email: loaded.user.email,
       role: assertRole(loaded.user.role),
       totpEnabled: loaded.user.totpEnabled,
+      recoveryCodesRemaining,
       createdAt: loaded.user.createdAt.toISOString(),
       lastLoginAt: loaded.user.lastLoginAt === null ? null : loaded.user.lastLoginAt.toISOString(),
       workspaceId: workspace === null ? null : workspace.id,

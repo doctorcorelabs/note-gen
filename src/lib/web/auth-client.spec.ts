@@ -725,26 +725,32 @@ describe("parseLoginSuccess", () => {
 
 describe("parseLoginResponse", () => {
   it("reads the 202 challenge shape", () => {
-    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" })).toEqual({
+    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" }, 202)).toEqual({
       outcome: "totp_required",
       challenge: { challengeToken: "challenge-1" },
     });
   });
 
   it("reads the 200 success shape", () => {
-    expect(parseLoginResponse(LOGIN_SUCCESS)).toEqual({
+    expect(parseLoginResponse(LOGIN_SUCCESS, 200)).toEqual({
       outcome: "authenticated",
       session: LOGIN_SUCCESS,
     });
   });
 
   it("rejects a challenge token without the totp step", () => {
-    expect(parseLoginResponse({ challengeToken: "challenge-1" })).toBeNull();
+    expect(parseLoginResponse({ challengeToken: "challenge-1" }, 202)).toBeNull();
   });
 
   it("rejects an empty body", () => {
-    expect(parseLoginResponse({})).toBeNull();
-    expect(parseLoginResponse(null)).toBeNull();
+    expect(parseLoginResponse({}, 200)).toBeNull();
+    expect(parseLoginResponse(null, 200)).toBeNull();
+  });
+
+  it("rejects a challenge body on a 200 and a session body on a 202 (DA-01-F13)", () => {
+    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" }, 200)).toBeNull();
+    expect(parseLoginResponse(LOGIN_SUCCESS, 202)).toBeNull();
+    expect(parseLoginResponse(LOGIN_SUCCESS, null)).toBeNull();
   });
 });
 
@@ -871,6 +877,43 @@ describe("toAuthClientError", () => {
     expect(toAuthClientError(wireError("step_up_required", 403), "me").code).toBe(
       "STEP_UP_REQUIRED",
     );
+  });
+
+  it("maps a 503 envelope to SERVICE_UNAVAILABLE, not SERVER_ERROR (G34)", () => {
+    expect(toAuthClientError(wireError("service_unavailable", 503), "login").code).toBe(
+      "SERVICE_UNAVAILABLE",
+    );
+  });
+
+  it("maps invalid_json and payload_too_large to VALIDATION_FAILED (G34)", () => {
+    expect(toAuthClientError(wireError("invalid_json", 400), "login").code).toBe(
+      "VALIDATION_FAILED",
+    );
+    expect(toAuthClientError(wireError("payload_too_large", 413), "login").code).toBe(
+      "VALIDATION_FAILED",
+    );
+  });
+
+  it("maps a 502/503/504 without an envelope to NETWORK_ERROR (G34)", () => {
+    expect(toAuthClientError(wireError("something_new", 502), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 503), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 504), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 500), "login").code).toBe("SERVER_ERROR");
+  });
+
+  it("forwards retryAfterSeconds and details from the ApiError (G35, DA-06-07)", () => {
+    const error = new ApiError({
+      localCode: "AUTH_REQUIRED",
+      wireCode: "rate_limited",
+      status: 429,
+      requestId: "r-1",
+      retryAfterSeconds: 120,
+      details: { fields: { password: [{ issue: "too_short" }] } },
+    });
+    const mapped = toAuthClientError(error, "login");
+    expect(mapped.code).toBe("RATE_LIMITED");
+    expect(mapped.retryAfterSeconds).toBe(120);
+    expect(mapped.details).toEqual({ fields: { password: [{ issue: "too_short" }] } });
   });
 
   it("falls back to status when the wire code is unknown", () => {

@@ -99,6 +99,10 @@ export interface MeData {
   email: string;
   role: UserRole;
   totpEnabled: boolean;
+  // Unused recovery codes left (G-F2-6 W1 G47, desain-auth.md
+  // section 8.1): a count only, never the codes themselves. Null
+  // when TOTP is not enabled (no codes exist).
+  recoveryCodesRemaining: number | null;
   createdAt: string;
   lastLoginAt: string | null;
   workspaceId: string | null;

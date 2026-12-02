@@ -33,6 +33,13 @@ export interface AuthContext {
   authSecret: string | undefined;
   setupToken: string | undefined;
   encryptionKey: string | undefined;
+  // Retired encryption key values, in trial order, for opening
+  // TOTP seals made before a rotation (DA-02-K02). Parsed from
+  // ENCRYPTION_PREVIOUS_KEYS in the same `version=key` comma
+  // form as the envelope key ring (lib/crypto/key-ring.ts).
+  // Decryption-only: sealing always uses encryptionKey. Empty
+  // when unconfigured.
+  previousEncryptionKeys: readonly string[];
   canonicalOrigin: string | undefined;
   trustProxy: boolean;
   cookieSecure: boolean;
@@ -49,6 +56,7 @@ export interface AuthContextOverrides {
   authSecret?: string | undefined;
   setupToken?: string | undefined;
   encryptionKey?: string | undefined;
+  previousEncryptionKeys?: readonly string[];
   canonicalOrigin?: string | undefined;
   trustProxy?: boolean;
   cookieSecure?: boolean;
@@ -70,6 +78,7 @@ export function createAuthContext(overrides: AuthContextOverrides = {}): AuthCon
     authSecret: overrides.authSecret,
     setupToken: overrides.setupToken,
     encryptionKey: overrides.encryptionKey,
+    previousEncryptionKeys: overrides.previousEncryptionKeys ?? [],
     canonicalOrigin: overrides.canonicalOrigin,
     trustProxy: overrides.trustProxy ?? false,
     cookieSecure: overrides.cookieSecure ?? false,
@@ -97,6 +106,38 @@ export interface SetupPrerequisiteFlags {
 // V3-01b report). The database handle is isolated per application
 // (createDb, not the process singleton) so buildApp stays safe to
 // call repeatedly in tests; close() ends the handle.
+// Parses ENCRYPTION_PREVIOUS_KEYS (DA-02-K02): a comma-separated
+// list in the key-ring `version=key` form, exactly like
+// loadKeyRingFromEnv in lib/crypto/key-ring.ts. Only the key values
+// are kept, in listed order; the versions are not needed for the
+// TOTP trial because v1 seals do not record which previous key
+// sealed them, so every previous key is tried in order. A malformed
+// entry throws, so a misconfigured rotation fails boot loudly
+// instead of silently trialing zero keys. Key material is never
+// included in the error and never logged.
+export function parsePreviousEncryptionKeys(raw: string | undefined): readonly string[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  const values: string[] = [];
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (trimmed === '') {
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) {
+      throw new Error('ENCRYPTION_PREVIOUS_KEYS entries must use version=key form');
+    }
+    const value = trimmed.slice(eq + 1).trim();
+    if (value === '') {
+      throw new Error('ENCRYPTION_PREVIOUS_KEYS entries must use version=key form');
+    }
+    values.push(value);
+  }
+  return values;
+}
+
 export function createAuthContextFromConfig(
   config: ServerConfig,
   overrides: AuthContextOverrides = {},
@@ -119,11 +160,14 @@ export function createAuthContextFromConfig(
     process.env.ENCRYPTION_KEY ??
     process.env.SECRETS_ENCRYPTION_KEY ??
     undefined;
+  const previousEncryptionKeys =
+    overrides.previousEncryptionKeys ?? parsePreviousEncryptionKeys(process.env.ENCRYPTION_PREVIOUS_KEYS);
   const base = createAuthContext({
     store,
     authSecret: overrides.authSecret ?? process.env.AUTH_SECRET ?? undefined,
     setupToken: overrides.setupToken ?? process.env.SETUP_TOKEN ?? undefined,
     encryptionKey,
+    previousEncryptionKeys,
     canonicalOrigin: overrides.canonicalOrigin ?? config.publicBaseUrl,
     trustProxy: overrides.trustProxy ?? config.trustProxy,
     cookieSecure: overrides.cookieSecure ?? config.cookieSecure,

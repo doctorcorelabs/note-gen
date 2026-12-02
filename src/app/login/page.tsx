@@ -45,6 +45,7 @@ import {
   resolvePostLoginTarget,
   type AuthClientErrorCode,
 } from '@/lib/web/auth-client'
+import { markRecoveryLogin } from '@/lib/web/recovery-notice'
 
 const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   INVALID_CREDENTIALS: 'Email or password is incorrect.',
@@ -57,7 +58,44 @@ const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   REQUEST_REJECTED: 'The request was rejected. Reload the page and try again.',
   STEP_UP_REQUIRED: 'Something went wrong. Try again.',
   NETWORK_ERROR: 'Could not reach the server. Check your connection and try again.',
+  SERVICE_UNAVAILABLE: 'The service is temporarily unavailable. Please try again later.',
   SERVER_ERROR: 'Something went wrong. Try again.',
+}
+
+/**
+ * Render the error message for a login failure. A rate limit with a
+ * Retry-After value (G35) shows the wait in minutes instead of the
+ * bare "try again later", so the user knows when to retry.
+ */
+function errorMessage(code: AuthClientErrorCode, retryAfterSeconds: number | null): string {
+  if (code === 'RATE_LIMITED' && retryAfterSeconds !== null) {
+    const minutes = Math.max(1, Math.round(retryAfterSeconds / 60))
+    return `Too many attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}.`
+  }
+  return ERROR_MESSAGES[code]
+}
+
+/**
+ * First server-reported field name from error details (DA-06-07),
+ * for highlighting the offending input. Only the field NAME is
+ * used; raw issue text from details.fields is never displayed.
+ */
+function fieldFromDetails(
+  details: Readonly<Record<string, unknown>> | null | undefined,
+): string | null {
+  if (details === undefined || details === null) {
+    return null
+  }
+  const fields = details.fields
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+    return null
+  }
+  for (const name of ['email', 'password', 'code', 'recoveryCode']) {
+    if (name in fields) {
+      return name
+    }
+  }
+  return null
 }
 
 type Step = 'credentials' | 'totp'
@@ -74,6 +112,7 @@ export default function LoginPage() {
   const [challengeToken, setChallengeToken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [expiredNotice, setExpiredNotice] = useState(false)
   const [target, setTarget] = useState('/')
@@ -139,6 +178,7 @@ export default function LoginPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
     setFieldError(null)
     try {
       const result = await loginWithPassword(getSharedAuthSession(), { email, password })
@@ -154,8 +194,13 @@ export default function LoginPage() {
     } catch (error) {
       if (error instanceof AuthClientError) {
         setErrorCode(error.code)
+        setRetryAfterSeconds(error.retryAfterSeconds)
+        if (fieldFromDetails(error.details) !== null) {
+          setFieldError('Please check this field.')
+        }
       } else {
         setErrorCode('SERVER_ERROR')
+        setRetryAfterSeconds(null)
       }
     } finally {
       setBusy(false)
@@ -178,10 +223,14 @@ export default function LoginPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
     setFieldError(null)
     try {
       if (useRecovery) {
         await loginWithTotp(getSharedAuthSession(), { challengeToken, recoveryCode })
+        // The shell shows a one-time banner after this login:
+        // regenerate codes and check the authenticator app (G47).
+        markRecoveryLogin()
       } else {
         await loginWithTotp(getSharedAuthSession(), { challengeToken, code })
       }
@@ -192,8 +241,13 @@ export default function LoginPage() {
     } catch (error) {
       if (error instanceof AuthClientError) {
         setErrorCode(error.code)
+        setRetryAfterSeconds(error.retryAfterSeconds)
+        if (fieldFromDetails(error.details) !== null) {
+          setFieldError('Please check this field.')
+        }
       } else {
         setErrorCode('SERVER_ERROR')
+        setRetryAfterSeconds(null)
       }
     } finally {
       setBusy(false)
@@ -206,6 +260,7 @@ export default function LoginPage() {
     setRecoveryCode('')
     setUseRecovery(false)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
     setFieldError(null)
     setStep('credentials')
   }
@@ -247,7 +302,7 @@ export default function LoginPage() {
           )}
           {errorCode !== null && (
             <p role="alert" data-testid="auth-error" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {ERROR_MESSAGES[errorCode]}
+              {errorMessage(errorCode, retryAfterSeconds)}
             </p>
           )}
           {step === 'credentials' ? (

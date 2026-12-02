@@ -269,19 +269,22 @@ describe('auth core routes', () => {
       expect(limited.headers['cache-control']).toBe('no-store');
     });
 
-    it('writes exactly one login_locked event per locked login attempt', async () => {
+    it('writes at most one login_locked event per account per 15-minute window (DA-03-F03)', async () => {
       const hash = await fixture.hasher.hash(PASSWORD);
       const user = fixture.store.seedUser({ email: 'a@example.invalid', passwordHash: hash });
       // Seed the lockout row directly so the request passes the
       // failure buckets and reaches the lockout check: five real
       // failures would trip the account bucket first and the
       // lockout site would never run.
-      await fixture.store.recordLockoutFailure(user.id, {
-        consecutiveFailures: 5,
-        lockoutLevel: 1,
-        lockedUntil: new Date(TEST_NOW_MS + 15 * 60 * 1000),
-        lastFailureAt: new Date(TEST_NOW_MS),
-      });
+      const seedLockout = async (): Promise<void> => {
+        await fixture.store.recordLockoutFailure(user.id, {
+          consecutiveFailures: 5,
+          lockoutLevel: 1,
+          lockedUntil: new Date(fixture.clock.nowMs + 15 * 60 * 1000),
+          lastFailureAt: new Date(fixture.clock.nowMs),
+        });
+      };
+      await seedLockout();
       const attempt = async (): Promise<void> => {
         const res = await app.inject({
           method: 'POST',
@@ -299,8 +302,13 @@ describe('auth core routes', () => {
         actorUserId: null,
         metadata: { lockoutLevel: 1, lockoutDurationMs: 15 * 60 * 1000 },
       });
-      // A repeated attempt inside the same window writes a second
-      // event: one event per enforcement, not one per lockout.
+      // A repeated attempt inside the same window writes no second
+      // event: one event per window, not one per enforcement.
+      await attempt();
+      expect(lockedEvents()).toHaveLength(1);
+      // A new window writes one more event.
+      fixture.clock.advance(15 * 60 * 1000 + 1000);
+      await seedLockout();
       await attempt();
       expect(lockedEvents()).toHaveLength(2);
     });
@@ -417,6 +425,9 @@ describe('auth core routes', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(fixture.store.auditEvents.map((event) => event.eventType)).toContain('recovery_code_used');
+      const used = fixture.store.auditEvents.find((event) => event.eventType === 'recovery_code_used');
+      // The single seeded code was consumed, so none remain (G47).
+      expect(used?.metadata).toMatchObject({ remainingRecoveryCodes: 0 });
       const again = await startTotpLogin(app, 'a@example.invalid');
       const reuse = await app.inject({
         method: 'POST',
@@ -425,6 +436,50 @@ describe('auth core routes', () => {
         payload: JSON.stringify({ challengeToken: again, recoveryCode: 'AAAA-BBBB-CCCC-DDDD' }),
       });
       expect(reuse.statusCode).toBe(401);
+    });
+
+    it('verifies a TOTP code sealed under a retired key when that key is a previous key (DA-02-K02)', async () => {
+      const OLD_KEY = 'fedcba9876543210'.repeat(4);
+      const rotated = makeTestAuth({
+        encryptionKey: TEST_ENCRYPTION_KEY,
+        previousEncryptionKeys: [OLD_KEY],
+      });
+      const rotatedApp = await buildTestApp(rotated.auth);
+      try {
+        const hash = await rotated.hasher.hash(PASSWORD);
+        const user = rotated.store.seedUser({ email: 'a@example.invalid', passwordHash: hash, totpEnabled: true });
+        rotated.store.seedTotp(user.id, {
+          secretSealed: sealTotpSecret(TOTP_SECRET, deriveSealKey(OLD_KEY) as Buffer),
+        });
+        const challengeToken = await startTotpLogin(rotatedApp, 'a@example.invalid');
+        const res = await rotatedApp.inject({
+          method: 'POST',
+          url: '/api/auth/login/totp',
+          headers: { ...publicHeaders(), ...jsonPayload({}).headers },
+          payload: JSON.stringify({ challengeToken, code: totpCodeAtNow(TEST_NOW_MS) }),
+        });
+        expect(res.statusCode).toBe(200);
+      } finally {
+        await rotatedApp.close();
+      }
+    });
+
+    it('fails a TOTP code sealed under a retired key when that key is not listed (DA-02-K02)', async () => {
+      const OLD_KEY = 'fedcba9876543210'.repeat(4);
+      const hash = await fixture.hasher.hash(PASSWORD);
+      const user = fixture.store.seedUser({ email: 'a@example.invalid', passwordHash: hash, totpEnabled: true });
+      fixture.store.seedTotp(user.id, {
+        secretSealed: sealTotpSecret(TOTP_SECRET, deriveSealKey(OLD_KEY) as Buffer),
+      });
+      const challengeToken = await startTotpLogin(app, 'a@example.invalid');
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login/totp',
+        headers: { ...publicHeaders(), ...jsonPayload({}).headers },
+        payload: JSON.stringify({ challengeToken, code: totpCodeAtNow(TEST_NOW_MS) }),
+      });
+      expect(res.statusCode).toBe(401);
+      expect(bodyOf(res).error?.code).toBe('invalid_verification_code');
     });
 
     it('rejects expired challenges and User-Agent binding mismatches', async () => {
@@ -490,12 +545,50 @@ describe('auth core routes', () => {
       expect(body.ok).toBe(true);
       expect(body.data?.email).toBe('a@example.invalid');
       expect(body.data?.totpEnabled).toBe(false);
+      // No TOTP, so no recovery codes exist (G47).
+      expect(body.data?.recoveryCodesRemaining).toBeNull();
       expect(body.data?.workspaceId).toBe(workspace.id);
       const session = body.data?.session as Record<string, unknown>;
       expect(typeof session.id).toBe('string');
       expect(session.stepUpAt).toBeNull();
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body).not.toContain('passwordHash');
+    });
+
+    it('reports the unused recovery code count in /me (G47)', async () => {
+      const hash = await fixture.hasher.hash(PASSWORD);
+      const user = fixture.store.seedUser({ email: 'a@example.invalid', passwordHash: hash, totpEnabled: true });
+      const first = fixture.store.seedRecoveryCode(user.id, 'hash-1');
+      fixture.store.seedRecoveryCode(user.id, 'hash-2');
+      fixture.store.seedRecoveryCode(user.id, 'hash-3');
+      // Seed a session directly: a TOTP user cannot log in with a
+      // password alone (login answers 202), and the count is what
+      // this test pins, not the login flow.
+      const sessionId = newOpaqueToken();
+      const sessionHash = hashToken(sessionId);
+      await fixture.store.createSession({
+        userId: user.id,
+        sessionHash,
+        csrfTokenHash: hashToken(deriveCsrfToken(sessionHash, TEST_AUTH_SECRET)),
+        credentialEpoch: user.credentialEpoch,
+        deviceLabel: 'Test device',
+        userAgent: USER_AGENT,
+        createdIp: '127.0.0.1',
+        lastSeenIp: '127.0.0.1',
+        createdAt: new Date(TEST_NOW_MS),
+        lastSeenAt: new Date(TEST_NOW_MS),
+        absoluteExpiresAt: new Date(TEST_NOW_MS + 30 * 24 * 60 * 60 * 1000),
+        stepUpAt: null,
+      });
+      const cookie = `notegen_session=${sessionId}`;
+      const me = async (): Promise<Record<string, unknown>> => {
+        const res = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+        expect(res.statusCode).toBe(200);
+        return bodyOf(res).data as Record<string, unknown>;
+      };
+      expect((await me()).recoveryCodesRemaining).toBe(3);
+      await fixture.store.markRecoveryCodeUsed(first.id, new Date(TEST_NOW_MS));
+      expect((await me()).recoveryCodesRemaining).toBe(2);
     });
 
     it('answers 401 unauthenticated without a session, including Bearer-only requests', async () => {

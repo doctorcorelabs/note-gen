@@ -100,6 +100,7 @@ import {
   createTimeoutError,
   deriveRetryable,
   parseErrorEnvelope,
+  parseRetryAfterSeconds,
   parseSuccessEnvelope,
   ApiError,
 } from "./errors";
@@ -296,8 +297,14 @@ class ClientAbortError extends Error {
 
 let requestIdCounter = 0;
 
-/** Built-in request id generator: UUID when available, counter fallback. Never a secret. */
-function defaultRequestId(): string {
+/**
+ * Built-in request id generator: UUID when available, counter
+ * fallback. Never a secret. Exported so the pre-client boot seams
+ * (session-check.ts, boot-guard.ts, csrf.ts) send the same
+ * X-Request-Id values as this client instead of inventing their
+ * own generator.
+ */
+export function createRequestId(): string {
   try {
     const cryptoValue = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
     const uuid = cryptoValue?.randomUUID?.();
@@ -527,6 +534,16 @@ function headerRequestId(response: Response): string | null {
   }
 }
 
+/** Read the Retry-After response header, defensively. */
+function headerRetryAfter(response: Response): string | null {
+  try {
+    const value = response.headers?.get("Retry-After");
+    return typeof value === "string" && value !== "" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Read a response body as text without ever throwing for the caller. */
 async function readBodyTextLenient(response: Response): Promise<string | null> {
   try {
@@ -562,10 +579,24 @@ export class ApiClient {
    * should prefer requestNoContent.
    */
   async requestJson<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+    return (await this.requestJsonWithStatus<T>(path, options)).data;
+  }
+
+  /**
+   * JSON envelope request that also returns the HTTP status, for
+   * callers that must tell success shapes apart by status as well
+   * as by body (G-F2-6 W1 DA-01-F13: the login step-1 response is
+   * a session on 200 and a challenge on 202, and the two shapes
+   * must never be confused). Same failure behavior as requestJson.
+   */
+  async requestJsonWithStatus<T>(
+    path: string,
+    options: ApiRequestOptions = {},
+  ): Promise<{ status: number; data: T }> {
     const response = await this.send(path, options, "application/json");
     const status = response.status;
     if (status === 204) {
-      return null as T;
+      return { status, data: null as T };
     }
     if (status >= 200 && status < 300) {
       let bodyText: string;
@@ -590,7 +621,7 @@ export class ApiClient {
       }
       const success = parseSuccessEnvelope<T>(parsed);
       if (success !== null) {
-        return success.data;
+        return { status, data: success.data };
       }
       const failure = parseErrorEnvelope(parsed);
       if (failure !== null) {
@@ -743,6 +774,15 @@ export class ApiClient {
     return this.requestJson<T>(path, { ...options, method: "POST", jsonBody });
   }
 
+  /** POST convenience wrapper over requestJsonWithStatus. No body is sent when jsonBody is undefined. */
+  async postJsonWithStatus<T>(
+    path: string,
+    jsonBody?: unknown,
+    options: Omit<ApiRequestOptions, "method" | "jsonBody"> = {},
+  ): Promise<{ status: number; data: T }> {
+    return this.requestJsonWithStatus<T>(path, { ...options, method: "POST", jsonBody });
+  }
+
   /** PUT convenience wrapper over requestJson. No body is sent when jsonBody is undefined. */
   async putJson<T>(
     path: string,
@@ -778,12 +818,15 @@ export class ApiClient {
   /**
    * Build an ApiError for a non-success response: parse the error
    * envelope when present, otherwise fall back to the status
-   * mapping. Body text is never kept on the error.
+   * mapping. Body text is never kept on the error. The Retry-After
+   * response header, when present, is parsed onto the error
+   * (G35) so callers can tell the user how long to wait.
    */
   private async errorFromResponse(response: Response): Promise<ApiError> {
     const bodyText = await readBodyTextLenient(response);
     const parsed = parseJsonLenient(bodyText);
     const failure = parseErrorEnvelope(parsed);
+    const retryAfterSeconds = parseRetryAfterSeconds(headerRetryAfter(response));
     if (failure !== null) {
       return createApiErrorFromWire({
         status: response.status,
@@ -792,11 +835,13 @@ export class ApiClient {
         requestId: failure.requestId ?? headerRequestId(response),
         retryable: failure.retryable,
         details: failure.details,
+        retryAfterSeconds,
       });
     }
     return createApiErrorWithoutEnvelope({
       status: response.status,
       requestId: headerRequestId(response),
+      retryAfterSeconds,
     });
   }
 
@@ -917,7 +962,7 @@ export class ApiClient {
     }
 
     const requestId =
-      options.requestId ?? this.options.requestIdProvider?.() ?? defaultRequestId();
+      options.requestId ?? this.options.requestIdProvider?.() ?? createRequestId();
     validateRequestId(requestId);
 
     const clientHeaders: Record<string, string> = {

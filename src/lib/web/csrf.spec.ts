@@ -34,11 +34,20 @@ import {
 interface FakeResponse {
   status: number;
   text: () => Promise<string>;
+  headers?: { get(name: string): string | null };
 }
 
 interface CapturedCall {
   url: string;
   init: RequestInit | undefined;
+}
+
+function headerResponse(status: number, body: unknown, requestId: string): FakeResponse {
+  return {
+    status,
+    text: async () => JSON.stringify(body),
+    headers: { get: (name: string) => (name === "X-Request-Id" ? requestId : null) },
+  };
 }
 
 function jsonResponse(status: number, body: unknown): FakeResponse {
@@ -213,8 +222,36 @@ describe("CSRF token store: fetch and cache", () => {
     expect(calls[0]?.init?.method).toBe("GET");
     expect(calls[0]?.init?.credentials).toBe("include");
     expect(calls[0]?.init?.cache).toBe("no-store");
-    expect(calls[0]?.init?.headers).toEqual({ Accept: "application/json" });
+    const headers = calls[0]?.init?.headers as Record<string, string> | undefined;
+    expect(headers?.Accept).toBe("application/json");
+    // DA-06-04: every token fetch carries a correlation id.
+    expect(typeof headers?.["X-Request-Id"]).toBe("string");
+    expect(headers?.["X-Request-Id"]?.length).toBeGreaterThan(0);
     expect(store.hasToken()).toBe(true);
+  });
+
+  it("carries the response request id on a 429 rate limit (DA-06-04)", async () => {
+    const store = createCsrfTokenStore({
+      fetchFn: asFetchFn(async () =>
+        headerResponse(429, { ok: false, error: { code: "rate_limited" } }, "req-csrf-429"),
+      ),
+    });
+    const error = await store.getToken().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CsrfTokenError);
+    const csrfError = error as CsrfTokenError;
+    expect(csrfError.reason).toBe("rate_limited");
+    expect(csrfError.requestId).toBe("req-csrf-429");
+  });
+
+  it("falls back to the envelope request id when the header is absent (DA-06-04)", async () => {
+    const store = createCsrfTokenStore({
+      fetchFn: asFetchFn(async () =>
+        jsonResponse(401, { ok: false, error: { code: "unauthenticated", requestId: "env-req-1" } }),
+      ),
+    });
+    const error = await store.getToken().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CsrfTokenError);
+    expect((error as CsrfTokenError).requestId).toBe("env-req-1");
   });
 
   it("honors a custom endpoint", async () => {
