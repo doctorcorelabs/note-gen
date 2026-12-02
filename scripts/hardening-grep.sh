@@ -171,6 +171,24 @@ for f in $id_files; do
   esac
 done
 
+# --- platform.os version/arch: only inside the two wrapped call sites. ---
+# DA-26-04: version() and arch() in src/lib/platform/os/os.web.ts
+# always throw (no synchronous browser API provides them), so every
+# platform.os.version()/arch() call site must be wrapped in
+# try/catch. The two wrapped call sites are allowlisted here; any new
+# call site fails this gate until it is wrapped and added. The
+# os.web.test.ts throw-proving spec is excluded: it calls
+# adapter.version()/adapter.arch() to prove the throw, not
+# platform.os.*. The gate script itself is excluded: it holds the
+# patterns, not usages.
+os_version_files=$(git grep -I -l -E -e 'platform\.os\.version\(\)|platform\.os\.arch\(\)' -- src server ':!*.spec.*' ':!*.test.*' ':!scripts/hardening-grep.sh' || true)
+for f in $os_version_files; do
+  case "$f" in
+    src/app/core/setting/general/developer-diagnostics.tsx|src/components/error-recovery.tsx) ;;
+    *) report "os-version-arch-outside-allowlist" "$f" ;;
+  esac
+done
+
 # --- Pinned bundles must carry no sponsored/promotion fields. ---
 for bundle in config/provider-templates.json config/provider-templates-cn.json; do
   if git grep -q -F -e '"sponsored"' -- "$bundle" 2>/dev/null; then

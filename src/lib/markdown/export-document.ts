@@ -5,6 +5,7 @@ import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { StreamdownRenderer } from '@/components/markdown/streamdown-renderer'
+import { sanitizeExportFragment } from '@/lib/markdown/export-sanitize'
 import { createExportCodeHighlighter } from '@/lib/code-highlighter'
 
 export type AdvancedHtmlWarning = PluginExportHtmlWarning
@@ -459,12 +460,12 @@ export async function buildAdvancedHtmlDocument(options: AdvancedHtmlDocumentOpt
         if (index < lines.length - 1) line.after(document.createTextNode('\n'))
       })
     }
-    for (const element of template.content.querySelectorAll('script,style,link,iframe,object,embed,audio,video,source,base,meta,form')) element.remove()
-    for (const element of template.content.querySelectorAll('*')) {
-      for (const attribute of Array.from(element.attributes)) {
-        if (/^on/i.test(attribute.name) || ['src', 'srcset', 'poster'].includes(attribute.name)) element.removeAttribute(attribute.name)
-      }
-    }
+    // G30: one shared sanitizer for both export paths (see
+    // export-sanitize.ts). The advanced path strips media sources
+    // outright; resolveExportImages re-embeds them as data URIs
+    // below. href schemes are now validated here too: before this
+    // change a javascript: link survived the advanced export.
+    sanitizeExportFragment(template.content, { stripMediaSources: true })
     if (template.content.querySelector('code.language-mermaid, [data-language="mermaid"]') || /(?:^|\n)\s*(?:`{3,}|~{3,})\s*mermaid\b/i.test(options.markdown)) {
       warn({ code: 'unsupported-content', message: 'Mermaid diagrams are preserved as code blocks' })
     }

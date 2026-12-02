@@ -15,6 +15,7 @@ import { InlineMath, BlockMath } from './math-extension'
 import { MermaidDiagram, renderMermaid } from './mermaid-extension'
 import StarterKit from '@tiptap/starter-kit'
 import { renderMarkdownExportFragment } from '@/lib/markdown/export-document'
+import { sanitizeExportFragment } from '@/lib/markdown/export-sanitize'
 import { checkIsTauri } from '@/lib/check'
 import { resolveImagePathFromMarkdown } from '@/lib/markdown-image-path'
 import { convertImageByWorkspace } from '@/lib/utils'
@@ -345,47 +346,18 @@ async function getValue<T>(value: T | (() => T | Promise<T>)) {
 }
 
 // DA-6 EXP-06: scheme check for URL attributes in exported HTML.
-// Control characters and whitespace are stripped first because URL
-// parsers ignore them before reading the scheme, so an obfuscated
-// "java\tscript:" must still match.
-export function isDangerousExportUrl(value: string) {
-  const compacted = value.replace(/[\u0000-\u0020\u007F]/g, '').toLowerCase()
-  return compacted.startsWith('javascript:') || compacted.startsWith('data:text/html')
-}
+// The implementation lives in the shared sanitizer (G30);
+// re-exported here so the existing spec import from
+// "./markdown-export" keeps working.
+export { isDangerousExportUrl } from '@/lib/markdown/export-sanitize'
 
 function sanitizeExportHtml(html: string) {
   const template = document.createElement('template')
   template.innerHTML = html
-  // DA-6 EXP-06: same element list as the advanced export path in
-  // export-document.ts. src/srcset/poster are NOT stripped here
-  // (unlike advanced) because the main path resolves images after
-  // sanitizing; only dangerous URL schemes are removed.
-  template.content
-    .querySelectorAll('script, style, link, iframe, object, embed, audio, video, source, base, meta, form')
-    .forEach((element) => {
-      // PB3 BUG2-02: mermaid renders its diagram CSS in a style
-      // element inside the generated SVG (securityLevel strict; the
-      // CSS comes from the mermaid theme, not user text, and raw
-      // user svg/style never survives the Streamdown sanitize
-      // schema). Removing it would strip all diagram styling.
-      if (element.tagName.toLowerCase() === 'style' && element.closest('svg')) return
-      element.remove()
-    })
-
-  template.content.querySelectorAll<Element>('*').forEach((element) => {
-    Array.from(element.attributes).forEach((attribute) => {
-      const name = attribute.name.toLowerCase()
-      if (name.startsWith('on')) {
-        element.removeAttribute(attribute.name)
-      } else if (
-        (name === 'href' || name === 'src' || name === 'xlink:href')
-        && isDangerousExportUrl(attribute.value)
-      ) {
-        element.removeAttribute(attribute.name)
-      }
-    })
-  })
-
+  // G30: one shared sanitizer for both export paths. The footer
+  // path keeps media sources (they are resolved after sanitizing)
+  // and validates their schemes instead of stripping them.
+  sanitizeExportFragment(template.content, { stripMediaSources: false })
   return template.innerHTML
 }
 
