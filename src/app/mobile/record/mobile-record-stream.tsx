@@ -70,6 +70,7 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     queues,
     fetchMarkPreviews,
     fetchTrashMarkPreviews,
+    fetchFullMarks,
     recordFilters,
     setRecordSearch,
     toggleRecordType,
@@ -122,15 +123,25 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     }
   }, [fetchTags, initRecordFilters, initTags, preview])
 
+  // DA-11-13: while a search term is active the list must be
+  // loaded with full text. Preview rows truncate content and desc
+  // to 500 characters, so a term that only occurs past character
+  // 500 would be filtered out wrongly. The boolean (not the raw
+  // string) is the effect dependency, so typing does not reload
+  // the list on every keystroke.
+  const searchActive = recordFilters.search.trim() !== ''
+
   useEffect(() => {
     if (!isRecordDataReady || preview) return
 
     if (trashState) {
       void fetchTrashMarkPreviews()
+    } else if (searchActive) {
+      void fetchFullMarks()
     } else {
       void fetchMarkPreviews(true)
     }
-  }, [currentTagId, fetchMarkPreviews, fetchTrashMarkPreviews, isRecordDataReady, preview, trashState])
+  }, [currentTagId, fetchFullMarks, fetchMarkPreviews, fetchTrashMarkPreviews, isRecordDataReady, preview, searchActive, trashState])
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -261,6 +272,10 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
   async function refreshRecords() {
     if (trashState) {
       await fetchTrashMarkPreviews()
+    } else if (recordFilters.search.trim() !== '') {
+      // DA-11-13: a pull refresh while searching must keep full
+      // text, or matches past character 500 would vanish again.
+      await fetchFullMarks()
     } else {
       await fetchMarkPreviews(true)
     }

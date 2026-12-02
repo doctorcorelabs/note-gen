@@ -127,6 +127,12 @@ interface MarkState {
   fetchAllTrashMarks: () => Promise<void>
   fetchMarkPreviews: (allTags?: boolean) => Promise<void>
   fetchTrashMarkPreviews: () => Promise<void>
+  // DA-11-13: full-text load into `marks` (same rows as
+  // fetchAllMarks, active only). Preview rows truncate content and
+  // desc to 500 characters, so a search term that only occurs past
+  // character 500 is filtered out wrongly; the mobile stream loads
+  // full marks while a search term is active.
+  fetchFullMarks: () => Promise<void>
 
   allMarks: Mark[]
   fetchAllMarks: () => Promise<void>
@@ -310,6 +316,15 @@ const useMarkStore = create<MarkState>((set, get) => ({
     const request = ++recordListRequest
     const previews = await getTrashMarkPreviews()
     if (request === recordListRequest) set({ marks: previews.map((item) => ({ ...item, content: item.content || '' })) })
+  },
+  fetchFullMarks: async () => {
+    const request = ++recordListRequest
+    const res = await getAllMarks()
+    const decodeRes = res.map(item => ({
+      ...item,
+      content: item.content || ''
+    })).filter((item) => item.deleted === 0)
+    if (request === recordListRequest) set({ marks: decodeRes })
   },
 
   allMarks: [],
