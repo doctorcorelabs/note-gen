@@ -59,7 +59,7 @@ import { loadSessionAndUser } from '../middleware/session.js';
 import { requireStore, type AuthContext } from '../auth/context.js';
 import {
   buildSessionCookie,
-  clearSessionCookie,
+  clearAllSessionCookies,
   clientIp,
   hashToken,
   isPlausibleEmail,
@@ -73,6 +73,7 @@ import {
 import { passwordShapeIssue } from '../auth/passwords.js';
 import {
   assertRole,
+  assertSessionMintingAvailable,
   createSessionForLogin,
   isStepUpFresh,
   recordAudit,
@@ -163,11 +164,22 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         eventType: 'login_succeeded',
         ip,
         userAgent,
-        metadata: { recoveryCodeUsed: options.recoveryCodeUsed },
+        // DA-02-F11: katalog 12.1 metadata for login_succeeded
+        // is the session id (row), the device label, and whether
+        // a TOTP code or a recovery code was used. totpUsed is
+        // true exactly when the account has TOTP enabled and the
+        // login did not go through a recovery code.
+        metadata: {
+          sessionId: created.row.id,
+          deviceLabel: created.row.deviceLabel,
+          totpUsed: user.totpEnabled && !options.recoveryCodeUsed,
+          recoveryCodeUsed: options.recoveryCodeUsed,
+        },
       },
       auditFailed(request, 'login_succeeded'),
     );
     if (options.recoveryCodeUsed) {
+      const remainingCodes = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(user.id));
       await recordAudit(
         store,
         {
@@ -176,7 +188,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'recovery_code_used',
           ip,
           userAgent,
-          metadata: {},
+          // DA-02-F11: katalog 12.1 metadata for
+          // recovery_code_used is the account id (the userId
+          // column) plus the remaining-code count.
+          metadata: { remainingCodes },
         },
         auditFailed(request, 'recovery_code_used'),
       );
@@ -354,7 +369,9 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(requestUserAgent(request)),
-          metadata: {},
+          // DA-02-F11: katalog 12.1 metadata for login_failed
+          // is the stage that failed (password/totp).
+          metadata: { stage: 'password' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -429,7 +446,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(userAgent),
-          metadata: { challengeBinding: 'mismatch' },
+          // DA-02-F11: the binding failure happens at the TOTP
+          // step, so it carries stage 'totp' next to the
+          // binding detail.
+          metadata: { stage: 'totp', challengeBinding: 'mismatch' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -461,6 +481,11 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           lastUsedStep: credential.lastUsedStep,
         });
         if (result.valid) {
+          // DA-02-F10: preflight BEFORE the claim (see
+          // step-up): without AUTH_SECRET the session below
+          // cannot be minted, and a claim first would burn the
+          // code for nothing.
+          assertSessionMintingAvailable(auth.authSecret);
           verified = await unavailableOnDbError(() => store.claimTotpStep(user.id, result.step, now));
         }
       }
@@ -469,6 +494,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         store.findUnusedRecoveryCode(user.id, hashToken(normalizeRecoveryCode(recoveryCode))),
       );
       if (row !== null) {
+        // DA-02-F10: preflight BEFORE the mark, same reason:
+        // a consumed recovery code must not be burned when
+        // the session below cannot be minted.
+        assertSessionMintingAvailable(auth.authSecret);
         verified = await unavailableOnDbError(() => store.markRecoveryCodeUsed(row.id, now));
         usedRecovery = verified;
       }
@@ -488,7 +517,9 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(userAgent),
-          metadata: {},
+          // DA-02-F11: the TOTP step failed (wrong, replayed,
+          // or missing code, or an unusable recovery code).
+          metadata: { stage: 'totp' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -516,11 +547,15 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         eventType: 'logout',
         ip: requestIp(request, auth) ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
-        metadata: {},
+        // DA-02-F11: katalog 12.1 metadata for logout is the
+        // session id.
+        metadata: { sessionId: principal.sessionId },
       },
       auditFailed(request, 'logout'),
     );
-    reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+    // DA-02-F07: clear both cookie names, so a browser holding a
+    // stale name from the other mode does not keep it after logout.
+    reply.header('Set-Cookie', clearAllSessionCookies());
     return reply.code(200).send(successEnvelope(null));
   });
 
@@ -541,16 +576,20 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     }
     const store = requireStore(auth);
     await unavailableOnDbError(() =>
-      store.bumpEpochAndRevokeAllSessions(loaded.user.id, {
+      // DA-02-F11: the audit is a builder because the
+      // deleted-session count (katalog 12.1 metadata for
+      // logout_all) is only known after the delete runs.
+      store.bumpEpochAndRevokeAllSessions(loaded.user.id, (revokedSessions) => ({
         userId: loaded.user.id,
         actorUserId: loaded.user.id,
         eventType: 'logout_all',
         ip: requestIp(request, auth) ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
-        metadata: {},
-      }),
+        metadata: { revokedSessions },
+      })),
     );
-    reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+    // DA-02-F07: clear both cookie names (see logout).
+    reply.header('Set-Cookie', clearAllSessionCookies());
     return reply.code(200).send(successEnvelope(null));
   });
 
@@ -599,7 +638,8 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
       auditFailed(request, 'session_revoked'),
     );
     if (id === principal.sessionId) {
-      reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+      // DA-02-F07: clear both cookie names (see logout).
+      reply.header('Set-Cookie', clearAllSessionCookies());
     }
     return reply.code(200).send(successEnvelope(null));
   });

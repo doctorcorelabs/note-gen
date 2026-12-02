@@ -240,6 +240,30 @@ describe("getMe and listSessions", () => {
     expect(calls[0]?.headers["X-CSRF-Token"]).toBeUndefined();
   });
 
+  // DA-01-F19: a successful authenticated GET marks the session
+  // active, so a login page that probed the session does not
+  // leave the status at "unknown".
+  it("marks the session active after a successful getMe", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({ "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())) }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    expect(client.getSessionStatus()).toBe("unknown");
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+  });
+
+  it("marks the session active after a successful listSessions", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/sessions": jsonResponse(200, successEnvelope([sessionEntry()])),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.listSessions();
+    expect(client.getSessionStatus()).toBe("active");
+  });
+
   it("throws a local SERVER_ERROR when the 200 body has the wrong shape", async () => {
     const { fetchFn } = makeFetch(
       tableResponder({ "GET /api/auth/me": jsonResponse(200, successEnvelope({ nope: true })) }),
@@ -505,6 +529,22 @@ describe("revokeSession", () => {
     await client.revokeSession("sess-1", { isCurrent: true });
     expect(client.hasCsrfToken()).toBe(false);
   });
+
+  // DA-01-F19: revoking the current session is a logout, so the
+  // status must reset too, not stay active.
+  it("resets the session status when revoking the current session", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())),
+        "DELETE /api/auth/sessions/sess-1": jsonResponse(200, successEnvelope(null)),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+    await client.revokeSession("sess-1", { isCurrent: true });
+    expect(client.getSessionStatus()).toBe("unknown");
+  });
 });
 
 describe("logout and logoutAll", () => {
@@ -516,6 +556,22 @@ describe("logout and logoutAll", () => {
     await client.ensureCsrfToken();
     await client.logout();
     expect(client.hasCsrfToken()).toBe(false);
+  });
+
+  // DA-01-F19: a successful logout must not leave a stale active
+  // status behind for the next login.
+  it("logout resets the session status to unknown on success", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())),
+        "POST /api/auth/logout": jsonResponse(200, successEnvelope(null)),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+    await client.logout();
+    expect(client.getSessionStatus()).toBe("unknown");
   });
 
   it("logout treats a 401 as already logged out", async () => {
@@ -831,6 +887,21 @@ describe("resolvePostLoginTarget", () => {
     expect(resolvePostLoginTarget("/login?next=/core/main")).toBe("/");
     expect(resolvePostLoginTarget("/setup")).toBe("/");
     expect(resolvePostLoginTarget("/setup#top")).toBe("/");
+  });
+
+  // DA-01-F20: trailing-slash and subpath forms of the auth
+  // pages, and the API prefix, are rejected too; /login-history
+  // stays allowed because it is a real page, not a subpath.
+  it("rejects login/setup subpaths and the api prefix", () => {
+    expect(resolvePostLoginTarget("/login/")).toBe("/");
+    expect(resolvePostLoginTarget("/login/reset")).toBe("/");
+    expect(resolvePostLoginTarget("/setup/")).toBe("/");
+    expect(resolvePostLoginTarget("/setup/finish")).toBe("/");
+    expect(resolvePostLoginTarget("/api")).toBe("/");
+    expect(resolvePostLoginTarget("/api/")).toBe("/");
+    expect(resolvePostLoginTarget("/api/auth/me")).toBe("/");
+    expect(resolvePostLoginTarget("/api/auth/me?x=1")).toBe("/");
+    expect(resolvePostLoginTarget("/login-history")).toBe("/login-history");
   });
 
   it("keeps paths that merely start with the same letters", () => {

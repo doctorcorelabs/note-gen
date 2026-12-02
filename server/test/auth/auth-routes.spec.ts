@@ -35,7 +35,8 @@ import {
   type TestAuth,
 } from './helpers.js';
 
-const TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+// DA-02-F18: 32-char canonical Base32 for a 20-byte secret, matching production. The previous 16-char value decoded to 10 bytes and is now rejected by the 16-byte minimum.
+const TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const PASSWORD = 'a-long-enough-password';
 
 function jsonPayload(payload: unknown): { payload: string; headers: Record<string, string> } {

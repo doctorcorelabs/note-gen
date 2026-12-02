@@ -136,6 +136,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     verifyAgentToken,
     agentGuard,
     canonicalOrigin: deps.config.publicBaseUrl,
+    // DA-02-F07: the hook accepts only the cookie name this
+    // configuration sets.
+    cookieSecure: deps.auth?.cookieSecure,
   });
 
   // Route groups (AD-61): one handwritten adapter per group, called

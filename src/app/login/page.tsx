@@ -40,6 +40,7 @@ import {
   AuthClientError,
   fetchCurrentAccount,
   getSharedAuthSession,
+  LOGIN_PROBE_TIMEOUT_MS,
   loginWithPassword,
   loginWithTotp,
   resolvePostLoginTarget,
@@ -90,9 +91,18 @@ export default function LoginPage() {
       setExpiredNotice(true)
     }
     let cancelled = false
+    // DA-01-F21: the probe used to run without an abort signal and
+    // on the 15-second client default while the boot probe fails
+    // fast in 5 seconds. The controller cancels the fetch on
+    // unmount and the explicit 5-second budget matches the boot
+    // probe; the cancelled flag still guards setState only.
+    const probeController = new AbortController()
     async function probe() {
       try {
-        const account = await fetchCurrentAccount(getSharedAuthSession())
+        const account = await fetchCurrentAccount(getSharedAuthSession(), {
+          signal: probeController.signal,
+          timeoutMs: LOGIN_PROBE_TIMEOUT_MS,
+        })
         if (cancelled) {
           return
         }
@@ -116,6 +126,7 @@ export default function LoginPage() {
     void probe()
     return () => {
       cancelled = true
+      probeController.abort()
     }
   }, [router])
 
@@ -334,7 +345,14 @@ export default function LoginPage() {
                       autoComplete="one-time-code"
                       placeholder="6-digit code"
                       value={code}
-                      onChange={(event) => setCode(event.target.value)}
+                      // DA-01-F22: TOTP codes are exactly 6 digits
+                      // (desain-auth section 1.4). Cap the input and
+                      // keep digits only, so pasted separators or
+                      // letters never reach validation; the server
+                      // stays the authority and the field message
+                      // for invalid input is unchanged.
+                      maxLength={6}
+                      onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
                       disabled={busy}
                       aria-invalid={fieldError !== null}
                     />

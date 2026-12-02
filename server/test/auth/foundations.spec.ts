@@ -36,7 +36,11 @@ import {
 import { LOGIN_CHALLENGE_MAX_ATTEMPTS, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS } from '../../src/auth/values.js';
 import { TEST_ENCRYPTION_KEY } from './helpers.js';
 
-const SECRET = 'JBSWY3DPEHPK3PXP';
+// DA-02-F18: 32-char canonical Base32 for a 20-byte secret,
+// matching production (server-generated 20-byte CSPRNG). The
+// previous 16-char value decoded to 10 bytes and is now rejected
+// by the 16-byte minimum in verifyTotpCode.
+const SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const NOW_MS = Date.UTC(2026, 10, 15, 4, 0, 0);
 
 describe('token and hash helpers', () => {

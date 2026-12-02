@@ -124,5 +124,17 @@ export async function loadSessionAndUser(
   if (user === null || user.status !== 'active' || row.credentialEpoch !== user.credentialEpoch) {
     return null;
   }
+  // DA-02-F09: re-check expiry here, even though the hook verified
+  // the same session moments earlier. The row was re-loaded, so
+  // the data is already in hand; a session that expired between
+  // the hook and the handler must not authorize one more
+  // sensitive action past its limit.
+  const nowMs = context.clock();
+  if (nowMs > row.absoluteExpiresAt.getTime()) {
+    return null;
+  }
+  if (nowMs - row.lastSeenAt.getTime() > SESSION_IDLE_MS) {
+    return null;
+  }
   return { row, user };
 }

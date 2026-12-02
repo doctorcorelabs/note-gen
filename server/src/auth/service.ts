@@ -138,6 +138,20 @@ export interface CreatedSession {
   row: AuthSessionRow;
 }
 
+// DA-02-F10 preflight: fail closed BEFORE a credential change
+// consumes anything (a TOTP step claim, a recovery code, a
+// password replacement) when no session can be minted afterwards.
+// Without AUTH_SECRET the CSRF token cannot be derived, so
+// createSessionForLogin and rotateSessionForRow would throw 503
+// after the side effect already happened; the caller would be left
+// with a changed credential and no session, or a burned code. The
+// check mirrors newSessionSecrets below, without minting anything.
+export function assertSessionMintingAvailable(authSecret: string | undefined): void {
+  if (authSecret === undefined || authSecret === '') {
+    throw ApiError.serviceUnavailable('Authentication is not configured.');
+  }
+}
+
 function newSessionSecrets(
   authSecret: string | undefined,
 ): { sessionId: string; sessionHash: string; csrfToken: string; csrfTokenHash: string } {

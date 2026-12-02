@@ -74,6 +74,12 @@ export const TOTP_CODE_LENGTH = 6;
 /** Per-request budget for page auth calls. Matches the boot guard total budget. */
 export const AUTH_REQUEST_TIMEOUT_MS = 15000;
 
+/** Budget for the login-page session probe (DA-01-F21). Matches
+ * SESSION_CHECK_TIMEOUT_MS in session-check.ts: the boot probe
+ * fails fast in 5 seconds, so the login probe must not linger
+ * 15 seconds on a black-holed API. */
+export const LOGIN_PROBE_TIMEOUT_MS = 5000;
+
 export type AccountRole = "user" | "admin";
 
 /** Login success data, identical for the password step and the TOTP step. */
@@ -427,7 +433,20 @@ export function resolvePostLoginTarget(next: string | null | undefined): string 
     return "/";
   }
   const path = raw.split(/[?#]/)[0];
-  if (path === "/login" || path === "/setup") {
+  // DA-01-F20: the exact match let /login/ and /login/x through,
+  // and any /api/* path through as a router target (raw API
+  // response as a page). Trailing-slash and subpath forms of the
+  // auth pages, and the whole API prefix, fall back to "/".
+  // /login-history stays allowed: it is a real page, not a
+  // subpath of the login form.
+  if (
+    path === "/login" ||
+    path === "/setup" ||
+    path.startsWith("/login/") ||
+    path.startsWith("/setup/") ||
+    path === "/api" ||
+    path.startsWith("/api/")
+  ) {
     return "/";
   }
   return raw;
@@ -503,6 +522,10 @@ function seedSessionAfterLogin(seam: WebApiAuthSeam, session: LoginSuccess): voi
 export interface AuthCallOptions {
   /** Caller abort signal. Aborting produces a NETWORK_ERROR. */
   signal?: AbortSignal;
+  /** Per-request timeout in milliseconds; overrides the client
+   * default (DA-01-F21: the login probe passes its own 5-second
+   * budget instead of inheriting the 15-second default). */
+  timeoutMs?: number;
 }
 
 /**
@@ -637,7 +660,10 @@ export async function fetchCurrentAccount(
 ): Promise<CurrentAccount | null> {
   let data: unknown;
   try {
-    data = await session.client.getJson<unknown>(ME_ENDPOINT, { signal: options.signal });
+    data = await session.client.getJson<unknown>(ME_ENDPOINT, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
+    });
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       return null;
@@ -653,7 +679,7 @@ export async function fetchCurrentAccount(
 }
 
 /** GET /api/auth/me: account metadata plus current session info. */
-export const AUTH_ME_ENDPOINT = "/api/auth/me";
+export const AUTH_ME_ENDPOINT = ME_ENDPOINT;
 
 /** GET/DELETE /api/auth/sessions: the requester's own sessions. */
 export const AUTH_SESSIONS_ENDPOINT = "/api/auth/sessions";
@@ -885,14 +911,18 @@ export interface AuthSessionClient {
    * Fetch GET /api/auth/me and return the parsed metadata. Throws
    * ApiError on a 401 (session expired, listeners notified), on
    * any other wire failure, and a local SERVER_ERROR ApiError when
-   * the 200 body does not match the MeData shape.
+   * the 200 body does not match the MeData shape. On success the
+   * session is marked active: every successful authenticated GET
+   * marks the session active (DA-01-F19), matching
+   * fetchCurrentAccount and csrf.ts.
    */
   getMe(): Promise<AuthMeData>;
 
   /**
    * Fetch GET /api/auth/sessions and return the parsed list,
    * newest activity first. Throws like getMe on failure or on a
-   * malformed list.
+   * malformed list. On success the session is marked active,
+   * like getMe (DA-01-F19).
    */
   listSessions(): Promise<AuthSessionEntry[]>;
 
@@ -902,19 +932,25 @@ export interface AuthSessionClient {
    * from the server; this method surfaces it unchanged. Pass
    * isCurrent true when revoking the current session: the server
    * clears the cookie in that case, so the cached CSRF token is
-   * cleared here too and the caller must navigate to the login
-   * page. Throws a local VALIDATION_ERROR ApiError for an unsafe
-   * id, before any fetch happens.
+   * cleared here too, the session status is reset to unknown,
+   * and the caller must navigate to the login page. Throws a
+   * local VALIDATION_ERROR ApiError for an unsafe id, before any
+   * fetch happens. Like every session mutation it can also throw
+   * CsrfTokenError when fetching the token fails (DA-01-F19).
    */
   revokeSession(id: string, options?: { isCurrent?: boolean }): Promise<void>;
 
   /**
    * Log out (POST /api/auth/logout). On success the cached CSRF
-   * token is cleared and the caller navigates to the login page.
+   * token is cleared, the session status is reset to unknown
+   * (DA-01-F19), and the caller navigates to the login page.
    * A 401 during logout means the session is already dead, so it
    * is treated as success: the token is cleared and the promise
-   * resolves. Any other failure propagates with the token kept,
-   * so the user can retry without losing the session.
+   * resolves, while the status stays "expired" as marked by the
+   * 401 handler. Any other failure propagates with the token kept,
+   * so the user can retry without losing the session. Like every
+   * session mutation it can also throw CsrfTokenError when
+   * fetching the token fails (DA-01-F19).
    */
   logout(): Promise<void>;
 
@@ -922,7 +958,9 @@ export interface AuthSessionClient {
    * Log out of every device (POST /api/auth/logout-all). Requires
    * a fresh step-up: a 403 with code step_up_required propagates
    * unchanged for the caller to run the step-up flow. Success and
-   * 401 behave like logout.
+   * 401 behave like logout. Like every session mutation it can
+   * also throw CsrfTokenError when fetching the token fails
+   * (DA-01-F19).
    */
   logoutAll(): Promise<void>;
 
@@ -972,6 +1010,14 @@ export interface AuthSessionClient {
   resetSessionStatus(): void;
 }
 
+/**
+ * Build a session client over a fresh seam (fresh CSRF store).
+ * TEST-ONLY (DA-01-F19): production code must use
+ * getSharedAuthSessionClient, the one shared seam, so the session
+ * surface and the pages never fork a second CSRF store. This
+ * factory exists so tests can inject a fetch implementation.
+ * Callers that need the shared client must not call this.
+ */
 export function createAuthSessionClient(
   deps: AuthSessionClientDeps = {},
 ): AuthSessionClient {
@@ -1044,11 +1090,18 @@ function buildAuthSessionClient(
     } catch (error) {
       if (isAlreadyLoggedOut(error)) {
         seam.csrf.clearToken();
+        // No status reset here: the 401 already marked the session
+        // expired through the onUnauthorized hook, and that signal
+        // is the correct one (pinned by spec). Only the success
+        // path below needs an explicit reset (DA-01-F19).
         return;
       }
       throw error;
     }
     seam.csrf.clearToken();
+    // DA-01-F19: a successful logout must not leave a stale
+    // active status behind for the next login.
+    seam.resetSessionStatus();
   }
 
   return {
@@ -1063,6 +1116,9 @@ function buildAuthSessionClient(
       if (parsed === null) {
         throw createLocalApiError("SERVER_ERROR");
       }
+      // DA-01-F19: a successful authenticated GET marks the
+      // session active, matching fetchCurrentAccount.
+      seam.markSessionActive();
       return parsed;
     },
 
@@ -1074,6 +1130,8 @@ function buildAuthSessionClient(
       if (parsed === null) {
         throw createLocalApiError("SERVER_ERROR");
       }
+      // DA-01-F19: see getMe above.
+      seam.markSessionActive();
       return parsed;
     },
 
@@ -1084,6 +1142,9 @@ function buildAuthSessionClient(
       await mutate(`${AUTH_SESSIONS_ENDPOINT}/${encodeURIComponent(id)}`, "DELETE");
       if (options.isCurrent === true) {
         seam.csrf.clearToken();
+        // DA-01-F19: revoking the current session is a logout;
+        // the status must not stay active (see logoutLike).
+        seam.resetSessionStatus();
       }
     },
 

@@ -22,6 +22,7 @@ import { and, count, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/index.js';
 import { INSTALLATION_LOCK_NAME } from './crypto.js';
 import {
+  accountActionTokens,
   accountLockouts,
   agentTokens,
   auditEvents,
@@ -126,12 +127,25 @@ export interface AuthStore {
   findUserById(id: string): Promise<AuthUserRow | null>;
   updateUserPasswordHash(userId: string, passwordHash: string): Promise<void>;
   updateUserLastLogin(userId: string, at: Date): Promise<void>;
-  replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number>;
+  replaceUserPassword(
+    userId: string,
+    input: { passwordHash: string; passwordChangedAt: Date },
+    audit?: AuditEventInput,
+  ): Promise<number>;
   // When an audit event is supplied it is written inside the same
   // transaction, so a failed audit write fails the revocation
   // (desain-auth.md transaction discipline for credential-changing
   // operations). Callers that have no audit event pass nothing.
-  bumpEpochAndRevokeAllSessions(userId: string, audit?: AuditEventInput): Promise<number>;
+  // DA-02-F11: the audit is a builder, not a fixed event, because
+  // the deleted-session count (katalog 12.1 metadata for
+  // logout_all) is only known after the delete runs.
+  // DA-02-F19: the same transaction also deletes the account's
+  // live login challenges and reset-purpose action tokens, so an
+  // epoch bump revokes every pre-session credential at once.
+  bumpEpochAndRevokeAllSessions(
+    userId: string,
+    audit?: (revokedSessions: number) => AuditEventInput,
+  ): Promise<{ epoch: number; revokedSessions: number }>;
 
   createSession(input: CreateSessionInput): Promise<AuthSessionRow>;
   findSessionByHash(sessionHash: string): Promise<AuthSessionRow | null>;
@@ -294,7 +308,11 @@ export class DrizzleAuthStore implements AuthStore {
     await this.db.update(users).set({ lastLoginAt: at, updatedAt: at }).where(eq(users.id, userId));
   }
 
-  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number> {
+  async replaceUserPassword(
+    userId: string,
+    input: { passwordHash: string; passwordChangedAt: Date },
+    audit?: AuditEventInput,
+  ): Promise<number> {
     return this.db.transaction(async (tx) => {
       const rows = await tx
         .update(users)
@@ -311,11 +329,33 @@ export class DrizzleAuthStore implements AuthStore {
         throw new Error('Password change found no user row.');
       }
       await tx.delete(sessions).where(eq(sessions.userId, userId));
+      // DA-02-F19: an epoch bump revokes pre-session credentials
+      // too: live login challenges and reset-purpose action tokens
+      // die in the same transaction as the sessions.
+      await tx.delete(loginChallenges).where(eq(loginChallenges.userId, userId));
+      await tx
+        .delete(accountActionTokens)
+        .where(
+          and(
+            eq(accountActionTokens.userId, userId),
+            eq(accountActionTokens.purpose, 'reset_password'),
+          ),
+        );
+      // DA-02-K08: the audit event rides inside the transaction
+      // when the caller supplies one, so a failed audit write
+      // fails the credential change instead of standing beside it
+      // best-effort.
+      if (audit !== undefined) {
+        await tx.insert(auditEvents).values(audit);
+      }
       return epoch;
     });
   }
 
-  async bumpEpochAndRevokeAllSessions(userId: string, audit?: AuditEventInput): Promise<number> {
+  async bumpEpochAndRevokeAllSessions(
+    userId: string,
+    audit?: (revokedSessions: number) => AuditEventInput,
+  ): Promise<{ epoch: number; revokedSessions: number }> {
     return this.db.transaction(async (tx) => {
       const rows = await tx
         .update(users)
@@ -326,11 +366,25 @@ export class DrizzleAuthStore implements AuthStore {
       if (epoch === undefined) {
         throw new Error('Epoch bump found no user row.');
       }
-      await tx.delete(sessions).where(eq(sessions.userId, userId));
+      const deleted = await tx
+        .delete(sessions)
+        .where(eq(sessions.userId, userId))
+        .returning({ id: sessions.id });
+      const revokedSessions = deleted.length;
+      // DA-02-F19: see replaceUserPassword above.
+      await tx.delete(loginChallenges).where(eq(loginChallenges.userId, userId));
+      await tx
+        .delete(accountActionTokens)
+        .where(
+          and(
+            eq(accountActionTokens.userId, userId),
+            eq(accountActionTokens.purpose, 'reset_password'),
+          ),
+        );
       if (audit !== undefined) {
-        await tx.insert(auditEvents).values(audit);
+        await tx.insert(auditEvents).values(audit(revokedSessions));
       }
-      return epoch;
+      return { epoch, revokedSessions };
     });
   }
 

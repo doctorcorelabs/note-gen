@@ -233,7 +233,7 @@ export async function registerAuthResetRoutes(app: FastifyInstance, deps: AuthRe
     }
 
     const validated = await validateResetToken({ store, resetStore, token, nowMs });
-    const user = await completePasswordReset({
+    await completePasswordReset({
       store,
       resetStore,
       hasher: auth.hasher,
@@ -241,19 +241,24 @@ export async function registerAuthResetRoutes(app: FastifyInstance, deps: AuthRe
       user: validated.user,
       newPassword,
       now: new Date(nowMs),
-    });
-    await recordAudit(
-      store,
-      {
-        userId: user.id,
-        actorUserId: user.id,
+      // DA-02-K08: the password_reset_completed audit event rides
+      // inside the replaceUserPassword transaction, so a failed
+      // audit write fails the reset instead of standing beside
+      // it best-effort. Katalog 12.1 metadata for
+      // password_reset_completed is the account id.
+      audit: {
+        userId: validated.user.id,
+        actorUserId: validated.user.id,
         eventType: PASSWORD_RESET_COMPLETED_EVENT as AuditEventType,
         ip: ip ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
-        metadata: {},
+        metadata: { userId: validated.user.id },
       },
-      auditFailed(request, PASSWORD_RESET_COMPLETED_EVENT),
-    );
+    });
+    // DA-02-K08: the password_reset_completed audit event was
+    // written inside the replaceUserPassword transaction by
+    // completePasswordReset (see the audit input above); there is
+    // no post-hoc best-effort write here anymore.
     return reply.code(200).send(successEnvelope({ message: RESET_CONFIRM_MESSAGE }));
   });
 }
