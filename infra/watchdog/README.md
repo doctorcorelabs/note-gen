@@ -233,6 +233,39 @@ resetnya di PROGRESS. Satu probe ready sehat penuh me-reset seluruh jatah
 restart compose; reset manual jatah: hapus
 `$NOTEGEN_LOG_DIR/state/compose-quotas` dan catat alasannya.
 
+### Pemeliharaan dua-host (AD-187, DA-18-N12)
+
+Desain D-W3/D-W6 mengasumsikan kedua watchdog berbagi satu host dan satu
+direktori log/state. Di bawah penempatan AD-187 asumsi itu pecah: watchdog
+tunnel berjalan di muse-2, watchdog compose berjalan di VM operator. Satu
+berkas `MAINTENANCE` hanya menekan watchdog pada host tempat berkas itu
+dibuat. Prosedur untuk tiap jendela pemeliharaan:
+
+1. Buat `MAINTENANCE` di KEDUA host sebelum jendela dimulai, lalu
+   verifikasi keberadaannya di kedua host (baca kembali isi direktori
+   log tiap host; jangan mengasumsikan satu sisi cukup).
+2. Sesudah jendela selesai, hapus `MAINTENANCE` di KEDUA host dan
+   verifikasi penghapusannya di kedua host sebelum menyatakan jendela
+   ditutup. Watchdog yang masih ditekan tidak akan me-restart; watchdog
+   yang tidak ditekan dapat me-restart selama jendela.
+3. Riwayat pemantauan terbelah: log dan state tunnel hanya ada di muse-2,
+   log dan state compose hanya ada di VM operator. Laporan serah terima
+   tiap run manual mencatat lokasi log kedua host.
+
+Lokasi per host (nilai default; `$NOTEGEN_LOG_DIR` dapat di-override
+lewat env, tetapi kedua host memakai default ini):
+
+| Artefak | Tunnel (muse-2) | Compose (VM operator) |
+|---|---|---|
+| Direktori log/state | `/data/home/workspace/notegen-watchdog-logs/` | `~/workspace/notegen-watchdog-logs/` |
+| Sinyal `MAINTENANCE` | `/data/home/workspace/notegen-watchdog-logs/MAINTENANCE` | `~/workspace/notegen-watchdog-logs/MAINTENANCE` |
+| State (kuota, probe-saja) | `/data/home/workspace/notegen-watchdog-logs/state/` | `~/workspace/notegen-watchdog-logs/state/` |
+| Skrip watchdog | `/data/home/workspace/notegen-watchdog/notegen-tunnel-watchdog.sh` | `~/workspace/notegen-watchdog/notegen-compose-watchdog.sh` |
+
+Perubahan arsitektur penempatan (satu sumber kebenaran state, atau satu
+host pelaksana) adalah putusan parent, bukan bagian perbaikan ini; sampai
+diputus, prosedur dua-host di atas yang berlaku.
+
 Masa tenggang pasca-resume (D-W2): sejak kontak pertama yang berhasil
 sesudah periode tidak terjangkau, worker tidak dinyatakan bermasalah
 selama 6 menit (stale 5 menit + 60 detik startup), dan tidak ada restart
@@ -245,6 +278,15 @@ sesudah 1 jam.
 bash infra/watchdog/notegen-tunnel-watchdog.sh
 bash infra/watchdog/notegen-compose-watchdog.sh
 NOTEGEN_DRY_RUN=1 bash infra/watchdog/notegen-compose-watchdog.sh
+```
+
+Sebelum tiap jalan manual, verifikasi identitas helper `ib.py` (F-01,
+DA18-K04): berkas harus executable dan bermode 760. Bila mode bukan 760,
+perbaiki dulu (`chmod 760`) dan catat; jangan menjalankan watchdog
+dengan helper yang modenya longgar.
+
+```sh
+stat -c '%a %n' ~/workspace/custom-connectors/custom.instabox-muse2/bin/ib.py
 ```
 
 Uji format berkas token (tanpa muse-2, tanpa jaringan luar; server mock
