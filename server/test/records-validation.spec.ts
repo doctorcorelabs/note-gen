@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../src/plugins/envelope.js';
 import { scanList, type ListScanRow } from '../src/services/records/list-scan.js';
 import {
+  LIST_QUERY_MAX_LENGTH,
   parseCreateBody,
   parseEmptyTrashBody,
   parseListQuery,
@@ -23,6 +24,8 @@ import {
   parseRestoreBody,
   parseTagCreateBody,
   parseTagPatchBody,
+  RECORD_TAG_LIST_MAX,
+  RECORD_URL_MAX_LENGTH,
   type ListQuery,
 } from '../src/services/records/validation.js';
 
@@ -270,6 +273,96 @@ describe('parseListQuery', () => {
     expect(query.createdAfter).toBe(1000);
     expect(query.createdBefore).toBe(2000);
     expect(query.sort).toBe('type');
+  });
+});
+
+describe('AD-1190 per-field limits (DA-04-F14)', () => {
+  function fieldOf(err: ApiError): string {
+    const fields = err.details['fields'] as Array<{ field: string; issue: string }>;
+    expect(fields).toHaveLength(1);
+    return fields[0].field;
+  }
+
+  const ids = (n: number): number[] => Array.from({ length: n }, (_, i) => i + 1);
+  const csvIds = (n: number): string => ids(n).join(',');
+  const names = (n: number): string => Array.from({ length: n }, (_, i) => `Tag${i + 1}`).join(',');
+
+  it('caps create tagIds at 100 elements', () => {
+    const err = errorOf(() =>
+      parseCreateBody({ type: 'text', content: 'x', tagIds: ids(RECORD_TAG_LIST_MAX + 1) }, undefined),
+    );
+    expect(err.code).toBe('validation_failed');
+    expect(err.statusCode).toBe(400);
+    expect(fieldOf(err)).toBe('tagIds');
+    expect(
+      parseCreateBody({ type: 'text', content: 'x', tagIds: ids(RECORD_TAG_LIST_MAX) }, undefined).tagIds,
+    ).toHaveLength(RECORD_TAG_LIST_MAX);
+  });
+
+  it('caps create url at 2048 characters', () => {
+    const err = errorOf(() =>
+      parseCreateBody({ type: 'image', url: 'a'.repeat(RECORD_URL_MAX_LENGTH + 1) }, undefined),
+    );
+    expect(err.code).toBe('validation_failed');
+    expect(fieldOf(err)).toBe('url');
+    expect(parseCreateBody({ type: 'image', url: 'a'.repeat(RECORD_URL_MAX_LENGTH) }, undefined).url).toHaveLength(
+      RECORD_URL_MAX_LENGTH,
+    );
+    const base = 'https://example.invalid/';
+    const link = parseCreateBody(
+      { type: 'link', url: base + 'x'.repeat(RECORD_URL_MAX_LENGTH - base.length) },
+      undefined,
+    );
+    expect(link.url).toHaveLength(RECORD_URL_MAX_LENGTH);
+  });
+
+  it('caps PUT tags tagIds at 100 elements', () => {
+    const err = errorOf(() => parsePutTagsBody({ tagIds: ids(RECORD_TAG_LIST_MAX + 1), force: true }));
+    expect(err.code).toBe('validation_failed');
+    expect(fieldOf(err)).toBe('tagIds');
+    expect(parsePutTagsBody({ tagIds: ids(RECORD_TAG_LIST_MAX), force: true }).tagIds).toHaveLength(
+      RECORD_TAG_LIST_MAX,
+    );
+  });
+
+  it('caps PATCH url at 2048 characters', () => {
+    const err = errorOf(() =>
+      parsePatchBody(
+        { content: 'x', url: 'u'.repeat(RECORD_URL_MAX_LENGTH + 1), expectedVersion: 1 },
+        undefined,
+      ),
+    );
+    expect(err.code).toBe('validation_failed');
+    expect(fieldOf(err)).toBe('url');
+    expect(
+      parsePatchBody({ content: 'x', url: 'u'.repeat(RECORD_URL_MAX_LENGTH), expectedVersion: 1 }, undefined).url,
+    ).toHaveLength(RECORD_URL_MAX_LENGTH);
+  });
+
+  it('caps list tagIds, tagInclude, and tagExclude at 100 elements', () => {
+    const errIds = errorOf(() => parseListQuery({ tagIds: csvIds(RECORD_TAG_LIST_MAX + 1) }));
+    expect(errIds.code).toBe('validation_failed');
+    expect(fieldOf(errIds)).toBe('tagIds');
+    expect(parseListQuery({ tagIds: csvIds(RECORD_TAG_LIST_MAX) }).tagIds).toHaveLength(RECORD_TAG_LIST_MAX);
+    const errInclude = errorOf(() => parseListQuery({ tagInclude: names(RECORD_TAG_LIST_MAX + 1) }));
+    expect(errInclude.code).toBe('validation_failed');
+    expect(fieldOf(errInclude)).toBe('tagInclude');
+    expect(parseListQuery({ tagInclude: names(RECORD_TAG_LIST_MAX) }).tagInclude).toHaveLength(
+      RECORD_TAG_LIST_MAX,
+    );
+    const errExclude = errorOf(() => parseListQuery({ tagExclude: names(RECORD_TAG_LIST_MAX + 1) }));
+    expect(errExclude.code).toBe('validation_failed');
+    expect(fieldOf(errExclude)).toBe('tagExclude');
+    expect(parseListQuery({ tagExclude: names(RECORD_TAG_LIST_MAX) }).tagExclude).toHaveLength(
+      RECORD_TAG_LIST_MAX,
+    );
+  });
+
+  it('caps list q at 1000 characters', () => {
+    const err = errorOf(() => parseListQuery({ q: 'x'.repeat(LIST_QUERY_MAX_LENGTH + 1) }));
+    expect(err.code).toBe('validation_failed');
+    expect(fieldOf(err)).toBe('q');
+    expect(parseListQuery({ q: 'x'.repeat(LIST_QUERY_MAX_LENGTH) }).q).toHaveLength(LIST_QUERY_MAX_LENGTH);
   });
 });
 

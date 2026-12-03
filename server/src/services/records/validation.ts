@@ -53,6 +53,18 @@ const ASSET_TYPES: ReadonlySet<RecordType> = new Set(['image', 'file', 'recordin
 
 export const SOURCE_ID_MAX_LENGTH = 255;
 
+// AD-1190 (DA-04-F14): per-field records limits, enforced in
+// this validator with details.fields (400 validation_failed).
+// The numbers are judgment calls adopted by the AD, not design
+// numbers; the design owner may change them by amendment.
+// content/desc have no separate per-field limit beyond the
+// bodyLimit 1 MiB. 100 follows the tag-name precedent
+// (TAG_NAME_MAX_LENGTH), 1000 follows CONFLICT_PREVIEW_MAX_CHARS,
+// 2048 is one doubling above 1000, far below bodyLimit.
+export const RECORD_TAG_LIST_MAX = 100;
+export const LIST_QUERY_MAX_LENGTH = 1000;
+export const RECORD_URL_MAX_LENGTH = 2048;
+
 export interface CreateRecordInput {
   type: RecordType;
   content: string;
@@ -146,6 +158,10 @@ function parseTagIdArray(value: unknown, field: string, allowEmpty: boolean): nu
   }
   if (!allowEmpty && value.length === 0) {
     throw fieldError(field, 'must not be empty');
+  }
+  // AD-1190: at most 100 tag ids per list.
+  if (value.length > RECORD_TAG_LIST_MAX) {
+    throw fieldError(field, `must contain at most ${RECORD_TAG_LIST_MAX} tag ids`);
   }
   return [...value];
 }
@@ -255,6 +271,10 @@ export function parseCreateBody(
   const content = parseOptionalString(record['content'], 'content') ?? '';
   const rawDesc = parseOptionalString(record['desc'], 'desc');
   const url = parseOptionalString(record['url'], 'url') ?? '';
+  // AD-1190: url at most 2048 characters.
+  if (url.length > RECORD_URL_MAX_LENGTH) {
+    throw fieldError('url', `must be at most ${RECORD_URL_MAX_LENGTH} characters`);
+  }
   const rawTagId = record['tagId'];
   if (rawTagId !== undefined && !isPositiveInteger(rawTagId)) {
     throw fieldError('tagId', 'must be a positive integer');
@@ -331,6 +351,10 @@ export function parsePatchBody(
   const content = parseOptionalString(record['content'], 'content');
   const desc = parseOptionalString(record['desc'], 'desc');
   const url = parseOptionalString(record['url'], 'url');
+  // AD-1190: url at most 2048 characters, same field limit as create.
+  if (url !== undefined && url.length > RECORD_URL_MAX_LENGTH) {
+    throw fieldError('url', `must be at most ${RECORD_URL_MAX_LENGTH} characters`);
+  }
   if (content === undefined && desc === undefined && url === undefined) {
     throw fieldError('body', 'must include at least one of content, desc, url');
   }
@@ -473,6 +497,10 @@ function parseCommaIds(raw: string, field: string): number[] {
     }
     ids.push(parsed);
   }
+  // AD-1190: at most 100 tag ids per list.
+  if (ids.length > RECORD_TAG_LIST_MAX) {
+    throw fieldError(field, `must contain at most ${RECORD_TAG_LIST_MAX} tag ids`);
+  }
   return ids;
 }
 
@@ -539,9 +567,16 @@ export function parseListQuery(query: unknown): ListQuery {
   const rawInclude = singleQueryValue(record['tagInclude']);
   const tagInclude =
     rawInclude !== undefined && rawInclude.trim() !== '' ? parseCommaStrings(rawInclude) : undefined;
+  // AD-1190: at most 100 tags per list.
+  if (tagInclude !== undefined && tagInclude.length > RECORD_TAG_LIST_MAX) {
+    throw fieldError('tagInclude', `must contain at most ${RECORD_TAG_LIST_MAX} tags`);
+  }
   const rawExclude = singleQueryValue(record['tagExclude']);
   const tagExclude =
     rawExclude !== undefined && rawExclude.trim() !== '' ? parseCommaStrings(rawExclude) : undefined;
+  if (tagExclude !== undefined && tagExclude.length > RECORD_TAG_LIST_MAX) {
+    throw fieldError('tagExclude', `must contain at most ${RECORD_TAG_LIST_MAX} tags`);
+  }
   const rawMatch = singleQueryValue(record['tagMatch']);
   const tagMatch: TagMatch = rawMatch === undefined ? 'all' : (rawMatch as TagMatch);
   if (tagMatch !== 'all' && tagMatch !== 'any') {
@@ -563,6 +598,10 @@ export function parseListQuery(query: unknown): ListQuery {
   }
   const rawQ = singleQueryValue(record['q']);
   const q = rawQ !== undefined && rawQ.trim() !== '' ? rawQ.trim() : undefined;
+  // AD-1190: q at most 1000 characters.
+  if (q !== undefined && q.length > LIST_QUERY_MAX_LENGTH) {
+    throw fieldError('q', `must be at most ${LIST_QUERY_MAX_LENGTH} characters`);
+  }
   const rawAfter = singleQueryValue(record['createdAfter']);
   const createdAfter = rawAfter !== undefined && rawAfter.trim() !== '' ? parseEpochMs(rawAfter, 'createdAfter') : undefined;
   const rawBefore = singleQueryValue(record['createdBefore']);
