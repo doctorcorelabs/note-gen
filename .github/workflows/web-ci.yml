@@ -277,6 +277,31 @@ jobs:
             bash scripts/secret-scan.sh
           fi
 
+  # DA-20-14: GitGuardian ggshield scan of the repository. The layer
+  # is DORMANT until a maintainer adds GITGUARDIAN_API_KEY to the
+  # repository secrets: the job is skipped entirely when the secret
+  # is absent, so it cannot fail CI for anyone before the key
+  # exists. A skipped job is NOT coverage; do not present it as
+  # such. The dashboard disposition of the 7 AD-45 incidents is
+  # owed by the user and cannot be verified from this repo.
+  ggshield:
+    name: GitGuardian ggshield
+    runs-on: ubuntu-latest
+    if: ${{ secrets.GITGUARDIAN_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Scan repository with ggshield
+        env:
+          GITGUARDIAN_API_KEY: ${{ secrets.GITGUARDIAN_API_KEY }}
+        run: |
+          pip install ggshield
+          ggshield secret scan repo .
+
   forbidden-strings:
     name: Forbidden strings
     runs-on: ubuntu-latest

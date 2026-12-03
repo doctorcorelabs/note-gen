@@ -60,5 +60,34 @@ describe('normalizeCanonicalUrl hostname guard (DA21-14 mitigation)', () => {
   it('rejects cross-hostname canonicals and accepts same-hostname ones', () => {
     expect(normalizeCanonicalUrl('https://other.example/x', BASE)).toBeUndefined()
     expect(normalizeCanonicalUrl('https://example.com/x?utm_source=y', BASE)).toBe('https://example.com/x')
+
+describe('normalizeCanonicalUrl (DA-21-14)', () => {
+  it('rejects a plain javascript: URL', () => {
+    expect(normalizeCanonicalUrl('javascript:alert(1)', FINAL_URL)).toBeUndefined()
+  })
+
+  it('rejects a javascript: URL hidden behind a leading C0 control character', () => {
+    expect(normalizeCanonicalUrl('\u0001javascript:alert(1)', FINAL_URL)).toBeUndefined()
+    expect(normalizeCanonicalUrl('\u000bjavascript:alert(1)', FINAL_URL)).toBeUndefined()
+    expect(normalizeCanonicalUrl('\u001fjavascript:alert(1)', FINAL_URL)).toBeUndefined()
+  })
+
+  it('rejects a data: URL hidden behind a leading C0 control character', () => {
+    expect(normalizeCanonicalUrl('\u0002data:text/html,<script>', FINAL_URL)).toBeUndefined()
+  })
+
+  it('still normalizes an ordinary same-host canonical URL', () => {
+    expect(normalizeCanonicalUrl('/articles/hello?utm_source=x', FINAL_URL)).toBe(
+      'https://example.com/articles/hello',
+    )
+  })
+
+  it('strips an embedded C0 character from an otherwise valid URL', () => {
+    expect(normalizeCanonicalUrl('/articles/he\u0001llo', FINAL_URL)).toBe(
+      'https://example.com/articles/hello',
+    )
+  })
+})
+
   })
 })

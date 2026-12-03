@@ -17,6 +17,13 @@ import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 import { toast } from '@/hooks/use-toast'
 import { useRecordCompletion } from './use-record-completion'
 
+// DA-21-11: encode each path segment of a jsDelivr URL. The username,
+// repo, and uploaded file name are user-controlled values; an
+// unencoded value can break out of its segment (for example a name
+// containing ? or # would smuggle a query or fragment into the URL).
+const encodeJsDelivrPath = (path: string): string =>
+  path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+
 export function Clipboard() {
   const t = useTranslations();
   const [type, setType] = useState<'image' | 'text'>('image')
@@ -109,8 +116,8 @@ export function Clipboard() {
       })
       if (res) {
         setQueue(queueId, { progress: t('record.mark.progress.jsdelivrCache') });
-        await fetch(`https://purge.jsdelivr.net/gh/${githubUsername}/${RepoNames.image}@main/${res.data.content.name}`)
-        mark.url = `https://cdn.jsdelivr.net/gh/${githubUsername}/${RepoNames.image}@main/${res.data.content.name}`
+        await fetch(`https://purge.jsdelivr.net/gh/${encodeURIComponent(githubUsername)}/${encodeURIComponent(RepoNames.image)}@main/${encodeJsDelivrPath(res.data.content.name)}`)
+        mark.url = `https://cdn.jsdelivr.net/gh/${encodeURIComponent(githubUsername)}/${encodeURIComponent(RepoNames.image)}@main/${encodeJsDelivrPath(res.data.content.name)}`
       } else {
         mark.url = `${queueId}.png}`
       }

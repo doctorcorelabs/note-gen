@@ -1336,6 +1336,10 @@ fi
 LAUNCHER_OUT_SAFE="$(scrub_token_values "$(safe_line "$LAUNCHER_OUT")")"
 LAUNCH_OUTCOME="tidak diketahui"
 case "$LAUNCHER_OUT_SAFE" in
+  # DA-18-K10: flock-timeout dicek DULU. Marker ini tidak mengandung
+  # string kontrak lain, tetapi urutan pertama menjamin tidak ada
+  # klasifikasi silang bila output digabung dengan pesan lain.
+  *"flock-timeout"*) LAUNCH_OUTCOME="flock-timeout" ;;
   *"sudah berjalan"*) LAUNCH_OUTCOME="sudah berjalan" ;;
   *"dimulai"*) LAUNCH_OUTCOME="dimulai" ;;
 esac
@@ -1365,6 +1369,18 @@ fi
 # Probe ulang tetap gagal: hitung upaya, masuk mode probe-saja sesudah 3
 # upaya gagal berturut-turut (D-W1, bacaan seksi 1.5: upaya restart, bukan
 # sembarang run gagal; run tanpa upaya tidak menambah hitung).
+# DA-18-K10: flock-timeout berarti launcher TIDAK PERNAH mencoba
+# restart (lock masih dipegang sesudah 15 detik, biasanya stop yang
+# sedang berjalan); tidak ada upaya restart yang gagal, jadi run ini
+# TIDAK menambah hitung kegagalan berturut-turut dan tidak memicu
+# mode probe-saja. Probe ulang yang tetap gagal tetap berarti
+# unhealthy, tetapi episode kegagalan tidak dimulai/diperpanjang
+# oleh run ini.
+if [ "$LAUNCH_OUTCOME" = "flock-timeout" ]; then
+  note_transition "unhealthy"
+  finish_run 1 "unhealthy" "$EPISODE_FIRST" "launcher flock-timeout, probe ulang gagal" \
+    "TETAP GAGAL sesudah launcher flock-timeout (tanpa hitung kegagalan: tidak ada upaya restart)"
+fi
 NEW_COUNT=$(( COUNT_N + 1 ))
 if [ "$COUNT_N" -le 0 ] || [ -z "$COUNT_FIRST" ]; then
   COUNT_FIRST="$RUN_START_EPOCH"

@@ -21,7 +21,7 @@
 // and IP hashes only. They are not secret encryption; secret
 // encryption is the SecretCipher seam (crypto-seam.ts, V3-10b).
 
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { ApiError } from '../../plugins/envelope.js';
 import { SECRET_BUNDLE_FIELDS, type SecretBundleField } from './crypto-seam.js';
 
@@ -118,10 +118,31 @@ export function sha256Hex(text: string): string {
 }
 
 // Hash of the canonical request for idempotency comparison: method,
-// path, and body. The body itself is never stored, only its hash, so
-// a stored idempotency record can never leak a secret value.
-export function idempotencyRequestHash(method: string, path: string, body: unknown): string {
-  return sha256Hex(stableStringify({ body, method, path }));
+// path, and body. The body itself is never stored, only its hash.
+// DA-20-12: when a caller supplies an HMAC key, the hash is
+// HMAC-SHA256 keyed by that key; without a key it is plain SHA-256
+// of the canonical request (the legacy behavior, kept so callers
+// without a key still get a deterministic hash). Plain SHA-256 over a
+// body that contains a plaintext secret is NOT safe for low-entropy
+// secrets: anyone who can read a stored idempotency row can
+// brute-force the secret from the hash. The settings service
+// therefore passes AUTH_SECRET as the HMAC key, so a stored row
+// cannot be reversed into a secret value without the key. A row
+// stored under the legacy unkeyed scheme will not match a keyed hash
+// for the same body, so identical-body retries inside their 24h TTL
+// return 409 once after the keyed scheme is deployed; that is a
+// one-time migration effect, not a data loss.
+export function idempotencyRequestHash(
+  method: string,
+  path: string,
+  body: unknown,
+  hmacKey?: string,
+): string {
+  const canonical = stableStringify({ body, method, path });
+  if (hmacKey !== undefined && hmacKey !== '') {
+    return createHmac('sha256', hmacKey).update(canonical, 'utf8').digest('hex');
+  }
+  return sha256Hex(canonical);
 }
 
 // Parse the Idempotency-Key header. Returns null when absent or

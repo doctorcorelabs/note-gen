@@ -7,6 +7,13 @@ import { fileToBase64 } from "../sync/github";
 import { getImageRepoName } from "../sync/repo-utils";
 import { withGithubRepoWriteLock } from '../sync/github-repo-write-lock';
 
+// DA-21-11: encode each path segment of a jsDelivr URL. The username,
+// repo, and uploaded file name are user-controlled values; an
+// unencoded value can break out of its segment (for example a name
+// containing ? or # would smuggle a query or fragment into the URL).
+const encodeJsDelivrPath = (path: string): string =>
+  path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+
 // 创建 Github 图床仓库
 export async function createImageRepo(name: string, isPrivate?: boolean) {
   const store = await platform.store.load('store.json');
@@ -90,7 +97,7 @@ export async function checkImageRepoState(name: string) {
 export async function uploadImageByGithub(file: File) {
   const store = await platform.store.load('store.json');
   const accessToken = await store.get('githubImageAccessToken')
-  const username = await store.get('githubImageUsername')
+  const username = await store.get<string>('githubImageUsername')
   const repoName = await getImageRepoName()
 
   if (!accessToken || !username) {
@@ -146,8 +153,8 @@ export async function uploadImageByGithub(file: File) {
     const jsdelivr = await store.get('jsdelivr')
     let imageUrl = data.content.download_url
     if (jsdelivr) {
-      await platform.http.fetch(`https://purge.jsdelivr.net/gh/${username}/${repoName}@main/${data.content.name}`)
-      imageUrl = `https://cdn.jsdelivr.net/gh/${username}/${repoName}@main/${data.content.name}`
+      await platform.http.fetch(`https://purge.jsdelivr.net/gh/${encodeURIComponent(username)}/${encodeURIComponent(repoName)}@main/${encodeJsDelivrPath(data.content.name)}`)
+      imageUrl = `https://cdn.jsdelivr.net/gh/${encodeURIComponent(username)}/${encodeURIComponent(repoName)}@main/${encodeJsDelivrPath(data.content.name)}`
     }
     return imageUrl
   } catch (error) {

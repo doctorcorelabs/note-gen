@@ -4,22 +4,24 @@
 #
 # Caddyfile PRODUKSI: routing DEP-14 + header pengerasan gelombang 4.
 #
-# Status: MASUKAN PENGERASAN untuk adopsi gelombang 5, BELUM LIVE.
+# Status: DIPAKAI STACK LIVE sejak 18 Nov 2026 (AD-165/AD-182),
+# disalin ke rakitan /data/home/note-gen-web/ dan dipakai lewat
+# rakitan + override. Berkas di repo ini adalah sumbernya.
 # Routing di bawah ini disalin verbatim dari draf DEP-14
 # (fase1/deploy-prep/dep-14/Caddyfile); satu-satunya penambahan
 # terhadap DEP-14 adalah blok header di dalam handle fallback.
 # Berkas ini dipasangkan dengan infra/docker-compose.deploy.yml,
 # yang MEMUAT service `web`, sehingga prasyarat T1 DEP-14 (R2-2)
 # terpenuhi secara struktural untuk pasangan ini (opsi T1-a).
-# Jangan deploy sebelum `caddy validate` lulus dan T16 lewat
-# proksi lulus; gelombang 5 yang mengadopsi berkas ini ke rakitan
-# deploy dan menjalankan validasi itu.
+# `caddy validate` RC=0 tercatat; T16 lewat proksi LEWAT (AD-176).
+# K-15 (image GHCR) tetap terbuka sebagai utang fallback, bukan
+# sebagai larangan yang sudah dilewati.
 #
 # CSP: Tahap 1 Report-Only (desain-h4-csp seksi 2.1). Nilai
-# penegakan (seksi 2.2) BELUM aktif dan HANYA berlaku sesudah K-12
-# diputus dari bukti log Report-Only (0 pelanggaran tak dijelaskan
-# + keputusan koordinator tercatat). Jangan mengganti nama header
-# menjadi Content-Security-Policy tanpa keputusan K-12 itu.
+# penegakan BELUM aktif; K-12 DIPUTUS AD-140 (tetap Report-Only
+# untuk deploy Fase 1, penegakan ditunda ke slot khusus). Jangan
+# mengganti nama header menjadi Content-Security-Policy tanpa
+# keputusan slot penegakan itu.
 # Kandidat penegakan dicatat di komentar di bawah blok header
 # sebagai referensi, bukan sebagai konfigurasi aktif.
 #
@@ -46,14 +48,18 @@
 # mempertahankannya untuk saat K-12 diputus. Jangan mengambil bukti
 # K-12 dari deployment http:// publik (desain-h4-csp seksi 2.3).
 #
-# Nilai pendamping DITERIMA per AD-140 butir 4 (G45; DA-25-04,
-# DA-30-U-03): Strict-Transport-Security max-age=31536000 tanpa
-# includeSubDomains dan tanpa preload, dan Permissions-Policy kamera,
-# mikrofon, geolokasi mati. Nilai header di bawah TIDAK diubah oleh
-# perbaikan ini. Verifikasi efek runtime lewat origin HTTPS tetap
-# terutang sebagai tindak lanjut live, bukan pekerjaan meja ini.
-# HSTS hanya efektif lewat HTTPS; Caddy ini mendengarkan :80 di
-# balik perimeter TLS dan header ini diteruskan perimeter ke browser.
+# Nilai pendamping DIPUTUSKAN AD-140 butir 4 (lihat
+# runbook-deploy.md seksi 2.1): nilai Strict-Transport-Security di
+# bawah (max-age 1 tahun, tanpa includeSubDomains dan tanpa
+# preload) dan daftar Permissions-Policy di bawah (kamera, mikrofon,
+# geolokasi mati) bukan lagi USULAN. Verifikasi efek HSTS pada
+# deploy HTTPS pertama masih terbuka. DA19-02: penerimaan
+# microphone=() di AD-140 perlu ditinjau ulang, karena perekaman
+# audio sudah aktif di UI web (getUserMedia di alur recording);
+# sebelum penegakan, putuskan microphone=(self) secara sempit atau
+# gerbang UI perekaman di web. HSTS hanya efektif lewat HTTPS;
+# Caddy ini mendengarkan :80 di balik perimeter TLS dan header ini
+# diteruskan perimeter ke browser.
 #
 # Routing, bind, alias, dan larangan (tanpa respond/rewrite/
 # handle_errors/filter metode) mengikuti DEP-14 apa adanya; lihat
@@ -115,6 +121,13 @@
 # 'unsafe-inline' BERSYARAT (dipertahankan hanya bila log Tahap 1
 # membuktikan pelanggaran atribut style dan tidak ada refactor yang
 # wajar; bila tidak terbukti, penegakan memakai style-src 'self').
+# DA-19-09: dua penghapusan WAJIB sebagai sub-langkah flip, BUKAN
+# bagian dari string kandidat di bawah (string kandidat tidak
+# diubah di sini agar klaim selisih di atas tetap akurat; G44
+# memiliki klaim itu): hapus `data:` dari `font-src` (sudah diputus
+# AD-140 K-12f) dan dari `media-src` (kecuali bukti Report-Only
+# menunjukkan kebutuhan). Prosedur flip di runbook-deploy.md
+# seksi 2.4 langkah 5 mewajibkan kedua penghapusan itu.
 # Saat K-12 diputus, ganti nama header di blok handle di atas menjadi
 # Content-Security-Policy dan pakai string ini (atau varian K-12):
 # default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; media-src 'self' blob: data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; manifest-src 'self'; upgrade-insecure-requests; report-uri /api/csp-reports; report-to csp-endpoint

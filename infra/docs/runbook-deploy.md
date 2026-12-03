@@ -1,12 +1,14 @@
 # Runbook Deploy: CSP dan SCRAM (Gelombang 4)
 
-Status: masukan pengerasan untuk adopsi gelombang 5, BELUM LIVE.
+Status: DIPAKAI STACK LIVE sejak 18 Nov 2026 (AD-165/AD-182).
 Berkas konfigurasi yang dibahas di sini (`infra/Caddyfile.prod`,
 `infra/docker-compose.deploy.yml`, `infra/postgres/pg_hba.conf`)
-mendarat di repo lewat gelombang 4 tetapi belum dipakai stack
-apa pun sampai gelombang 5 mengadopsinya ke rakitan deploy dan
-menjalankan validasi di bawah. Jangan menjalankan stack deploy
-dari berkas-berkas ini sebelum K-15 (image GHCR) tertutup.
+disalin ke direktori rakitan (`/data/home/note-gen-web/`) dan
+dipakai stack live lewat rakitan + override; berkas di repo ini
+adalah sumbernya, bukan berkas mati. K-15 (image GHCR) tetap
+terbuka sebagai utang fallback, bukan sebagai larangan yang sudah
+dilewati: perubahan pada berkas di repo ini baru berlaku di live
+sesudah disalin ke rakitan dan stack di-up ulang.
 
 ## 1. Rakitan deploy
 
@@ -160,7 +162,11 @@ ketiadaan pelanggaran.
    dengan nilai K-12 (kandidat tercatat di komentar akhir
    `Caddyfile.prod`), jalankan ulang V1 sampai V3, pantau laporan
    pelanggaran sebagai sinyal regresi. Pelaporan tetap aktif
-   sesudah penegakan.
+   sesudah penegakan. Dua penghapusan WAJIB sebagai sub-langkah
+   flip (DA-19-09): hapus `data:` dari `font-src` (sudah diputus
+   AD-140 K-12f) dan dari `media-src` (kecuali bukti Report-Only
+   menunjukkan kebutuhan), sesuai komentar kandidat di
+   `Caddyfile.prod`.
 6. Bila Tahap 1 menemukan skrip inline Next.js yang memecahkan
    boot atau kerusakan `srcdoc` yang tidak dapat dijelaskan,
    eksekusi BERHENTI di Report-Only dan kembali ke K-12. Tidak ada
@@ -316,9 +322,13 @@ konfigurasi SCRAM deploy ke compose dev secara diam-diam.
 - K-12: DIPUTUSKAN AD-140 (tetap Report-Only untuk deploy Fase 1;
   penegakan ditunda ke slot khusus; nilai penegakan final dari
   bukti Report-Only + V3 injeksi).
-- K-15: image GHCR web/api (stack deploy belum dapat di-up).
-- K-03: pgvector atas `postgres:17-alpine` (jangan diam-diam
-  ganti image; bukti G4 langkah 1 wajib jalan dulu).
+- K-15: image GHCR web/api. Stack deploy SUDAH di-up sejak 18 Nov
+  2026 lewat rakitan (AD-165/AD-182); K-15 tetap terbuka sebagai
+  utang fallback (image GHCR belum dipakai), bukan sebagai
+  larangan yang sudah dilewati.
+- K-03: DIPUTUS AD-128 (image custom alpine + pgvector 0.8.7 dari
+  sumber, dibangun di CI, by digest; lihat AD-1102). Larangan
+  ganti image diam-diam tetap berlaku.
 - Nilai `Strict-Transport-Security` dan daftar
   `Permissions-Policy` DIPUTUSKAN AD-140 (lihat seksi 2.1);
   verifikasi efek HSTS pada deploy HTTPS pertama masih terbuka.
@@ -327,8 +337,32 @@ konfigurasi SCRAM deploy ke compose dev secara diam-diam.
 - Ratifikasi pengecualian K-09/K-18 untuk perilaku buang-field
   endpoint laporan (DEC-02); konfirmasi sebelum mengandalkan
   perilaku itu.
-- T16 lewat proksi + `caddy validate` atas `Caddyfile.prod` di
-  mesin deploy (bukti adopsi gelombang 5).
+- T16 lewat proksi + `caddy validate` atas `Caddyfile.prod`:
+  SELESAI (T16 lewat, AD-176; `caddy validate` RC=0 tercatat).
+
+### 5.1 Direktif CSP yang tidak ada: daftar putusan (DA-19-08)
+
+Direktif berikut TIDAK ADA di kebijakan Tahap 1 dan belum diputus
+apakah perlu ditambahkan. Tiap butir di bawah adalah BELUM
+DIPUTUS dan diputus pada slot penegakan (K-12), dari bukti
+Report-Only + uji browser; JANGAN menambahkannya tanpa uji
+browser dan tanpa putusan tercatat.
+
+- `require-trusted-types-for 'script'` (Trusted Types): BELUM
+  DIPUTUS. Menambahkannya tanpa uji browser berisiko memecahkan
+  sink DOM (H-14 masih terbuka); diputus pada slot penegakan.
+- `trusted-types`: BELUM DIPUTUS, sama seperti di atas.
+- `Cross-Origin-Embedder-Policy` (COEP): BELUM DIPUTUS. COOP dan
+  CORP `same-origin` sudah dipakai sebagai pilihan sadar interim
+  (tidak ada kebutuhan SharedArrayBuffer); COEP diputus pada slot
+  penegakan, dengan uji browser.
+- `navigate-to`: BELUM DIPUTUS. Kemungkinan disengaja (tautan
+  eksternal adalah fitur); diputus pada slot penegakan.
+- `child-src`, `prefetch-src`, `script-src-elem`,
+  `script-src-attr`, `style-src-elem`, `style-src-attr`: TIDAK
+  PERLU PUTUSAN TERPISAH. Sudah tercakup fallback
+  (`script-src`/`style-src`/`default-src`); cakupan fallback
+  memadai, dicatat di sini sebagai putusan cakupan.
 
 ## 6. Layanan lain: larangan dan verifikasi pengganti (K-04/D-W7)
 

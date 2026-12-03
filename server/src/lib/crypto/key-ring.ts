@@ -116,6 +116,43 @@ export interface KeyRingEntry {
   readonly key: Buffer;
 }
 
+// DA-20-11: structural validators for the rotation variables, for
+// callers that must report a problem without throwing (loadConfig
+// warns). They reuse the exact parse rules above, so the warning and
+// the key-ring failure can never disagree about what is valid. Each
+// returns null when the value is valid or unset, otherwise the
+// human-readable problem naming the variable (never the value). The
+// inner parse errors carry the generic
+// "ENCRYPTION_KEY configuration is invalid: ..." prefix, so it is
+// stripped here and the variable name is restored when the detail
+// does not carry it (for example a bare decode failure inside a
+// previous-keys entry belongs to ENCRYPTION_PREVIOUS_KEYS, not to
+// the current key).
+function validationProblem(variable: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : `${variable} is not valid`;
+  const prefix = 'ENCRYPTION_KEY configuration is invalid: ';
+  const detail = message.startsWith(prefix) ? message.slice(prefix.length) : message;
+  return detail.startsWith(variable) ? detail : `${variable}: ${detail}`;
+}
+
+export function validateEncryptionKeyVersion(raw: string | undefined): string | null {
+  try {
+    parseKeyVersion(raw, 'ENCRYPTION_KEY_VERSION', true);
+    return null;
+  } catch (error) {
+    return validationProblem('ENCRYPTION_KEY_VERSION', error);
+  }
+}
+
+export function validateEncryptionPreviousKeys(raw: string | undefined): string | null {
+  try {
+    parsePreviousKeys(raw);
+    return null;
+  } catch (error) {
+    return validationProblem('ENCRYPTION_PREVIOUS_KEYS', error);
+  }
+}
+
 /**
  * An immutable set of encryption keys: one current key used for sealing,
  * plus retired keys kept only for opening older sealed data.

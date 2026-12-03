@@ -203,30 +203,23 @@ export function decodeSecretBundle(bytes: Uint8Array): AiProviderSecretBundle {
 // True when a provider metadata entry carries any credential field.
 // Used by the settings service to reject aiModelList writes that smuggle
 // secret fields through PATCH /api/settings (reason secret_only).
+// DA-20-17: the check walks the whole entry tree, not only the
+// top level and the models array. A secret field nested two or more
+// levels deep (for example inside models[].config) must be caught
+// too, and a top-level-only check would let it through unsealed.
+// Arrays are walked as well as plain objects.
 export function providerEntryHasSecretFields(entry: unknown): boolean {
-  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+  if (Array.isArray(entry)) {
+    return entry.some((item) => providerEntryHasSecretFields(item));
+  }
+  if (typeof entry !== 'object' || entry === null) {
     return false;
   }
   const record = entry as Record<string, unknown>;
   if (SECRET_BUNDLE_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(record, field))) {
     return true;
   }
-  // Model entries inside a provider must not carry credential fields
-  // either (desain-store-adapter.md assumption A-04 / CT-08).
-  const models = record.models;
-  if (Array.isArray(models)) {
-    for (const model of models) {
-      if (
-        typeof model === 'object' &&
-        model !== null &&
-        !Array.isArray(model) &&
-        SECRET_BUNDLE_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(model, field))
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return Object.values(record).some((value) => providerEntryHasSecretFields(value));
 }
 
 // Defense in depth for reads: strip credential fields from a stored
@@ -241,7 +234,29 @@ export function toProviderMetadata(entry: Record<string, unknown>): Record<strin
     if (isSecretBundleField(key) || key === 'hasApiKey' || key === 'updatedAt') {
       continue;
     }
-    metadata[key] = value;
+    // DA-20-17: strip secret fields at every depth, not only the
+    // top level. A nested secret field would otherwise be returned
+    // in metadata unsealed. hasApiKey/updatedAt are dropped only at
+    // the top level, preserving the current behavior for nested
+    // objects that happen to carry those names.
+    metadata[key] = stripSecretFieldsDeep(value);
   }
   return metadata;
+}
+
+function stripSecretFieldsDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSecretFieldsDeep(item));
+  }
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (isSecretBundleField(key)) {
+        continue;
+      }
+      out[key] = stripSecretFieldsDeep(item);
+    }
+    return out;
+  }
+  return value;
 }

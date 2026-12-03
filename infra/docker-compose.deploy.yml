@@ -5,7 +5,9 @@
 # Compose DEPLOY: topologi DEP-13 + autentikasi SCRAM untuk Postgres
 # (pengerasan gelombang 4, W4-HARDEN, 2026-11-17).
 #
-# Status: MASUKAN PENGERASAN untuk adopsi gelombang 5, BELUM LIVE.
+# Status: DIPAKAI STACK LIVE sejak 18 Nov 2026 (AD-165/AD-182),
+# disalin ke rakitan /data/home/note-gen-web/ dan dipakai lewat
+# rakitan + override. Berkas di repo ini adalah sumbernya.
 # Berkas ini disalin dari draf DEP-13
 # (fase1/deploy-prep/dep-13/docker-compose.yml) dengan dua delta
 # saja, keduanya tercatat di bawah; seluruh topologi, pin image,
@@ -29,12 +31,18 @@
 # memuat POSTGRES_USER/POSTGRES_PASSWORD/POSTGRES_DB, dan DATABASE_URL
 # di api.env harus memakai kredensial yang sama (verifikasi di runbook).
 #
-# Keputusan terbuka yang diwarisi DEP-13 (bukan diputus berkas ini):
-# K-15 (image GHCR web/api masih PLACEHOLDER, stack belum dapat di-up),
-# K-03 (peringatan pgvector atas postgres:17-alpine, jangan diam-diam
-# ganti image), G2/K-13 (tanpa service worker, disengaja), K-06
-# (bind mount workspace), D-W4/D-W5 (konflik healthcheck), K-05
-# (port host 3200 kandidat). Lihat README-keputusan-revisi.md DEP-13.
+# Keputusan terbuka yang diwarisi DEP-13 (bukan diputus berkas ini),
+# dengan status per U-02: K-15 (image GHCR web/api masih
+# PLACEHOLDER; stack SUDAH di-up sejak 18 Nov 2026 lewat rakitan,
+# K-15 tetap terbuka sebagai utang fallback), K-03 (DIPUTUS AD-128:
+# image custom alpine + pgvector 0.8.7 dari sumber, dibangun di CI,
+# by digest; larangan ganti image diam-diam tetap berlaku), G2/K-13
+# (tanpa service worker, disengaja), K-06 (DIPUTUS AD-128: bind
+# mount workspace), D-W4/D-W5 (DIPUTUS AD-146: api container
+# healthcheck = /api/health/live, node/fetch form; ready tetap
+# probe readiness eksternal; web liveness = wget --spider ke /),
+# K-05 (port host 3200 FINAL, AD-146). Lihat
+# README-keputusan-revisi.md DEP-13.
 #
 # Aturan yang ditegakkan berkas ini (diwarisi DEP-01/DEP-13):
 # - Satu-satunya port yang dipublikasi ke host adalah 127.0.0.1:3200 (Caddy).

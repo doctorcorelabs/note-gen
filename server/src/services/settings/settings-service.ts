@@ -105,6 +105,11 @@ export interface SettingsServiceDeps {
   store: SettingsStore;
   cipher: SecretCipher;
   now?: () => number;
+  // DA-20-12: key for the HMAC-SHA256 idempotency hash. When set, the
+  // stored request hash cannot be reversed into a secret value
+  // without this key; when unset, the legacy unkeyed SHA-256 hash
+  // applies. Production wiring supplies AUTH_SECRET (see index.ts).
+  idempotencyHmacKey?: string;
 }
 
 export type RejectionReason = 'unknown_key' | 'local_only' | 'secret_only' | 'invalid_value';
@@ -319,7 +324,7 @@ export async function patchSettings(
   const requestHash = idempotencyRequestHash('PATCH', SETTINGS_PATH, {
     baseRevision: body.baseRevision,
     settings: body.settings,
-  });
+  }, deps.idempotencyHmacKey);
   return deps.store.transact(userId, async (tx) => {
     await tx.acquireUserLock();
     const replayed = await replayIfPresent<PatchSettingsData>(
@@ -448,7 +453,7 @@ export async function putAiProviders(
   ipHash: string,
 ): Promise<PutAiProvidersData> {
   const nowMs = clock(deps);
-  const requestHash = idempotencyRequestHash('PUT', SECRETS_PUT_PATH, rawBody);
+  const requestHash = idempotencyRequestHash('PUT', SECRETS_PUT_PATH, rawBody, deps.idempotencyHmacKey);
   return deps.store.transact(userId, async (tx) => {
     await tx.acquireUserLock();
     const replayed = await replayIfPresent<PutAiProvidersData>(
