@@ -39,9 +39,14 @@ export default function RootLayout({
       <html lang="en" suppressHydrationWarning>
         <head>
           {/* 移动端视口设置 */}
+          {/* DA-12-12 (G-F2-6 W5): user zoom is allowed (WCAG 1.4.4,
+              desain F11). The scale locks that used to forbid zoom
+              were removed; viewport-fit=cover is kept. Unwanted
+              focus zoom on iOS stays prevented by the 16px input
+              rule in mobile-styles.css, not by blocking zoom. */}
           <meta
             name="viewport"
-            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"
+            content="width=device-width, initial-scale=1.0, viewport-fit=cover"
           />
           <meta name="mobile-web-app-capable" content="yes" />
           <meta name="apple-mobile-web-app-capable" content="yes" />
