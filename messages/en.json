@@ -8444,5 +8444,10 @@
       "unavailable": "Plugins are not available in this build. No plugin can be installed, enabled, or run, and no plugin code is loaded."
     },
     "plannedFor": "Planned for {phase}."
+    },
+  "init": {
+    "degradedTitle": "Some startup steps failed",
+    "degradedBody": "The app keeps running. You can retry a failed step without reloading.",
+    "retry": "Retry"
   }
 }

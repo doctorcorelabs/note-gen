@@ -213,14 +213,20 @@ interface JwksDocument {
 
 export type FetchJwksFn = (url: string) => Promise<unknown>;
 
+// JWKS fetch budget (DA28-08): a hanging certs endpoint must fail fast
+// instead of holding every request that passes the Access layer. Five
+// seconds matches the health-check budget family.
+export const JWKS_FETCH_TIMEOUT_MS = 5000;
+
 // Default JWKS fetch over the global fetch: HTTPS only (the URL is
 // built from a validated bare hostname), non-200 rejected, and the
 // body parsed as JSON. Any failure rejects, and the caller fails
 // closed. The response body is never logged.
-async function defaultFetchJwks(url: string): Promise<unknown> {
+export async function defaultFetchJwks(url: string, timeoutMs: number = JWKS_FETCH_TIMEOUT_MS): Promise<unknown> {
   const response = await fetch(url, {
     headers: { accept: 'application/json' },
     redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (response.status !== 200) {
     throw new Error(`JWKS fetch failed with status ${response.status}.`);
@@ -327,23 +333,40 @@ export function createCfAccessVerifier(config: CfAccessConfig, deps: CfAccessVer
 
   let cachedKeys: Jwk[] | null = null;
   let cachedAtMs = 0;
+  // Single-flight (DA28-08): concurrent callers share one in-flight
+  // JWKS fetch instead of each firing its own (thundering herd when
+  // the cache expires or a kid is unknown).
+  let inflightLoad: Promise<Jwk[] | null> | null = null;
 
   async function loadJwks(): Promise<Jwk[] | null> {
-    let document: unknown;
+    if (inflightLoad !== null) {
+      return inflightLoad;
+    }
+    const task = (async (): Promise<Jwk[] | null> => {
+      let document: unknown;
+      try {
+        document = await fetchJwks(url);
+      } catch (error) {
+        onJwksFailure?.(error);
+        return null;
+      }
+      const keys = jwksKeys(document);
+      if (keys === null) {
+        onJwksFailure?.(new Error('JWKS document has no usable keys array.'));
+        return null;
+      }
+      cachedKeys = keys;
+      cachedAtMs = clock();
+      return keys;
+    })();
+    inflightLoad = task;
     try {
-      document = await fetchJwks(url);
-    } catch (error) {
-      onJwksFailure?.(error);
-      return null;
+      return await task;
+    } finally {
+      if (inflightLoad === task) {
+        inflightLoad = null;
+      }
     }
-    const keys = jwksKeys(document);
-    if (keys === null) {
-      onJwksFailure?.(new Error('JWKS document has no usable keys array.'));
-      return null;
-    }
-    cachedKeys = keys;
-    cachedAtMs = clock();
-    return keys;
   }
 
   async function keysFor(kid: string): Promise<{ found: Jwk | null; jwksOk: boolean }> {

@@ -8444,5 +8444,10 @@
       "unavailable": "此版本不支持插件。无法安装、启用或运行任何插件，也不会加载任何插件代码。"
     },
     "plannedFor": "计划于 {phase}。"
+    },
+  "init": {
+    "degradedTitle": "部分启动步骤失败",
+    "degradedBody": "应用继续运行。您可以重试失败的步骤，无需重新加载。",
+    "retry": "重试"
   }
 }

@@ -18,18 +18,32 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 
 - Trunk yang diinventaris: commit `2cd58757fbcf0aacd9d399e810b77ab1449eaec7`
   (branch `web`), 18 November 2026.
-- Sumber paket: bagian `packages:` di `pnpm-lock.yaml` root (1411 paket
-  unik nama@versi) dan `server/pnpm-lock.yaml` (240 paket); gabungan 1540
+- Sumber paket: bagian `packages:` di `pnpm-lock.yaml` root (1394 paket
+  unik nama@versi) dan `server/pnpm-lock.yaml` (240 paket); gabungan 1523
   paket unik. Varian peer digabung per nama@versi karena lisensi melekat
   pada paket. Hitung ulang independen (parser awk berbeda) mengonfirmasi
-  1411 / 240 / 1540.
+  1411 / 240 / 1540 (2cd58757); hitung ulang parser yang sama atas
+  trunk 296acbee memberi 1411 / 240 / 1540 sebelum F06 dan
+  1394 / 240 / 1523 sesudah F06 (lihat amandemen di bawah).
+- Amandemen F06 (G-F2-6 W9-A, 2 Des 2026, trunk 296acbee): 10 dependensi
+  langsung dihapus dari `package.json` root; 17 entri hilang dari
+  lockfile root (6 paket langsung yang lenyap sepenuhnya +
+  11 dependensi transitif eksklusifnya: @antv/hierarchy, atob, css,
+  culori, decode-uri-component, flru, measury, round-polygon,
+  source-map-resolve, tinycolor2, y-protocols). 4 paket langsung
+  tetap terpasang sebagai dependensi transitif dan entrinya
+  dipertahankan: @tiptap/extension-bubble-menu dan
+  @tiptap/extension-floating-menu (optionalDependencies
+  @tiptap/react), @tiptap/extension-horizontal-rule (via
+  @tiptap/starter-kit), highlight.js (via lowlight). `shadcn`
+  dipertahankan karena dipakai (`@import "shadcn/tailwind.css"`).
 - Sumber lisensi, urutan: (1) field `license` di `package.json` paket
   terpasang (cocok persis nama@versi, tanpa tebakan); (2) metadata registri
   npm per nama@versi persis, hanya untuk paket yang tidak teridentifikasi
   dari instalasi ditambah paket ber-flag (193 kueri); (3) teks berkas
   LICENSE paket terpasang untuk 4 paket yang field-nya kosong di kedua
   sumber (lihat bagian 5). `pnpm-lock.yaml` v9 tidak memuat info lisensi.
-- Hasil: 1540 dari 1540 teridentifikasi (100 persen); 0 konflik
+- Hasil: 1523 dari 1523 teridentifikasi (100 persen); 0 konflik
   root-vs-server, 0 konflik registri-vs-instalasi, 0 paket terpasang di
   luar lockfile. Skrip dan output mentah disimpan di luar repo (evidence
   perencanaan gelombang 5, slot W5-LICENSE r14); berkas ini adalah
@@ -47,7 +61,7 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 
 | Lisensi (verbatim) | Jumlah |
 | --- | ---: |
-| MIT | 1305 |
+| MIT | 1289 |
 | ISC | 71 |
 | Apache-2.0 | 49 |
 | BSD-3-Clause | 24 |
@@ -63,14 +77,13 @@ paling mudah ditemukan di samping `LICENSE` saat conveyance.
 | CC0-1.0 | 2 |
 | Apache-2.0 AND LGPL-3.0-or-later AND MIT | 1 |
 | Python-2.0 | 1 |
-| (MIT OR Apache-2.0) | 1 |
 | (MPL-2.0 OR Apache-2.0) | 1 |
 | EPL-2.0 OR GPL-3.0-or-later | 1 |
 | 0BSD | 1 |
 | (MIT OR CC0-1.0) | 1 |
 | MIT AND ISC | 1 |
 
-Total: 1540 paket.
+Total: 1523 paket.
 
 ## 3. Kategori kompatibilitas
 
@@ -86,12 +99,12 @@ peninjau/koordinator. Tidak ada paket berkategori BLOKIR pada trunk ini.
 
 | Kategori | Jumlah |
 | --- | ---: |
-| PERMISIF | 1512 |
+| PERMISIF | 1495 |
 | TINJAU_LGPL | 13 |
 | TINJAU_COPYLEFT_LEMAH | 13 |
 | TINJAU_DWI_LISENSI | 2 |
 
-Per asal lockfile: hanya root 1300, hanya server 129, kedua lockfile 111.
+Per asal lockfile: hanya root 1283, hanya server 129, kedua lockfile 111.
 
 ## 4. Catatan peninjauan (28 paket)
 
@@ -258,8 +271,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | --- | --- | --- | --- | --- | --- | --- |
 | @alloc/quick-lru | 5.2.0 | MIT | PERMISIF | root | node_modules |  |
 | @antfu/install-pkg | 1.1.0 | MIT | PERMISIF | root | node_modules |  |
-| @antv/hierarchy | 0.7.1 | MIT | PERMISIF | root | node_modules |  |
-| @antv/infographic | 0.2.7 | MIT | PERMISIF | root | node_modules |  |
 | @babel/code-frame | 7.29.7 | MIT | PERMISIF | root | node_modules |  |
 | @babel/compat-data | 7.29.7 | MIT | PERMISIF | root | node_modules |  |
 | @babel/core | 7.29.7 | MIT | PERMISIF | root | node_modules |  |
@@ -679,9 +690,7 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @tiptap/extension-character-count | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-code | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-code-block | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
-| @tiptap/extension-collaboration | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-document | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
-| @tiptap/extension-drag-handle | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-dropcursor | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-floating-menu | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/extension-gapcursor | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
@@ -716,7 +725,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | @tiptap/react | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/starter-kit | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
 | @tiptap/suggestion | 3.19.0 | MIT | PERMISIF | root | node_modules |  |
-| @tiptap/y-tiptap | 3.0.2 | MIT | PERMISIF | root | node_modules |  |
 | @ts-morph/common | 0.27.0 | MIT | PERMISIF | root | node_modules |  |
 | @ts-morph/common | 0.29.0 | MIT | PERMISIF | root | node_modules |  |
 | @tybys/wasm-util | 0.10.0 | MIT | PERMISIF | root | registry |  |
@@ -855,7 +863,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | ast-types-flow | 0.0.8 | MIT | PERMISIF | root | node_modules |  |
 | async-function | 1.0.0 | MIT | PERMISIF | root | node_modules |  |
 | asynckit | 0.4.0 | MIT | PERMISIF | root | node_modules |  |
-| atob | 2.1.2 | (MIT OR Apache-2.0) | PERMISIF | root | node_modules |  |
 | atomic-sleep | 1.0.0 | MIT | PERMISIF | server | node_modules |  |
 | atomically | 1.7.0 | MIT | PERMISIF | root | node_modules |  |
 | available-typed-arrays | 1.0.7 | MIT | PERMISIF | root | node_modules |  |
@@ -934,13 +941,11 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | cross-env | 10.1.0 | MIT | PERMISIF | server | node_modules |  |
 | cross-spawn | 7.0.6 | MIT | PERMISIF | root+server | node_modules |  |
 | crypto-js | 4.2.0 | MIT | PERMISIF | root | node_modules |  |
-| css | 3.0.0 | MIT | PERMISIF | root | node_modules |  |
 | css-in-js-utils | 3.1.0 | MIT | PERMISIF | root | node_modules |  |
 | css-tree | 1.1.3 | MIT | PERMISIF | root | node_modules |  |
 | cssesc | 3.0.0 | MIT | PERMISIF | root | node_modules |  |
 | csstype | 3.1.3 | MIT | PERMISIF | root | node_modules |  |
 | csstype | 3.2.3 | MIT | PERMISIF | root | node_modules |  |
-| culori | 4.0.2 | MIT | PERMISIF | root | node_modules |  |
 | cytoscape | 3.33.1 | MIT | PERMISIF | root | node_modules |  |
 | cytoscape-cose-bilkent | 4.1.0 | MIT | PERMISIF | root | node_modules |  |
 | cytoscape-fcose | 2.2.0 | MIT | PERMISIF | root | node_modules |  |
@@ -994,7 +999,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | decimal.js | 10.6.0 | MIT | PERMISIF | root | node_modules |  |
 | decimal.js-light | 2.5.1 | MIT | PERMISIF | root | node_modules |  |
 | decode-named-character-reference | 1.3.0 | MIT | PERMISIF | root | node_modules |  |
-| decode-uri-component | 0.2.2 | MIT | PERMISIF | root | node_modules |  |
 | dedent | 1.7.2 | MIT | PERMISIF | root | node_modules |  |
 | deep-eql | 5.0.2 | MIT | PERMISIF | root+server | node_modules |  |
 | deep-is | 0.1.4 | MIT | PERMISIF | root | node_modules |  |
@@ -1114,7 +1118,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | find-up | 5.0.0 | MIT | PERMISIF | root | node_modules |  |
 | flat-cache | 3.2.0 | MIT | PERMISIF | root | node_modules |  |
 | flatted | 3.3.3 | ISC | PERMISIF | root | node_modules |  |
-| flru | 1.0.2 | MIT | PERMISIF | root | node_modules |  |
 | for-each | 0.3.5 | MIT | PERMISIF | root | node_modules |  |
 | form-data | 4.0.4 | MIT | PERMISIF | root | node_modules |  |
 | form-data-encoder | 1.7.2 | MIT | PERMISIF | root | node_modules |  |
@@ -1173,7 +1176,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | hastscript | 9.0.1 | MIT | PERMISIF | root | node_modules |  |
 | highlight.js | 11.11.1 | BSD-3-Clause | PERMISIF | root | node_modules |  |
 | hono | 4.12.30 | MIT | PERMISIF | root | node_modules |  |
-| hotkeys-js | 3.13.15 | MIT | PERMISIF | root | node_modules |  |
 | html-to-image | 1.11.13 | MIT | PERMISIF | root | node_modules |  |
 | html-url-attributes | 3.0.1 | MIT | PERMISIF | root | node_modules |  |
 | html-void-elements | 3.0.0 | MIT | PERMISIF | root | node_modules |  |
@@ -1305,7 +1307,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | linkifyjs | 4.3.2 | MIT | PERMISIF | root | node_modules |  |
 | locate-path | 3.0.0 | MIT | PERMISIF | root | node_modules |  |
 | locate-path | 6.0.0 | MIT | PERMISIF | root | node_modules |  |
-| lodash | 4.17.21 | MIT | PERMISIF | root | node_modules |  |
 | lodash-es | 4.17.21 | MIT | PERMISIF | root | node_modules |  |
 | lodash.debounce | 4.0.8 | MIT | PERMISIF | root | node_modules |  |
 | lodash.merge | 4.6.2 | MIT | PERMISIF | root | node_modules |  |
@@ -1343,7 +1344,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | mdast-util-to-string | 4.0.0 | MIT | PERMISIF | root | node_modules |  |
 | mdn-data | 2.0.14 | CC0-1.0 | PERMISIF | root | node_modules |  |
 | mdurl | 2.0.0 | MIT | PERMISIF | root | node_modules |  |
-| measury | 0.1.4 | MIT | PERMISIF | root | node_modules |  |
 | media-typer | 1.1.0 | MIT | PERMISIF | root | node_modules |  |
 | merge-descriptors | 2.0.0 | MIT | PERMISIF | root | node_modules |  |
 | merge-stream | 2.0.0 | MIT | PERMISIF | root | node_modules |  |
@@ -1586,7 +1586,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | rollup | 4.68.3 | MIT | PERMISIF | root+server | node_modules |  |
 | rope-sequence | 1.3.4 | MIT | PERMISIF | root | node_modules |  |
 | roughjs | 4.6.6 | MIT | PERMISIF | root | node_modules |  |
-| round-polygon | 0.6.7 | MIT | PERMISIF | root | node_modules |  |
 | router | 2.2.0 | MIT | PERMISIF | root | node_modules |  |
 | rtl-css-js | 1.16.1 | MIT | PERMISIF | root | node_modules |  |
 | run-applescript | 7.1.0 | MIT | PERMISIF | root | node_modules |  |
@@ -1635,7 +1634,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | source-map | 0.6.1 | BSD-3-Clause | PERMISIF | root+server | node_modules |  |
 | source-map-js | 1.2.1 | BSD-3-Clause | PERMISIF | root | node_modules |  |
 | source-map-js | 1.2.2 | BSD-3-Clause | PERMISIF | server | node_modules |  |
-| source-map-resolve | 0.6.0 | MIT | PERMISIF | root | node_modules |  |
 | source-map-support | 0.5.21 | MIT | PERMISIF | server | node_modules |  |
 | space-separated-tokens | 2.0.2 | MIT | PERMISIF | root | node_modules |  |
 | split2 | 4.2.0 | ISC | PERMISIF | server | node_modules |  |
@@ -1684,7 +1682,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | throttle-debounce | 3.0.1 | MIT | PERMISIF | root | node_modules |  |
 | tiny-invariant | 1.3.3 | MIT | PERMISIF | root | node_modules |  |
 | tinybench | 2.9.0 | MIT | PERMISIF | root+server | node_modules |  |
-| tinycolor2 | 1.6.0 | MIT | PERMISIF | root | node_modules |  |
 | tinyexec | 0.3.2 | MIT | PERMISIF | root+server | node_modules |  |
 | tinyexec | 1.0.2 | MIT | PERMISIF | root | node_modules |  |
 | tinyglobby | 0.2.14 | MIT | PERMISIF | root | node_modules |  |
@@ -1783,7 +1780,6 @@ tinjauan dan adendum; baris lain memakai definisi kategori di bagian 3.
 | wrappy | 1.0.2 | ISC | PERMISIF | root | node_modules |  |
 | wsl-utils | 0.3.1 | MIT | PERMISIF | root | node_modules |  |
 | xtend | 4.0.2 | MIT | PERMISIF | server | node_modules |  |
-| y-protocols | 1.0.7 | MIT | PERMISIF | root | node_modules |  |
 | yallist | 3.1.1 | ISC | PERMISIF | root | node_modules |  |
 | yaml | 2.8.0 | ISC | PERMISIF | root | node_modules |  |
 | yjs | 13.6.31 | MIT | PERMISIF | root | node_modules |  |

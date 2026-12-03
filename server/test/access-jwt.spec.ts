@@ -36,10 +36,12 @@ import { ApiError } from '../src/plugins/envelope.js';
 import {
   createCfAccessPreHandler,
   createCfAccessVerifier,
+  defaultFetchJwks,
   disabledCfAccessConfig,
   expectedIssuer,
   isValidTeamDomain,
   jwksUrl,
+  JWKS_FETCH_TIMEOUT_MS,
   readCfAccessJwtHeader,
   resolveCfAccessConfig,
   getCfAccessPrincipal,
@@ -364,6 +366,54 @@ describe('Cloudflare Access JWT verification', () => {
       harness.clock.nowMs += 61_000;
       expect((await harness.verifier.verify(token)).ok).toBe(true);
       expect(harness.fetches).toHaveLength(2);
+    });
+
+    it('shares one in-flight JWKS fetch across concurrent verifications (DA28-08)', async () => {
+      const key = makeKey('key-1');
+      let calls = 0;
+      let resolveFetch!: (doc: unknown) => void;
+      const fetchGate = new Promise<unknown>((resolve) => {
+        resolveFetch = resolve;
+      });
+      const verifier = createCfAccessVerifier(enabledConfig({ jwksCacheTtlSeconds: 60 }), {
+        clock: () => NOW_MS,
+        fetchJwks: async () => {
+          calls += 1;
+          return fetchGate;
+        },
+      });
+      const token = signToken(key.privateKey, { alg: 'RS256', kid: 'key-1' }, validPayload());
+      const pending = Array.from({ length: 5 }, () => verifier.verify(token));
+      // Let all five verifications reach the shared fetch before resolving it.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(calls).toBe(1);
+      resolveFetch({ keys: [key.jwk] });
+      const results = await Promise.all(pending);
+      expect(results.every((result) => result.ok)).toBe(true);
+      expect(calls).toBe(1);
+    });
+
+    it('fails fast when the JWKS endpoint hangs (DA28-08)', async () => {
+      expect(JWKS_FETCH_TIMEOUT_MS).toBe(5000);
+      const originalFetch = globalThis.fetch;
+      let seenSignal: AbortSignal | undefined;
+      globalThis.fetch = ((url: string, init?: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          seenSignal = init?.signal;
+          init?.signal?.addEventListener('abort', () => {
+            reject(init.signal?.reason ?? new Error('aborted'));
+          });
+        })) as typeof fetch;
+      try {
+        const started = Date.now();
+        await expect(
+          defaultFetchJwks('https://team.cloudflareaccess.com/cdn-cgi/access/certs', 10),
+        ).rejects.toThrow();
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(seenSignal?.aborted).toBe(true);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
     });
   });
 
