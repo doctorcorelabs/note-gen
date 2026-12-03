@@ -78,10 +78,6 @@ export function supportsCloudFolderWorkspace(config: CloudFolderConfig): boolean
   return isOneDriveConfig(config) || (platform.os.platform() === 'android' && config.path.startsWith('content://'))
 }
 
-export async function getICloudSyncFolder(): Promise<string> {
-  return platform.invoke.invoke<string>('get_icloud_sync_folder')
-}
-
 export async function pickIOSSyncFolder(): Promise<IOSFolderAccess | null> {
   return platform.invoke.invoke<IOSFolderAccess | null>('pick_ios_sync_folder')
 }
@@ -138,40 +134,6 @@ export async function restoreIOSWorkspaceFolderAccess(path: string): Promise<IOS
   })
   await store.save()
   return restoredAccess
-}
-
-export async function restoreSavedIOSFolderAccess(): Promise<void> {
-  const store = await platform.store.load('store.json')
-  const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-  const workspaceAccess = await store.get<IOSFolderAccess>(IOS_WORKSPACE_FOLDER_ACCESS_KEY)
-  let changed = false
-
-  if (workspaceAccess?.bookmarkBase64) {
-    const restoredWorkspace = await restoreIOSSyncFolder(workspaceAccess.bookmarkBase64)
-    await store.set(IOS_WORKSPACE_FOLDER_ACCESS_KEY, restoredWorkspace)
-    const workspaceAccessHistory = await store.get<Record<string, IOSFolderAccess>>(IOS_WORKSPACE_FOLDER_ACCESS_HISTORY_KEY) ?? {}
-    await store.set(IOS_WORKSPACE_FOLDER_ACCESS_HISTORY_KEY, {
-      ...workspaceAccessHistory,
-      [restoredWorkspace.path]: restoredWorkspace,
-    })
-    const { waitForLocalMcpWorkspaceWrites } = await import('@/lib/local-mcp/workspace-guard')
-    await waitForLocalMcpWorkspaceWrites()
-    await store.set('workspacePath', restoredWorkspace.path)
-    changed = true
-  }
-
-  if (config?.bookmarkBase64) {
-    const restoredConfig = await restoreIOSSyncFolder(config.bookmarkBase64)
-    await store.set('cloudFolderSyncConfig', {
-      ...config,
-      path: restoredConfig.path,
-      bookmarkBase64: restoredConfig.bookmarkBase64,
-      displayName: restoredConfig.displayName,
-    } satisfies CloudFolderConfig)
-    changed = true
-  }
-
-  if (changed) await store.save()
 }
 
 function requirePath(config: CloudFolderConfig): string {

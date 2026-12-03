@@ -95,7 +95,7 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
   }, [initialized, installed, locale])
 
   return (
-    <SettingType id="plugins" title={t('title')} desc={t('desc')} icon={<Blocks />}>
+    <SettingType id="plugins" title={t('title')} desc={mobile ? t('descMobile') : t('desc')} icon={<Blocks />}>
       {initializationError ? (
         <Alert variant="destructive">
           <CircleAlert />

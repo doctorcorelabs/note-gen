@@ -335,6 +335,74 @@ describe("resolveRedirectTarget", () => {
       storeUpdate: null,
     });
   });
+
+  it("selects the mobile shell for a narrow viewport even when the UA is desktop", () => {
+    assert.deepEqual(resolveRedirectTarget(undefined, false, { viewportWidth: 360 }), {
+      target: "/mobile/chat",
+      storeUpdate: null,
+    });
+  });
+
+  it("keeps the desktop shell at exactly 768px (the F11 breakpoint is below 768)", () => {
+    assert.deepEqual(resolveRedirectTarget(undefined, false, { viewportWidth: 768 }), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("keeps the desktop shell for a wide viewport", () => {
+    assert.deepEqual(resolveRedirectTarget(undefined, false, { viewportWidth: 1024 }), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("lets an explicit desktop preference beat a narrow viewport", () => {
+    assert.deepEqual(
+      resolveRedirectTarget(undefined, false, { viewportWidth: 360, shellPreference: "desktop" }),
+      { target: "/core/main", storeUpdate: null },
+    );
+  });
+
+  it("lets an explicit mobile preference beat a wide viewport", () => {
+    assert.deepEqual(
+      resolveRedirectTarget(undefined, false, { viewportWidth: 1024, shellPreference: "mobile" }),
+      { target: "/mobile/chat", storeUpdate: null },
+    );
+  });
+
+  it("lets the viewport beat the UA signal in both directions", () => {
+    assert.deepEqual(resolveRedirectTarget("/mobile/chat", false, { viewportWidth: 360 }), {
+      target: "/mobile/chat",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/mobile/chat", true, { viewportWidth: 1024 }), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("falls back to the UA signal when neither preference nor viewport is known", () => {
+    assert.deepEqual(resolveRedirectTarget(undefined, true), {
+      target: "/mobile/chat",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget(undefined, false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("rewrites a stored knowledge path to the branch home the new inputs select", () => {
+    assert.deepEqual(
+      resolveRedirectTarget("/core/knowledge/abc", false, { viewportWidth: 360 }),
+      { target: "/mobile/chat", storeUpdate: "/mobile/chat" },
+    );
+    assert.deepEqual(
+      resolveRedirectTarget("/mobile/knowledge/abc", false, { viewportWidth: 1024 }),
+      { target: "/core/main", storeUpdate: "/core/main" },
+    );
+  });
 });
 
 describe("boot timeout budgets", () => {

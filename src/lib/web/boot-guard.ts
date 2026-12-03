@@ -163,6 +163,10 @@ export async function defaultHealthFetch(path: string, signal: AbortSignal): Pro
 
 export interface BootStoreSnapshot {
   currentPage: string | undefined;
+  // DA-12-16 (F11): explicit shell preference, stored under the
+  // `shellPreference` key in store.json. No settings UI writes this
+  // key yet; when present it wins over viewport width and UA.
+  shellPreference?: ShellPreference | null;
   persistCurrentPage: (value: string) => Promise<void>;
 }
 
@@ -177,6 +181,8 @@ export interface BootGuardDeps {
   loadStore: BootStoreLoader;
   /** Mobile detection, supplied by the page (upstream isMobileDevice). */
   isMobileDevice: () => boolean;
+  /** Viewport width in CSS pixels (window.innerWidth), supplied by the page. */
+  viewportWidth?: number;
   /** Optional online probe (navigator.onLine). Absent means "assume online". */
   isOnline?: () => boolean;
   /** Total attempt budget. Defaults to BOOT_GUARD_TIMEOUT_MS. */
@@ -252,20 +258,43 @@ function sanitizeRedirectTarget(target: string, fallback: string): string {
  *   mobile path goes to /core/main; anything else is kept, defaulting
  *   to /core/main when nothing is stored.
  *
+ * DA-12-16 (F11): which branch counts as "mobile" is no longer
+ * decided by the UA-based isMobile alone. Precedence: an explicit
+ * shellPreference ('mobile' or 'desktop') wins; otherwise a
+ * viewport narrower than 768px selects the mobile shell; the
+ * UA-based isMobile is only the fallback when neither is known.
+ *
  * Returns the navigation target plus the value to persist, or null
  * when no rewrite happened and nothing needs persisting.
  */
+export type ShellPreference = "mobile" | "desktop";
+
+export interface ResolveRedirectOptions {
+  /** Viewport width in CSS pixels (window.innerWidth). Below 768 selects the mobile shell. */
+  viewportWidth?: number;
+  /** Explicit user shell preference. Wins over viewport width and UA. */
+  shellPreference?: ShellPreference | null;
+}
+
 export function resolveRedirectTarget(
   currentPage: string | undefined | null,
   isMobile: boolean,
+  options: ResolveRedirectOptions = {},
 ): { target: string; storeUpdate: string | null } {
+  const useMobile = options.shellPreference === "mobile"
+    ? true
+    : options.shellPreference === "desktop"
+      ? false
+      : options.viewportWidth !== undefined
+        ? options.viewportWidth < 768
+        : isMobile;
   let page: string | undefined = currentPage ?? undefined;
   let storeUpdate: string | null = null;
   if (page?.startsWith("/core/knowledge") || page?.startsWith("/mobile/knowledge")) {
-    page = isMobile ? "/mobile/chat" : "/core/main";
+    page = useMobile ? "/mobile/chat" : "/core/main";
     storeUpdate = page;
   }
-  if (isMobile) {
+  if (useMobile) {
     const target = page?.includes("/mobile") ? page || "/mobile/chat" : "/mobile/chat";
     return { target: sanitizeRedirectTarget(target, "/mobile/chat"), storeUpdate };
   }
@@ -531,6 +560,10 @@ export async function runBootGuard(
     const { target, storeUpdate } = resolveRedirectTarget(
       snapshot.currentPage,
       deps.isMobileDevice(),
+      {
+        viewportWidth: deps.viewportWidth,
+        shellPreference: snapshot.shellPreference ?? null,
+      },
     );
     if (storeUpdate !== null) {
       try {

@@ -181,14 +181,11 @@ export default function RootLayout({
           import('@/lib/mcp/init'),
           import('@/lib/sync/sync-push-queue'),
         ])
-        if (platform.os.platform() === 'ios') {
-          try {
-            const { restoreSavedIOSFolderAccess } = await import('@/lib/sync/cloud-folder')
-            await restoreSavedIOSFolderAccess()
-          } catch (error) {
-            console.error('Failed to restore the iOS cloud folder authorization:', error)
-          }
-        }
+        // DA-12-16 (F11): the iOS folder-access restore at startup
+        // (restoreSavedIOSFolderAccess) is deleted with the
+        // iOS/Android sync panels. Workspace folder access is still
+        // restored on demand by setting-workspace.tsx when the
+        // workspace is switched.
         await initSettingData()
         getSyncPushQueue()
         initMainHosting()

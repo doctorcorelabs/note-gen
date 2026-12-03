@@ -19,8 +19,7 @@ import { PlatformSwitchProgress } from '@/app/core/setting/sync/components/platf
 import { WorkspaceRepoMapping } from '@/app/core/setting/sync/components/workspace-repo-mapping'
 import { DataSyncOverview } from '@/app/core/setting/sync/components/data-sync-overview'
 import { MobileSelectDrawer } from '@/app/mobile/components/mobile-select-drawer'
-import { OneDriveCloudFolderSync } from '@/app/mobile/setting/pages/sync/android-cloud-folder-sync'
-import { ICloudFolderSync } from '@/app/mobile/setting/pages/sync/ios-cloud-folder-sync'
+import { CloudFolderSync } from '@/app/core/setting/sync/cloud-folder-sync'
 import { RecordSyncStatusBanner } from '@/components/record-sync-status-banner'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Switch } from '@/components/ui/switch'
@@ -28,18 +27,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { RepoNames, SyncStateEnum } from '@/lib/sync/github.types'
 import { hasConfiguredSelfHostedSync } from '@/lib/diagnostics/self-hosted'
 import { checkSyncProviderStatus } from '@/lib/sync/provider-status'
+import { supportsCloudFolderWorkspace } from '@/lib/sync/cloud-folder'
 import type { SyncRepoPlatform, WorkspaceSyncRepos } from '@/lib/sync/workspace-repos'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
 import { SYNC_PLATFORMS, SYNC_PLATFORM_INFO, SyncPlatform, type CloudFolderConfig } from '@/types/sync'
 
-type MobileSyncPlatform = SyncPlatform | 'iCloud' | 'oneDrive'
-
-function toSyncPlatform(platformName: MobileSyncPlatform): SyncPlatform {
-  return platformName === 'iCloud' || platformName === 'oneDrive' ? 'cloudFolder' : platformName
-}
-
-function isRepoSyncPlatform(platformName: MobileSyncPlatform): platformName is SyncRepoPlatform {
+function isRepoSyncPlatform(platformName: SyncPlatform): platformName is SyncRepoPlatform {
   return platformName === 'github'
     || platformName === 'gitee'
     || platformName === 'gitlab'
@@ -49,9 +43,6 @@ function isRepoSyncPlatform(platformName: MobileSyncPlatform): platformName is S
 function SyncPage() {
   const t = useTranslations()
   const settingsReady = useSettingsHydrationStore(state => state.status === 'ready')
-  const currentPlatform = platform.os.platform()
-  const isIOS = currentPlatform === 'ios'
-  const isAndroid = currentPlatform === 'android'
   const {
     primaryBackupMethod,
     autoSync,
@@ -86,9 +77,9 @@ function SyncPage() {
     providerChecks,
   } = useSyncStore()
 
-  const [tab, setTab] = useState<MobileSyncPlatform>(primaryBackupMethod)
+  const [tab, setTab] = useState<SyncPlatform>(primaryBackupMethod)
   const [isLoading, setIsLoading] = useState(true)
-  const [activeCloudFolderProvider, setActiveCloudFolderProvider] = useState<'folder' | 'oneDrive' | null>(null)
+  const [cloudFolderConfig, setCloudFolderConfig] = useState<CloudFolderConfig | null>(null)
   const [workspaceRepos, setWorkspaceRepos] = useState<Record<string, WorkspaceSyncRepos>>({})
   const [hasSelfHostedConfiguration, setHasSelfHostedConfiguration] = useState(false)
   const selectedTabRef = useRef(tab)
@@ -102,11 +93,11 @@ function SyncPage() {
         || hasSelfHostedConfiguration)),
     [developerMode, hasSelfHostedConfiguration, primaryBackupMethod],
   )
-  const availablePlatforms: MobileSyncPlatform[] = isIOS
-    ? [...standardPlatforms, 'iCloud', 'oneDrive']
-    : isAndroid
-      ? [...standardPlatforms, 'oneDrive']
-      : standardPlatforms
+  // DA-12-16: the iOS/Android cloud-folder panels are gone. The
+  // generic cloudFolder panel (shared with desktop) replaces the
+  // iCloud/oneDrive tabs on every mobile platform; platform.os
+  // is no longer consulted here.
+  const availablePlatforms: SyncPlatform[] = [...standardPlatforms, 'cloudFolder']
 
   useEffect(() => {
     let cancelled = false
@@ -164,22 +155,9 @@ function SyncPage() {
         await restorePlatformSwitchRecovery()
         const store = await platform.store.load('store.json')
         const savedMethod = await store.get<SyncPlatform>('primaryBackupMethod')
-        const cloudFolderConfig = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-        setActiveCloudFolderProvider(
-          cloudFolderConfig?.path
-            ? cloudFolderConfig.provider === 'oneDrive' ? 'oneDrive' : 'folder'
-            : null,
-        )
+        setCloudFolderConfig(await store.get<CloudFolderConfig>('cloudFolderSyncConfig') ?? null)
         if (savedMethod) {
-          const selected = usePlatformSwitchStore.getState().platform || savedMethod
-          const nextTab: MobileSyncPlatform = selected !== 'cloudFolder'
-            ? selected
-            : isIOS
-              ? cloudFolderConfig?.provider === 'oneDrive' ? 'oneDrive' : 'iCloud'
-              : isAndroid
-                ? 'oneDrive'
-                : 'github'
-          setTab(nextTab)
+          setTab(usePlatformSwitchStore.getState().platform || savedMethod)
         }
       } catch (error) {
         console.error('Failed to load primary backup method:', error)
@@ -189,15 +167,18 @@ function SyncPage() {
     }
 
     void loadPrimaryBackupMethod()
-  }, [isAndroid, isIOS])
+  }, [])
 
-  const selectedSyncPlatform = toSyncPlatform(tab)
+  const selectedSyncPlatform = tab
 
   useEffect(() => {
     if (!settingsReady || isLoading || selectedSyncPlatform === 'local') return
-    // The iCloud and OneDrive panels restore and check their own matching
-    // provider. A generic cloud-folder check could probe the other service.
-    if (selectedSyncPlatform === 'cloudFolder') return
+    // DA-12-16: the iOS/Android panels used to restore and check
+    // their own matching provider, so this effect skipped the
+    // cloudFolder check. The generic CloudFolderSync panel only
+    // tests the connection when a folder is picked, not on mount,
+    // so the generic cloudFolder check runs here: it tests exactly
+    // the saved cloudFolderSyncConfig.
     let active = true
     const isActive = () => active
       && selectedTabRef.current === tab
@@ -212,7 +193,17 @@ function SyncPage() {
   const currentSyncState = getCurrentSyncState(selectedSyncPlatform)
   const isFileAutoSyncDisabled = currentSyncState !== SyncStateEnum.success
   const isCloudFolderTab = selectedSyncPlatform === 'cloudFolder'
-  const supportsCloudFolderFileSync = tab === 'oneDrive'
+  // DA-12-16: the old page enabled file auto-sync on the oneDrive
+  // tab and disabled it on the iCloud tab. The unified tab keeps
+  // that behavior through the same gate the sync engine uses
+  // (supportsCloudFolderWorkspace): OneDrive configs work
+  // everywhere, folder configs only on Android (content://). The
+  // config is read once at page load; changing the folder inside
+  // the panel refreshes this flag on the next visit, while the
+  // engine itself always reads the live config.
+  const supportsCloudFolderFileSync = cloudFolderConfig
+    ? supportsCloudFolderWorkspace(cloudFolderConfig)
+    : false
 
   function getCurrentSyncState(platform: SyncPlatform) {
     if (providerChecks[platform] === 'checking') return SyncStateEnum.checking
@@ -232,11 +223,7 @@ function SyncPage() {
       case 'webdav':
         return webdavConnected ? SyncStateEnum.success : SyncStateEnum.fail
       case 'cloudFolder':
-        return cloudFolderConnected
-          && ((tab === 'oneDrive' && activeCloudFolderProvider === 'oneDrive')
-            || (tab === 'iCloud' && activeCloudFolderProvider === 'folder'))
-          ? SyncStateEnum.success
-          : SyncStateEnum.fail
+        return cloudFolderConnected ? SyncStateEnum.success : SyncStateEnum.fail
       case 'selfHosted':
         return selfHostedConnected ? SyncStateEnum.success : SyncStateEnum.fail
       default:
@@ -244,16 +231,15 @@ function SyncPage() {
     }
   }
 
-  function getProviderLabel(platform: MobileSyncPlatform) {
+  function getProviderLabel(platform: SyncPlatform) {
     if (platform === 'local') return t('settings.sync.local.title')
-    if (platform === 'iCloud') return t('settings.sync.iCloud.title')
-    if (platform === 'oneDrive' || platform === 'cloudFolder') return t('settings.sync.oneDrive.title')
+    if (platform === 'cloudFolder') return t('settings.sync.cloudFolder.title')
     if (platform === 'selfHosted') return t('settings.sync.selfHosted.title')
     return SYNC_PLATFORM_INFO[platform].name
   }
 
   function handleTabChange(value: string) {
-    const nextTab = value as MobileSyncPlatform
+    const nextTab = value as SyncPlatform
     setTab(nextTab)
   }
 
@@ -294,15 +280,8 @@ function SyncPage() {
         return <WebDAVSync />
       case 'selfHosted':
         return <SelfHostedSync />
-      case 'iCloud':
-        return isIOS
-          ? <ICloudFolderSync onActiveProviderChange={setActiveCloudFolderProvider} />
-          : <GithubSync />
-      case 'oneDrive':
       case 'cloudFolder':
-        return isIOS || isAndroid
-          ? <OneDriveCloudFolderSync onActiveProviderChange={setActiveCloudFolderProvider} />
-          : <GithubSync />
+        return <CloudFolderSync />
       default:
         return <GithubSync />
     }

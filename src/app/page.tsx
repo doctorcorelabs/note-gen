@@ -126,8 +126,12 @@ export default function Home() {
           loadStore: async () => {
             const store = await platform.store.load('store.json')
             const currentPage = await store.get<string>('currentPage')
+            const shellPreference = await store.get<string>('shellPreference')
             return {
               currentPage: currentPage ?? undefined,
+              // DA-12-16 (F11): only 'mobile'/'desktop' count as a
+              // preference; any other stored value is ignored.
+              shellPreference: shellPreference === 'mobile' || shellPreference === 'desktop' ? shellPreference : null,
               persistCurrentPage: async (value: string) => {
                 await store.set('currentPage', value)
                 await store.save()
@@ -135,6 +139,7 @@ export default function Home() {
             }
           },
           isMobileDevice: () => isMobileDevice(),
+          viewportWidth: typeof window === 'undefined' ? undefined : window.innerWidth,
           isOnline: () => (typeof navigator === 'undefined' ? true : navigator.onLine),
           onStep: (step) => {
             if (isCurrent()) {
@@ -188,9 +193,14 @@ export default function Home() {
       try {
         const store = await platform.store.load('store.json')
         const currentPage = await store.get<string>('currentPage')
+        const shellPreference = await store.get<string>('shellPreference')
         const { target, storeUpdate } = resolveRedirectTarget(
           currentPage ?? undefined,
           isMobileDevice(),
+          {
+            viewportWidth: typeof window === 'undefined' ? undefined : window.innerWidth,
+            shellPreference: shellPreference === 'mobile' || shellPreference === 'desktop' ? shellPreference : null,
+          },
         )
         if (storeUpdate !== null) {
           await store.set('currentPage', storeUpdate)
