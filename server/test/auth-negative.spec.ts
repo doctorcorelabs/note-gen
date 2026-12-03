@@ -1022,7 +1022,7 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     await app.close();
   });
 
-  it('a bare thrown rate_limited carries no Retry-After: setting the header is the rate-limit middleware job', async () => {
+  it('a bare thrown rate_limited carries the conservative Retry-After from the global handler (DA-03-F14, DA-06-10)', async () => {
     const app = await buildApp({ config: testConfig(), pool: null, version: VERSION });
     app.get(
       '/api/test-throw-limited',
@@ -1034,7 +1034,34 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     const res = await app.inject({ method: 'GET', url: '/api/test-throw-limited' });
     expect(res.statusCode).toBe(429);
     expect(errorOf(res).code).toBe('rate_limited');
-    expect(res.headers['retry-after']).toBeUndefined();
+    // DA-03-F14: the global handler is the only path a thrown 429
+    // has to the wire, so it sets the conservative default (60).
+    // The old pin (no header; the middleware's job) described the
+    // defect this finding fixes: there is no global rate-limit
+    // middleware, and no production caller of ApiError.rateLimited.
+    // DA-06-10: the same default covers every 429 that reaches the
+    // handler without one (kontrak 1.2 item 6); the middleware
+    // still sets its own value where it applies.
+    expect(res.headers['retry-after']).toBe('60');
+    await app.close();
+  });
+
+  it('a bare thrown 503 carries the conservative Retry-After from the global handler (DA-03-F14)', async () => {
+    const app = await buildApp({ config: testConfig(), pool: null, version: VERSION });
+    app.get(
+      '/api/test-throw-unavailable',
+      { config: { requiresAuth: false } },
+      async () => {
+        throw ApiError.serviceUnavailable();
+      },
+    );
+    const res = await app.inject({ method: 'GET', url: '/api/test-throw-unavailable' });
+    expect(res.statusCode).toBe(503);
+    expect(errorOf(res).code).toBe('service_unavailable');
+    // DA-03-F14 proof for the 503 half: desain-auth 6.1 requires
+    // Retry-After on the 503 fail-closed answer for a database
+    // failure, and the global handler is its only path to the wire.
+    expect(res.headers['retry-after']).toBe('60');
     await app.close();
   });
 

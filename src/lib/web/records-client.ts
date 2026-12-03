@@ -150,12 +150,15 @@ export interface UpdateRecordTagsBody {
   force?: boolean;
 }
 
-/** One failed item in a sequential multi-select run. */
+/** One failed item in a sequential multi-select run. DA-06-21: no
+ * message field. The raw wire text must never reach the UI: the
+ * only consumer reports failures with i18n keys (see
+ * reportSequential in web-inbox.tsx), and the code + status are
+ * enough for any branching the UI needs. */
 export interface SequentialFailure {
   id: number;
   code: string | null;
   status: number | null;
-  message: string | null;
 }
 
 export interface SequentialResult {
@@ -168,19 +171,17 @@ export interface SequentialResult {
 function errorFacts(error: unknown): {
   code: string | null;
   status: number | null;
-  message: string | null;
 } {
   if (error instanceof ApiError) {
     return {
       code: error.wireCode ?? error.code,
       status: error.status,
-      message: error.wireMessage ?? error.message,
     };
   }
   if (error instanceof Error) {
-    return { code: null, status: null, message: error.message };
+    return { code: null, status: null };
   }
-  return { code: null, status: null, message: null };
+  return { code: null, status: null };
 }
 
 /** Wire code of an error, for UI branching. Null when not an API error. */

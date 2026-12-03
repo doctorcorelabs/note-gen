@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { normalizeCanonicalUrl, toAbsoluteUrl } from './extract'
 
 const BASE = 'https://example.com/article'
+const FINAL_URL = 'https://example.com/articles/hello'
 
 describe('toAbsoluteUrl (DA21-14)', () => {
   it.each([
@@ -60,6 +61,8 @@ describe('normalizeCanonicalUrl hostname guard (DA21-14 mitigation)', () => {
   it('rejects cross-hostname canonicals and accepts same-hostname ones', () => {
     expect(normalizeCanonicalUrl('https://other.example/x', BASE)).toBeUndefined()
     expect(normalizeCanonicalUrl('https://example.com/x?utm_source=y', BASE)).toBe('https://example.com/x')
+  })
+})
 
 describe('normalizeCanonicalUrl (DA-21-14)', () => {
   it('rejects a plain javascript: URL', () => {
@@ -86,8 +89,5 @@ describe('normalizeCanonicalUrl (DA-21-14)', () => {
     expect(normalizeCanonicalUrl('/articles/he\u0001llo', FINAL_URL)).toBe(
       'https://example.com/articles/hello',
     )
-  })
-})
-
   })
 })

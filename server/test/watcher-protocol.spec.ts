@@ -297,6 +297,15 @@ describe('control message builders (desain 9.3)', () => {
       message: 'bad json',
     });
     expect(buildError(ERROR_CODE_UNKNOWN_MESSAGE_TYPE, 'nope').code).toBe('unknown_message_type');
+    // DA-06-15: the connection id rides on the error when the
+    // sender knows it, and is omitted otherwise.
+    expect(buildError(ERROR_CODE_MALFORMED_MESSAGE, 'bad json', 'conn-1')).toEqual({
+      type: 'error',
+      code: 'malformed_message',
+      message: 'bad json',
+      connectionId: 'conn-1',
+    });
+    expect(buildError(ERROR_CODE_MALFORMED_MESSAGE, 'bad json')).not.toHaveProperty('connectionId');
     expect(() => buildResyncRequired(-1)).toThrow(/lastSeq/);
     expect(() => buildPong('xx')).toThrow(/serverTime/);
     expect(() => buildError('', 'x')).toThrow(/code/);
@@ -444,6 +453,22 @@ describe('parseClientMessage (desain 9.2/9.3)', () => {
       type: 'subscribe',
       errors: ['unknown client message type: subscribe'],
     });
+  });
+
+  it('caps the echoed type at 64 characters (DA-06-15)', () => {
+    const longType = 'x'.repeat(200);
+    const result = parseClientMessage(JSON.stringify({ type: longType }));
+    expect(result.outcome).toBe('unknown-type');
+    if (result.outcome !== 'unknown-type') {
+      throw new Error('expected unknown-type');
+    }
+    expect(result.type).toBe(longType);
+    expect(result.errors).toEqual([`unknown client message type: ${'x'.repeat(64)}...`]);
+    const exact = parseClientMessage(JSON.stringify({ type: 'y'.repeat(64) }));
+    expect(exact.outcome).toBe('unknown-type');
+    if (exact.outcome === 'unknown-type') {
+      expect(exact.errors).toEqual([`unknown client message type: ${'y'.repeat(64)}`]);
+    }
   });
 });
 

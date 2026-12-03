@@ -23,6 +23,7 @@ import {
   createFirstAccount,
   fetchCurrentAccount,
   isSafeSessionRowId,
+  isValidRecoveryCode,
   isValidSetupPassword,
   isValidTotpCode,
   LOGIN_ENDPOINT,
@@ -31,6 +32,7 @@ import {
   loginWithTotp,
   ME_ENDPOINT,
   normalizeEmail,
+  normalizeRecoveryCode,
   parseAuthMeData,
   parseAuthSessionList,
   parseCurrentAccount,
@@ -238,6 +240,30 @@ describe("getMe and listSessions", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.credentials).toBe("include");
     expect(calls[0]?.headers["X-CSRF-Token"]).toBeUndefined();
+  });
+
+  // DA-01-F19: a successful authenticated GET marks the session
+  // active, so a login page that probed the session does not
+  // leave the status at "unknown".
+  it("marks the session active after a successful getMe", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({ "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())) }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    expect(client.getSessionStatus()).toBe("unknown");
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+  });
+
+  it("marks the session active after a successful listSessions", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/sessions": jsonResponse(200, successEnvelope([sessionEntry()])),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.listSessions();
+    expect(client.getSessionStatus()).toBe("active");
   });
 
   it("throws a local SERVER_ERROR when the 200 body has the wrong shape", async () => {
@@ -505,6 +531,22 @@ describe("revokeSession", () => {
     await client.revokeSession("sess-1", { isCurrent: true });
     expect(client.hasCsrfToken()).toBe(false);
   });
+
+  // DA-01-F19: revoking the current session is a logout, so the
+  // status must reset too, not stay active.
+  it("resets the session status when revoking the current session", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())),
+        "DELETE /api/auth/sessions/sess-1": jsonResponse(200, successEnvelope(null)),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+    await client.revokeSession("sess-1", { isCurrent: true });
+    expect(client.getSessionStatus()).toBe("unknown");
+  });
 });
 
 describe("logout and logoutAll", () => {
@@ -516,6 +558,22 @@ describe("logout and logoutAll", () => {
     await client.ensureCsrfToken();
     await client.logout();
     expect(client.hasCsrfToken()).toBe(false);
+  });
+
+  // DA-01-F19: a successful logout must not leave a stale active
+  // status behind for the next login.
+  it("logout resets the session status to unknown on success", async () => {
+    const { fetchFn } = makeFetch(
+      tableResponder({
+        "GET /api/auth/me": jsonResponse(200, successEnvelope(meData())),
+        "POST /api/auth/logout": jsonResponse(200, successEnvelope(null)),
+      }),
+    );
+    const client = createAuthSessionClient({ fetchFn });
+    await client.getMe();
+    expect(client.getSessionStatus()).toBe("active");
+    await client.logout();
+    expect(client.getSessionStatus()).toBe("unknown");
   });
 
   it("logout treats a 401 as already logged out", async () => {
@@ -725,26 +783,32 @@ describe("parseLoginSuccess", () => {
 
 describe("parseLoginResponse", () => {
   it("reads the 202 challenge shape", () => {
-    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" })).toEqual({
+    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" }, 202)).toEqual({
       outcome: "totp_required",
       challenge: { challengeToken: "challenge-1" },
     });
   });
 
   it("reads the 200 success shape", () => {
-    expect(parseLoginResponse(LOGIN_SUCCESS)).toEqual({
+    expect(parseLoginResponse(LOGIN_SUCCESS, 200)).toEqual({
       outcome: "authenticated",
       session: LOGIN_SUCCESS,
     });
   });
 
   it("rejects a challenge token without the totp step", () => {
-    expect(parseLoginResponse({ challengeToken: "challenge-1" })).toBeNull();
+    expect(parseLoginResponse({ challengeToken: "challenge-1" }, 202)).toBeNull();
   });
 
   it("rejects an empty body", () => {
-    expect(parseLoginResponse({})).toBeNull();
-    expect(parseLoginResponse(null)).toBeNull();
+    expect(parseLoginResponse({}, 200)).toBeNull();
+    expect(parseLoginResponse(null, 200)).toBeNull();
+  });
+
+  it("rejects a challenge body on a 200 and a session body on a 202 (DA-01-F13)", () => {
+    expect(parseLoginResponse({ challengeToken: "challenge-1", step: "totp" }, 200)).toBeNull();
+    expect(parseLoginResponse(LOGIN_SUCCESS, 202)).toBeNull();
+    expect(parseLoginResponse(LOGIN_SUCCESS, null)).toBeNull();
   });
 });
 
@@ -763,19 +827,39 @@ describe("parseSetupResult and parseCurrentAccount", () => {
     expect(parseCurrentAccount(ME_BODY)).toEqual(ME_BODY);
   });
 
-  it("accepts a minimal me shape without session metadata", () => {
+  it("rejects a minimal me shape without session metadata", () => {
+    // The server always returns the full session plus createdAt
+    // (DA-01-F09): a shape without them is not a partial account,
+    // it is a malformed answer, and both parsers must reject it.
     expect(
       parseCurrentAccount({ id: "u", email: "a@b.c", role: "user", totpEnabled: false }),
-    ).toEqual({
-      id: "u",
-      email: "a@b.c",
-      role: "user",
-      totpEnabled: false,
-      createdAt: null,
-      lastLoginAt: null,
-      workspaceId: null,
-      session: null,
-    });
+    ).toBeNull();
+  });
+
+  it("agrees with parseAuthMeData on every shape", () => {
+    // Differential check (G13): the two parsers are one parser
+    // now, so they must accept and reject exactly the same shapes.
+    const shapes: unknown[] = [
+      ME_BODY,
+      { ...ME_BODY, extraField: "ignored" },
+      { id: "u", email: "a@b.c", role: "user", totpEnabled: false },
+      { ...ME_BODY, session: { id: "only" } },
+      { ...ME_BODY, session: null },
+      { ...ME_BODY, role: "root" },
+      { ...ME_BODY, createdAt: 123 },
+      { ...ME_BODY, lastLoginAt: undefined },
+      null,
+      [],
+      "ok",
+    ];
+    for (const shape of shapes) {
+      const current = parseCurrentAccount(shape);
+      const strict = parseAuthMeData(shape);
+      expect(current === null).toBe(strict === null);
+      if (current !== null && strict !== null) {
+        expect(current).toEqual(strict);
+      }
+    }
   });
 
   it("rejects a me body with a malformed session", () => {
@@ -807,6 +891,25 @@ describe("input helpers", () => {
     expect(isValidSetupPassword("x".repeat(128))).toBe(true);
     expect(isValidSetupPassword("x".repeat(129))).toBe(false);
   });
+
+  it("counts password length in code points and rejects NUL", () => {
+    // 65 astral characters are 130 UTF-16 units but 65 code
+    // points: valid here, exactly like the server shape check.
+    // A UTF-16 count would wrongly reject this password.
+    expect(isValidSetupPassword("😀".repeat(65))).toBe(true);
+    // 129 astral characters are 129 code points: too long.
+    expect(isValidSetupPassword("😀".repeat(129))).toBe(false);
+    expect(isValidSetupPassword("twelve-chars\0")).toBe(false);
+    expect(isValidSetupPassword("has\0nul-twelve")).toBe(false);
+  });
+
+  it("normalizes recovery codes and checks the 16-character shape", () => {
+    expect(normalizeRecoveryCode("  ABCD-1234-EFGH-5678 ")).toBe("abcd1234efgh5678");
+    expect(isValidRecoveryCode("abcd-1234-efgh-5678")).toBe(true);
+    expect(isValidRecoveryCode("ABCD1234EFGH5678")).toBe(true);
+    expect(isValidRecoveryCode("abcd-1234")).toBe(false);
+    expect(isValidRecoveryCode("")).toBe(false);
+  });
 });
 
 describe("resolvePostLoginTarget", () => {
@@ -831,6 +934,21 @@ describe("resolvePostLoginTarget", () => {
     expect(resolvePostLoginTarget("/login?next=/core/main")).toBe("/");
     expect(resolvePostLoginTarget("/setup")).toBe("/");
     expect(resolvePostLoginTarget("/setup#top")).toBe("/");
+  });
+
+  // DA-01-F20: trailing-slash and subpath forms of the auth
+  // pages, and the API prefix, are rejected too; /login-history
+  // stays allowed because it is a real page, not a subpath.
+  it("rejects login/setup subpaths and the api prefix", () => {
+    expect(resolvePostLoginTarget("/login/")).toBe("/");
+    expect(resolvePostLoginTarget("/login/reset")).toBe("/");
+    expect(resolvePostLoginTarget("/setup/")).toBe("/");
+    expect(resolvePostLoginTarget("/setup/finish")).toBe("/");
+    expect(resolvePostLoginTarget("/api")).toBe("/");
+    expect(resolvePostLoginTarget("/api/")).toBe("/");
+    expect(resolvePostLoginTarget("/api/auth/me")).toBe("/");
+    expect(resolvePostLoginTarget("/api/auth/me?x=1")).toBe("/");
+    expect(resolvePostLoginTarget("/login-history")).toBe("/login-history");
   });
 
   it("keeps paths that merely start with the same letters", () => {
@@ -871,6 +989,61 @@ describe("toAuthClientError", () => {
     expect(toAuthClientError(wireError("step_up_required", 403), "me").code).toBe(
       "STEP_UP_REQUIRED",
     );
+  });
+
+  it("maps a 503 envelope to SERVICE_UNAVAILABLE, not SERVER_ERROR (G34)", () => {
+    expect(toAuthClientError(wireError("service_unavailable", 503), "login").code).toBe(
+      "SERVICE_UNAVAILABLE",
+    );
+  });
+
+  it("maps invalid_json and payload_too_large to VALIDATION_FAILED (G34)", () => {
+    expect(toAuthClientError(wireError("invalid_json", 400), "login").code).toBe(
+      "VALIDATION_FAILED",
+    );
+    expect(toAuthClientError(wireError("payload_too_large", 413), "login").code).toBe(
+      "VALIDATION_FAILED",
+    );
+  });
+
+  it("maps a 502/503/504 without an envelope to NETWORK_ERROR (G34)", () => {
+    expect(toAuthClientError(wireError("something_new", 502), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 503), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 504), "login").code).toBe("NETWORK_ERROR");
+    expect(toAuthClientError(wireError("something_new", 500), "login").code).toBe("SERVER_ERROR");
+  });
+
+  it("forwards retryAfterSeconds and details from the ApiError (G35, DA-06-07)", () => {
+    const error = new ApiError({
+      localCode: "AUTH_REQUIRED",
+      wireCode: "rate_limited",
+      status: 429,
+      requestId: "r-1",
+      retryAfterSeconds: 120,
+      details: { fields: { password: [{ issue: "too_short" }] } },
+    });
+    const mapped = toAuthClientError(error, "login");
+    expect(mapped.code).toBe("RATE_LIMITED");
+    expect(mapped.retryAfterSeconds).toBe(120);
+    expect(mapped.details).toEqual({ fields: { password: [{ issue: "too_short" }] } });
+  });
+
+  it("keeps the wire code for diagnosis while the display code collapses (DA-06-08)", () => {
+    const csrf = toAuthClientError(wireError("csrf_invalid", 403), "me");
+    expect(csrf.code).toBe("REQUEST_REJECTED");
+    expect(csrf.wireCode).toBe("csrf_invalid");
+    const origin = toAuthClientError(wireError("origin_rejected", 403), "me");
+    expect(origin.code).toBe("REQUEST_REJECTED");
+    expect(origin.wireCode).toBe("origin_rejected");
+    const forbidden = toAuthClientError(wireError("forbidden", 403), "me");
+    expect(forbidden.code).toBe("REQUEST_REJECTED");
+    expect(forbidden.wireCode).toBe("forbidden");
+    const expired = toAuthClientError(wireError("unauthenticated", 401), "me");
+    expect(expired.code).toBe("SESSION_EXPIRED");
+    expect(expired.wireCode).toBe("unauthenticated");
+    const stepUp = toAuthClientError(wireError("step_up_required", 403), "me");
+    expect(stepUp.code).toBe("STEP_UP_REQUIRED");
+    expect(stepUp.wireCode).toBe("step_up_required");
   });
 
   it("falls back to status when the wire code is unknown", () => {
@@ -1030,9 +1203,23 @@ describe("loginWithTotp", () => {
     });
     await loginWithTotp(session, {
       challengeToken: "challenge-1",
-      recoveryCode: "  ABCD-1234 ",
+      recoveryCode: "  ABCD-1234-EFGH-5678 ",
     });
-    expect(bodyOf(calls[0])).toEqual({ challengeToken: "challenge-1", recoveryCode: "ABCD-1234" });
+    expect(bodyOf(calls[0])).toEqual({ challengeToken: "challenge-1", recoveryCode: "abcd1234efgh5678" });
+  });
+
+  it("rejects a malformed recovery code without a request", async () => {
+    const calls: PageCapturedCall[] = [];
+    const session = createAuthSession({
+      fetchFn: capturingFetch(calls, async () => pageJsonResponse(200, pageSuccessEnvelope(LOGIN_SUCCESS))),
+    });
+    await expect(
+      loginWithTotp(session, { challengeToken: "challenge-1", recoveryCode: "ABCD-1234" }),
+    ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(
+      loginWithTotp(session, { challengeToken: "challenge-1", recoveryCode: "   " }),
+    ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(calls).toHaveLength(0);
   });
 
   it("rejects a malformed code without a request", async () => {

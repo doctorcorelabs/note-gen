@@ -40,11 +40,15 @@ import {
   AuthClientError,
   fetchCurrentAccount,
   getSharedAuthSession,
+  LOGIN_PROBE_TIMEOUT_MS,
+  isValidEmailFormat,
+  isValidRecoveryCode,
   loginWithPassword,
   loginWithTotp,
   resolvePostLoginTarget,
   type AuthClientErrorCode,
 } from '@/lib/web/auth-client'
+import { markRecoveryLogin } from '@/lib/web/recovery-notice'
 
 const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   INVALID_CREDENTIALS: 'Email or password is incorrect.',
@@ -57,7 +61,44 @@ const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   REQUEST_REJECTED: 'The request was rejected. Reload the page and try again.',
   STEP_UP_REQUIRED: 'Something went wrong. Try again.',
   NETWORK_ERROR: 'Could not reach the server. Check your connection and try again.',
+  SERVICE_UNAVAILABLE: 'The service is temporarily unavailable. Please try again later.',
   SERVER_ERROR: 'Something went wrong. Try again.',
+}
+
+/**
+ * Render the error message for a login failure. A rate limit with a
+ * Retry-After value (G35) shows the wait in minutes instead of the
+ * bare "try again later", so the user knows when to retry.
+ */
+function errorMessage(code: AuthClientErrorCode, retryAfterSeconds: number | null): string {
+  if (code === 'RATE_LIMITED' && retryAfterSeconds !== null) {
+    const minutes = Math.max(1, Math.round(retryAfterSeconds / 60))
+    return `Too many attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}.`
+  }
+  return ERROR_MESSAGES[code]
+}
+
+/**
+ * First server-reported field name from error details (DA-06-07),
+ * for highlighting the offending input. Only the field NAME is
+ * used; raw issue text from details.fields is never displayed.
+ */
+function fieldFromDetails(
+  details: Readonly<Record<string, unknown>> | null | undefined,
+): string | null {
+  if (details === undefined || details === null) {
+    return null
+  }
+  const fields = details.fields
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+    return null
+  }
+  for (const name of ['email', 'password', 'code', 'recoveryCode']) {
+    if (name in fields) {
+      return name
+    }
+  }
+  return null
 }
 
 type Step = 'credentials' | 'totp'
@@ -74,11 +115,34 @@ export default function LoginPage() {
   const [challengeToken, setChallengeToken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
+  const [errorDetail, setErrorDetail] = useState<{ requestId: string | null; retryable: boolean } | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [expiredNotice, setExpiredNotice] = useState(false)
   const [target, setTarget] = useState('/')
   const emailRef = useRef<HTMLInputElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
+
+  // Record a page auth failure together with its machine detail
+  // (DA-01-F15, DA-06-23, DA-28-13): the banner shows the human
+  // message, the detail line below it shows the code, the request
+  // id when the server sent one, and a retry hint chosen from the
+  // retryable flag. A failure without an AuthClientError carries no
+  // detail.
+  function noteAuthError(error: unknown): void {
+    if (error instanceof AuthClientError) {
+      setErrorCode(error.code)
+      setRetryAfterSeconds(error.retryAfterSeconds)
+      setErrorDetail({ requestId: error.requestId, retryable: error.retryable })
+      if (fieldFromDetails(error.details) !== null) {
+        setFieldError('Please check this field.')
+      }
+    } else {
+      setErrorCode('SERVER_ERROR')
+      setRetryAfterSeconds(null)
+      setErrorDetail(null)
+    }
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -90,9 +154,18 @@ export default function LoginPage() {
       setExpiredNotice(true)
     }
     let cancelled = false
+    // DA-01-F21: the probe used to run without an abort signal and
+    // on the 15-second client default while the boot probe fails
+    // fast in 5 seconds. The controller cancels the fetch on
+    // unmount and the explicit 5-second budget matches the boot
+    // probe; the cancelled flag still guards setState only.
+    const probeController = new AbortController()
     async function probe() {
       try {
-        const account = await fetchCurrentAccount(getSharedAuthSession())
+        const account = await fetchCurrentAccount(getSharedAuthSession(), {
+          signal: probeController.signal,
+          timeoutMs: LOGIN_PROBE_TIMEOUT_MS,
+        })
         if (cancelled) {
           return
         }
@@ -105,17 +178,14 @@ export default function LoginPage() {
         if (cancelled) {
           return
         }
-        if (error instanceof AuthClientError) {
-          setErrorCode(error.code)
-        } else {
-          setErrorCode('SERVER_ERROR')
-        }
+        noteAuthError(error)
         setChecking(false)
       }
     }
     void probe()
     return () => {
       cancelled = true
+      probeController.abort()
     }
   }, [router])
 
@@ -137,8 +207,14 @@ export default function LoginPage() {
       setFieldError('Enter your email and password.')
       return
     }
+    if (!isValidEmailFormat(email)) {
+      setFieldError('Enter a valid email address.')
+      return
+    }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       const result = await loginWithPassword(getSharedAuthSession(), { email, password })
@@ -152,11 +228,7 @@ export default function LoginPage() {
         router.replace(target)
       }
     } catch (error) {
-      if (error instanceof AuthClientError) {
-        setErrorCode(error.code)
-      } else {
-        setErrorCode('SERVER_ERROR')
-      }
+      noteAuthError(error)
     } finally {
       setBusy(false)
     }
@@ -168,8 +240,8 @@ export default function LoginPage() {
       return
     }
     if (useRecovery) {
-      if (recoveryCode.trim() === '') {
-        setFieldError('Enter a recovery code.')
+      if (!isValidRecoveryCode(recoveryCode)) {
+        setFieldError('Enter a 16-character recovery code.')
         return
       }
     } else if (!/^\d{6}$/.test(code.trim())) {
@@ -178,10 +250,15 @@ export default function LoginPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       if (useRecovery) {
         await loginWithTotp(getSharedAuthSession(), { challengeToken, recoveryCode })
+        // The shell shows a one-time banner after this login:
+        // regenerate codes and check the authenticator app (G47).
+        markRecoveryLogin()
       } else {
         await loginWithTotp(getSharedAuthSession(), { challengeToken, code })
       }
@@ -190,11 +267,7 @@ export default function LoginPage() {
       setChallengeToken(null)
       router.replace(target)
     } catch (error) {
-      if (error instanceof AuthClientError) {
-        setErrorCode(error.code)
-      } else {
-        setErrorCode('SERVER_ERROR')
-      }
+      noteAuthError(error)
     } finally {
       setBusy(false)
     }
@@ -206,6 +279,8 @@ export default function LoginPage() {
     setRecoveryCode('')
     setUseRecovery(false)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
+    setErrorDetail(null)
     setFieldError(null)
     setStep('credentials')
   }
@@ -246,9 +321,22 @@ export default function LoginPage() {
             </p>
           )}
           {errorCode !== null && (
-            <p role="alert" data-testid="auth-error" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {ERROR_MESSAGES[errorCode]}
-            </p>
+            <div className="mb-4">
+              <p role="alert" data-testid="auth-error" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {errorMessage(errorCode, retryAfterSeconds)}
+              </p>
+              {errorDetail !== null && (
+                <p className="mt-2 font-mono text-xs text-muted-foreground">
+                  Code: {errorCode}
+                  {errorDetail.requestId !== null ? ` · Request ID: ${errorDetail.requestId}` : ''}
+                  {errorDetail.retryable
+                    ? ' · Please try again.'
+                    : errorCode === 'VALIDATION_FAILED'
+                      ? ' · Check your input and try again.'
+                      : ''}
+                </p>
+              )}
+            </div>
           )}
           {step === 'credentials' ? (
             <form onSubmit={handleCredentials} noValidate>
@@ -334,7 +422,14 @@ export default function LoginPage() {
                       autoComplete="one-time-code"
                       placeholder="6-digit code"
                       value={code}
-                      onChange={(event) => setCode(event.target.value)}
+                      // DA-01-F22: TOTP codes are exactly 6 digits
+                      // (desain-auth section 1.4). Cap the input and
+                      // keep digits only, so pasted separators or
+                      // letters never reach validation; the server
+                      // stays the authority and the field message
+                      // for invalid input is unchanged.
+                      maxLength={6}
+                      onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
                       disabled={busy}
                       aria-invalid={fieldError !== null}
                     />
@@ -355,6 +450,7 @@ export default function LoginPage() {
                       setUseRecovery(!useRecovery)
                       setFieldError(null)
                       setErrorCode(null)
+                      setErrorDetail(null)
                     }}
                     disabled={busy}
                     className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-50"

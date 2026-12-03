@@ -71,8 +71,20 @@ export const PASSWORD_MAX_LENGTH = 128;
 /** TOTP codes are 6 digits (desain-auth section 3.1). */
 export const TOTP_CODE_LENGTH = 6;
 
+/** Recovery codes normalize to 16 characters (xxxx-xxxx-xxxx-xxxx). */
+export const RECOVERY_CODE_LENGTH = 16;
+
+/** Workspace names are at most 128 code points (server setup route). */
+export const WORKSPACE_NAME_MAX_LENGTH = 128;
+
 /** Per-request budget for page auth calls. Matches the boot guard total budget. */
 export const AUTH_REQUEST_TIMEOUT_MS = 15000;
+
+/** Budget for the login-page session probe (DA-01-F21). Matches
+ * SESSION_CHECK_TIMEOUT_MS in session-check.ts: the boot probe
+ * fails fast in 5 seconds, so the login probe must not linger
+ * 15 seconds on a black-holed API. */
+export const LOGIN_PROBE_TIMEOUT_MS = 5000;
 
 export type AccountRole = "user" | "admin";
 
@@ -157,6 +169,7 @@ export type AuthClientErrorCode =
   | "REQUEST_REJECTED"
   | "STEP_UP_REQUIRED"
   | "NETWORK_ERROR"
+  | "SERVICE_UNAVAILABLE"
   | "SERVER_ERROR";
 
 export class AuthClientError extends Error {
@@ -164,10 +177,38 @@ export class AuthClientError extends Error {
   readonly status: number | null;
   readonly requestId: string | null;
   readonly retryable: boolean;
+  /** Retry-After in whole seconds from the response header, or null when absent (G35). */
+  readonly retryAfterSeconds: number | null;
+  /**
+   * Per-code fields from the server error details (DA-06-07),
+   * forwarded read-only from ApiError.details. Callers use
+   * details.fields to highlight form fields; raw issue text is
+   * never displayed. Null when the failure carried no details.
+   */
+  readonly details: Readonly<Record<string, unknown>> | null;
+  // DA-06-08: the wire code as the server sent it, kept for
+  // diagnosis. The display code deliberately collapses several
+  // wire codes: csrf_invalid, origin_rejected, and forbidden all
+  // become REQUEST_REJECTED (one user-facing message), so the
+  // distinction survives only here, never in the page text.
+  // SESSION_EXPIRED and STEP_UP_REQUIRED are kept in the code
+  // vocabulary for use outside the four page contexts:
+  // SESSION_EXPIRED via context "me" is unreachable today because
+  // fetchCurrentAccount returns null for every 401 before the
+  // mapping runs, and the server never returns step_up_required
+  // on these four contexts.
+  readonly wireCode: string | null;
 
   constructor(
     code: AuthClientErrorCode,
-    options: { status?: number | null; requestId?: string | null; retryable?: boolean } = {},
+    options: {
+      status?: number | null;
+      requestId?: string | null;
+      retryable?: boolean;
+      retryAfterSeconds?: number | null;
+      details?: Readonly<Record<string, unknown>> | null;
+      wireCode?: string | null;
+    } = {},
   ) {
     super(`Auth request failed (${code})`);
     this.name = "AuthClientError";
@@ -175,6 +216,9 @@ export class AuthClientError extends Error {
     this.status = options.status ?? null;
     this.requestId = options.requestId ?? null;
     this.retryable = options.retryable ?? false;
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null;
+    this.details = options.details ?? null;
+    this.wireCode = options.wireCode ?? null;
   }
 }
 
@@ -217,18 +261,26 @@ export function parseLoginSuccess(data: unknown): LoginSuccess | null {
 }
 
 /**
- * Tell the two login outcomes apart by shape: a 202 challenge
- * carries challengeToken plus step "totp" and no session fields; a
- * 200 success carries the session fields. Anything else is null so
- * the caller fails closed instead of guessing.
+ * Tell the two login outcomes apart by status AND shape (DA-01-F13):
+ * a 202 challenge carries challengeToken plus step "totp" and no
+ * session fields; a 200 success carries the session fields. A
+ * challenge body on a 200, or a session body on a 202, is null: the
+ * caller fails closed instead of guessing which outcome the server
+ * meant. A null status (no response) is null as well.
  */
-export function parseLoginResponse(data: unknown): LoginResult | null {
-  if (isRecord(data) && nonEmptyString(data.challengeToken) && data.step === "totp") {
-    return { outcome: "totp_required", challenge: { challengeToken: data.challengeToken } };
+export function parseLoginResponse(data: unknown, status: number | null): LoginResult | null {
+  if (status === 202) {
+    if (isRecord(data) && nonEmptyString(data.challengeToken) && data.step === "totp") {
+      return { outcome: "totp_required", challenge: { challengeToken: data.challengeToken } };
+    }
+    return null;
   }
-  const session = parseLoginSuccess(data);
-  if (session !== null) {
-    return { outcome: "authenticated", session };
+  if (status === 200) {
+    const session = parseLoginSuccess(data);
+    if (session !== null) {
+      return { outcome: "authenticated", session };
+    }
+    return null;
   }
   return null;
 }
@@ -246,80 +298,44 @@ export function parseSetupResult(data: unknown): SetupResult | null {
   return { id: data.id, email: data.email, workspaceId: data.workspaceId };
 }
 
-function parseSessionInfo(data: unknown): CurrentSessionInfo | null {
-  if (!isRecord(data)) {
-    return null;
-  }
-  if (
-    !nonEmptyString(data.id) ||
-    !nonEmptyString(data.deviceLabel) ||
-    !nonEmptyString(data.createdAt) ||
-    !nonEmptyString(data.lastSeenAt) ||
-    !nonEmptyString(data.absoluteExpiresAt) ||
-    !(data.stepUpAt === null || typeof data.stepUpAt === "string")
-  ) {
-    return null;
-  }
-  return {
-    id: data.id,
-    deviceLabel: data.deviceLabel,
-    createdAt: data.createdAt,
-    lastSeenAt: data.lastSeenAt,
-    absoluteExpiresAt: data.absoluteExpiresAt,
-    stepUpAt: data.stepUpAt,
-  };
-}
-
 /**
- * Parse the GET /api/auth/me shape. The required account fields are
- * strict; the metadata and session fields are optional so the probe
- * stays tolerant of the exact shape, mirroring session-check.ts.
+ * Parse the GET /api/auth/me shape. Delegates to the strict
+ * parseAuthMeData so the probe and the session view can never
+ * disagree about what counts as a valid account (DA-01-F09,
+ * DA-06-20): the server always returns the full session plus a
+ * createdAt string, so a shape without them is rejected here
+ * instead of being silently accepted as a partial account.
  */
 export function parseCurrentAccount(data: unknown): CurrentAccount | null {
-  if (!isRecord(data)) {
+  const parsed = parseAuthMeData(data);
+  if (parsed === null) {
     return null;
-  }
-  const role = parseRole(data.role);
-  if (
-    !nonEmptyString(data.id) ||
-    !nonEmptyString(data.email) ||
-    role === null ||
-    typeof data.totpEnabled !== "boolean"
-  ) {
-    return null;
-  }
-  const createdAt = data.createdAt;
-  const lastLoginAt = data.lastLoginAt;
-  const workspaceId = data.workspaceId;
-  if (
-    !(createdAt === undefined || createdAt === null || typeof createdAt === "string") ||
-    !(lastLoginAt === undefined || lastLoginAt === null || typeof lastLoginAt === "string") ||
-    !(workspaceId === undefined || workspaceId === null || typeof workspaceId === "string")
-  ) {
-    return null;
-  }
-  let session: CurrentSessionInfo | null = null;
-  if (data.session !== undefined && data.session !== null) {
-    session = parseSessionInfo(data.session);
-    if (session === null) {
-      return null;
-    }
   }
   return {
-    id: data.id,
-    email: data.email,
-    role,
-    totpEnabled: data.totpEnabled,
-    createdAt: typeof createdAt === "string" ? createdAt : null,
-    lastLoginAt: typeof lastLoginAt === "string" ? lastLoginAt : null,
-    workspaceId: typeof workspaceId === "string" ? workspaceId : null,
-    session,
+    id: parsed.id,
+    email: parsed.email,
+    role: parsed.role,
+    totpEnabled: parsed.totpEnabled,
+    createdAt: parsed.createdAt,
+    lastLoginAt: parsed.lastLoginAt,
+    workspaceId: parsed.workspaceId,
+    session: parsed.session,
   };
 }
 
 /** Email normalization, mirroring the server (desain-auth section 3.1 step 2). */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/**
+ * Email format check, mirroring the server isPlausibleEmail regex
+ * (desain-auth section 3.1). The login and setup pages share this
+ * one check (DA-01-F14, DA-03-F08) so a value the setup page
+ * accepts is never rejected as malformed by the login page.
+ */
+export function isValidEmailFormat(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 /** True when the value is a 6-digit TOTP code (whitespace around it is ignored). */
@@ -329,7 +345,29 @@ export function isValidTotpCode(code: string): boolean {
 
 /** True when the password meets the length rule the server enforces. */
 export function isValidSetupPassword(password: string): boolean {
-  return password.length >= PASSWORD_MIN_LENGTH && password.length <= PASSWORD_MAX_LENGTH;
+  // Count code points, not UTF-16 units, and reject NUL, exactly
+  // like the server passwordShapeIssue (DA-01-F14, DA-03-F08):
+  // a password of astral characters must measure the same on both
+  // sides, and a NUL byte must never reach the hasher.
+  if (password.includes("\0")) {
+    return false;
+  }
+  const length = [...password].length;
+  return length >= PASSWORD_MIN_LENGTH && length <= PASSWORD_MAX_LENGTH;
+}
+
+/**
+ * Normalize a recovery code the way the server does
+ * (totp-verify.ts normalizeRecoveryCode): trim, lowercase, strip
+ * whitespace and dashes. A valid code normalizes to 16 characters.
+ */
+export function normalizeRecoveryCode(code: string): string {
+  return code.trim().toLowerCase().replace(/[\s-]/g, "");
+}
+
+/** True when the value normalizes to a 16-character recovery code. */
+export function isValidRecoveryCode(code: string): boolean {
+  return normalizeRecoveryCode(code).length === RECOVERY_CODE_LENGTH;
 }
 
 function defaultCodeForStatus(status: number | null, context: ErrorContext): AuthClientErrorCode {
@@ -354,6 +392,15 @@ function defaultCodeForStatus(status: number | null, context: ErrorContext): Aut
   if (status === 429) {
     return "RATE_LIMITED";
   }
+  if (status === 502 || status === 503 || status === 504) {
+    // A gateway failure without an envelope (proxy error page):
+    // the server was unreachable through the proxy, so this is a
+    // network failure, not a generic server error (G34). A 503
+    // WITH an envelope reaches here only for an unknown wire code;
+    // the known service_unavailable code maps to
+    // SERVICE_UNAVAILABLE in toAuthClientError below.
+    return "NETWORK_ERROR";
+  }
   return "SERVER_ERROR";
 }
 
@@ -373,6 +420,9 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
         status: null,
         requestId: error.requestId,
         retryable: error.retryable,
+        retryAfterSeconds: error.retryAfterSeconds,
+        details: error.details,
+        wireCode: error.wireCode ?? null,
       });
     }
     const wireCode = error.wireCode;
@@ -387,6 +437,20 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       code = "SETUP_CLOSED";
     } else if (wireCode === "validation_failed") {
       code = "VALIDATION_FAILED";
+    } else if (wireCode === "invalid_json") {
+      // A malformed request body (G34): the request itself is
+      // invalid, so the validation family applies.
+      code = "VALIDATION_FAILED";
+    } else if (wireCode === "payload_too_large") {
+      // A body over the server limit (G34): the request itself is
+      // invalid, so the validation family applies.
+      code = "VALIDATION_FAILED";
+    } else if (wireCode === "service_unavailable") {
+      // A 503 WITH an envelope (G34): the server is temporarily
+      // unavailable, a distinct transient code, not the generic
+      // server error. Callers show a retry-later message and may
+      // use retryAfterSeconds when the response carried one.
+      code = "SERVICE_UNAVAILABLE";
     } else if (wireCode === "rate_limited") {
       code = "RATE_LIMITED";
     } else if (wireCode === "unauthenticated") {
@@ -400,6 +464,9 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       status: error.status,
       requestId: error.requestId,
       retryable: error.retryable,
+      retryAfterSeconds: error.retryAfterSeconds,
+      details: error.details,
+      wireCode: wireCode ?? null,
     });
   }
   return new AuthClientError("SERVER_ERROR");
@@ -427,7 +494,20 @@ export function resolvePostLoginTarget(next: string | null | undefined): string 
     return "/";
   }
   const path = raw.split(/[?#]/)[0];
-  if (path === "/login" || path === "/setup") {
+  // DA-01-F20: the exact match let /login/ and /login/x through,
+  // and any /api/* path through as a router target (raw API
+  // response as a page). Trailing-slash and subpath forms of the
+  // auth pages, and the whole API prefix, fall back to "/".
+  // /login-history stays allowed: it is a real page, not a
+  // subpath of the login form.
+  if (
+    path === "/login" ||
+    path === "/setup" ||
+    path.startsWith("/login/") ||
+    path.startsWith("/setup/") ||
+    path === "/api" ||
+    path.startsWith("/api/")
+  ) {
     return "/";
   }
   return raw;
@@ -503,6 +583,10 @@ function seedSessionAfterLogin(seam: WebApiAuthSeam, session: LoginSuccess): voi
 export interface AuthCallOptions {
   /** Caller abort signal. Aborting produces a NETWORK_ERROR. */
   signal?: AbortSignal;
+  /** Per-request timeout in milliseconds; overrides the client
+   * default (DA-01-F21: the login probe passes its own 5-second
+   * budget instead of inheriting the 15-second default). */
+  timeoutMs?: number;
 }
 
 /**
@@ -520,9 +604,9 @@ export async function loginWithPassword(
   if (email === "" || credentials.password === "") {
     throw new AuthClientError("VALIDATION_FAILED");
   }
-  let data: unknown;
+  let response: { status: number; data: unknown };
   try {
-    data = await session.preSession.postJson<unknown>(
+    response = await session.preSession.postJsonWithStatus<unknown>(
       LOGIN_ENDPOINT,
       { email, password: credentials.password },
       { skipCsrf: true, signal: options.signal },
@@ -530,7 +614,7 @@ export async function loginWithPassword(
   } catch (error) {
     throw toAuthClientError(error, "login");
   }
-  const parsed = parseLoginResponse(data);
+  const parsed = parseLoginResponse(response.data, response.status);
   if (parsed === null) {
     throw new AuthClientError("SERVER_ERROR");
   }
@@ -561,8 +645,13 @@ export async function loginWithTotp(
     }
     body = { challengeToken: verification.challengeToken, code };
   } else {
-    const recoveryCode = verification.recoveryCode.trim();
-    if (recoveryCode === "") {
+    // A recovery code is checked client-side in normalized form
+    // (DA-01-F14): a code that cannot be 16 characters after
+    // normalization never reaches the server, so a typo is a field
+    // error instead of a burned attempt. The server normalizes
+    // again; sending the normalized form is identical on the wire.
+    const recoveryCode = normalizeRecoveryCode(verification.recoveryCode);
+    if (recoveryCode.length !== RECOVERY_CODE_LENGTH) {
       throw new AuthClientError("VALIDATION_FAILED");
     }
     body = { challengeToken: verification.challengeToken, recoveryCode };
@@ -637,7 +726,10 @@ export async function fetchCurrentAccount(
 ): Promise<CurrentAccount | null> {
   let data: unknown;
   try {
-    data = await session.client.getJson<unknown>(ME_ENDPOINT, { signal: options.signal });
+    data = await session.client.getJson<unknown>(ME_ENDPOINT, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
+    });
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       return null;
@@ -653,7 +745,7 @@ export async function fetchCurrentAccount(
 }
 
 /** GET /api/auth/me: account metadata plus current session info. */
-export const AUTH_ME_ENDPOINT = "/api/auth/me";
+export const AUTH_ME_ENDPOINT = ME_ENDPOINT;
 
 /** GET/DELETE /api/auth/sessions: the requester's own sessions. */
 export const AUTH_SESSIONS_ENDPOINT = "/api/auth/sessions";
@@ -885,14 +977,18 @@ export interface AuthSessionClient {
    * Fetch GET /api/auth/me and return the parsed metadata. Throws
    * ApiError on a 401 (session expired, listeners notified), on
    * any other wire failure, and a local SERVER_ERROR ApiError when
-   * the 200 body does not match the MeData shape.
+   * the 200 body does not match the MeData shape. On success the
+   * session is marked active: every successful authenticated GET
+   * marks the session active (DA-01-F19), matching
+   * fetchCurrentAccount and csrf.ts.
    */
   getMe(): Promise<AuthMeData>;
 
   /**
    * Fetch GET /api/auth/sessions and return the parsed list,
    * newest activity first. Throws like getMe on failure or on a
-   * malformed list.
+   * malformed list. On success the session is marked active,
+   * like getMe (DA-01-F19).
    */
   listSessions(): Promise<AuthSessionEntry[]>;
 
@@ -902,19 +998,25 @@ export interface AuthSessionClient {
    * from the server; this method surfaces it unchanged. Pass
    * isCurrent true when revoking the current session: the server
    * clears the cookie in that case, so the cached CSRF token is
-   * cleared here too and the caller must navigate to the login
-   * page. Throws a local VALIDATION_ERROR ApiError for an unsafe
-   * id, before any fetch happens.
+   * cleared here too, the session status is reset to unknown,
+   * and the caller must navigate to the login page. Throws a
+   * local VALIDATION_ERROR ApiError for an unsafe id, before any
+   * fetch happens. Like every session mutation it can also throw
+   * CsrfTokenError when fetching the token fails (DA-01-F19).
    */
   revokeSession(id: string, options?: { isCurrent?: boolean }): Promise<void>;
 
   /**
    * Log out (POST /api/auth/logout). On success the cached CSRF
-   * token is cleared and the caller navigates to the login page.
+   * token is cleared, the session status is reset to unknown
+   * (DA-01-F19), and the caller navigates to the login page.
    * A 401 during logout means the session is already dead, so it
    * is treated as success: the token is cleared and the promise
-   * resolves. Any other failure propagates with the token kept,
-   * so the user can retry without losing the session.
+   * resolves, while the status stays "expired" as marked by the
+   * 401 handler. Any other failure propagates with the token kept,
+   * so the user can retry without losing the session. Like every
+   * session mutation it can also throw CsrfTokenError when
+   * fetching the token fails (DA-01-F19).
    */
   logout(): Promise<void>;
 
@@ -922,7 +1024,9 @@ export interface AuthSessionClient {
    * Log out of every device (POST /api/auth/logout-all). Requires
    * a fresh step-up: a 403 with code step_up_required propagates
    * unchanged for the caller to run the step-up flow. Success and
-   * 401 behave like logout.
+   * 401 behave like logout. Like every session mutation it can
+   * also throw CsrfTokenError when fetching the token fails
+   * (DA-01-F19).
    */
   logoutAll(): Promise<void>;
 
@@ -972,6 +1076,14 @@ export interface AuthSessionClient {
   resetSessionStatus(): void;
 }
 
+/**
+ * Build a session client over a fresh seam (fresh CSRF store).
+ * TEST-ONLY (DA-01-F19): production code must use
+ * getSharedAuthSessionClient, the one shared seam, so the session
+ * surface and the pages never fork a second CSRF store. This
+ * factory exists so tests can inject a fetch implementation.
+ * Callers that need the shared client must not call this.
+ */
 export function createAuthSessionClient(
   deps: AuthSessionClientDeps = {},
 ): AuthSessionClient {
@@ -1044,11 +1156,18 @@ function buildAuthSessionClient(
     } catch (error) {
       if (isAlreadyLoggedOut(error)) {
         seam.csrf.clearToken();
+        // No status reset here: the 401 already marked the session
+        // expired through the onUnauthorized hook, and that signal
+        // is the correct one (pinned by spec). Only the success
+        // path below needs an explicit reset (DA-01-F19).
         return;
       }
       throw error;
     }
     seam.csrf.clearToken();
+    // DA-01-F19: a successful logout must not leave a stale
+    // active status behind for the next login.
+    seam.resetSessionStatus();
   }
 
   return {
@@ -1063,6 +1182,9 @@ function buildAuthSessionClient(
       if (parsed === null) {
         throw createLocalApiError("SERVER_ERROR");
       }
+      // DA-01-F19: a successful authenticated GET marks the
+      // session active, matching fetchCurrentAccount.
+      seam.markSessionActive();
       return parsed;
     },
 
@@ -1074,6 +1196,8 @@ function buildAuthSessionClient(
       if (parsed === null) {
         throw createLocalApiError("SERVER_ERROR");
       }
+      // DA-01-F19: see getMe above.
+      seam.markSessionActive();
       return parsed;
     },
 
@@ -1084,6 +1208,9 @@ function buildAuthSessionClient(
       await mutate(`${AUTH_SESSIONS_ENDPOINT}/${encodeURIComponent(id)}`, "DELETE");
       if (options.isCurrent === true) {
         seam.csrf.clearToken();
+        // DA-01-F19: revoking the current session is a logout;
+        // the status must not stay active (see logoutLike).
+        seam.resetSessionStatus();
       }
     },
 

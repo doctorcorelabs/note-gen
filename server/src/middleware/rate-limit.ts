@@ -18,12 +18,13 @@
 // uses a single atomic increment-and-check instead.
 //
 // The general API limits (240/min per account, 60/min per IP,
-// section 6.5) are exposed here as checkGeneralApiLimit for the
-// future global wiring. They are deliberately NOT wired globally by
-// this task: a global hook belongs to the integrator once all route
-// groups exist, and wiring it now would change the frozen hook order
-// in app.ts. Auth-specific limits (login, setup, step-up, password
-// change) are wired in the auth handlers themselves.
+// section 6.5) are exposed here as checkGeneralApiLimit (read-only,
+// diagnostic) and checkAndCountGeneralApiLimit (counting, wired
+// globally by middleware/general-rate-limit.ts, G-F2-6 W1 G01).
+// The counting helper follows the setup-scope discipline: one
+// atomic increment-and-check per request, so concurrent requests
+// cannot overshoot. Auth-specific limits (login, setup, step-up,
+// password change) are wired in the auth handlers themselves.
 
 import type { FastifyReply } from 'fastify';
 import { ApiError, errorEnvelope } from '../plugins/envelope.js';
@@ -44,6 +45,10 @@ import {
 
 export const LOGIN_ACCOUNT_IP_SCOPE = 'login:account_ip';
 export const LOGIN_IP_SCOPE = 'login:ip';
+// Throttle scope for the login_locked audit event (DA-03-F03):
+// at most one event per account per 15-minute window, so a flood
+// of locked attempts cannot flood the audit table.
+export const LOGIN_LOCKED_AUDIT_SCOPE = 'login:locked_audit';
 export const SETUP_IP_SCOPE = 'setup:ip';
 export const STEP_UP_ACCOUNT_SCOPE = 'stepup:account';
 export const PASSWORD_CHANGE_ACCOUNT_SCOPE = 'password_change:account';
@@ -268,9 +273,10 @@ export async function recordAccountFailureBucket(input: {
   });
 }
 
-// General API limits (section 6.5), for the future global wiring.
-// Account-scoped when a principal exists, IP-scoped otherwise. Not
-// wired by this task; see the module header.
+// General API limits (section 6.5), read-only diagnostic. Counts
+// nothing: the counting twin below is the one the global wiring
+// calls. Account-scoped when a principal exists, IP-scoped
+// otherwise; exactly one bucket applies per request.
 export async function checkGeneralApiLimit(input: {
   store: AuthStore;
   userId: string | undefined;
@@ -298,6 +304,53 @@ export async function checkGeneralApiLimit(input: {
     windowMs: 60 * 1000,
     nowMs: input.nowMs,
   });
+}
+
+// General API limits (section 6.5), counting twin of
+// checkGeneralApiLimit: one atomic increment-and-check per request
+// (the setup-scope discipline), so concurrent requests cannot
+// overshoot. Account-scoped when a principal exists, IP-scoped
+// otherwise; exactly one bucket applies per request, so the 240/min
+// account limit stays reachable for a client on a single IP. The
+// caller decides which scope applies: the pre-session hook counts
+// the IP bucket for requests carrying no session cookie, the
+// post-session hook counts the account bucket for requests with a
+// verified principal. Throws 503 when the secret is missing or the
+// database fails (fail closed, via recordFailureBucket).
+export async function checkAndCountGeneralApiLimit(input: {
+  store: AuthStore;
+  userId: string | undefined;
+  ip: string | undefined;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  const windowMs = 60 * 1000;
+  if (input.userId !== undefined) {
+    const hits = await recordFailureBucket({
+      store: input.store,
+      scope: API_ACCOUNT_SCOPE,
+      rawKey: input.userId,
+      authSecret: input.authSecret,
+      windowMs,
+      nowMs: input.nowMs,
+    });
+    return {
+      allowed: hits <= API_GENERAL_ACCOUNT_LIMIT_PER_MINUTE,
+      retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+    };
+  }
+  const hits = await recordFailureBucket({
+    store: input.store,
+    scope: API_IP_SCOPE,
+    rawKey: input.ip ?? 'unknown',
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed: hits <= API_GENERAL_IP_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
 }
 
 // Agent request limits (F2-1 wave G-F2-1d, desain-auth.md

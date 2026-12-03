@@ -23,6 +23,8 @@
 import { randomBytes } from 'node:crypto';
 import { createDb, type DbHandle } from '../db/index.js';
 import type { ServerConfig } from '../config/env.js';
+import { MIN_SECRET_LENGTH } from '../config/env.js';
+import { normalizeSecretValue, resolveEncryptionKeyValue } from '../lib/crypto/key-ring.js';
 import { ApiError } from '../plugins/envelope.js';
 import { Argon2PasswordHasher, type PasswordHasher } from './passwords.js';
 import { DrizzleAuthStore, type AuthStore } from './store.js';
@@ -32,7 +34,21 @@ export interface AuthContext {
   hasher: PasswordHasher;
   authSecret: string | undefined;
   setupToken: string | undefined;
+  // Length flag for the configured setup token (DA-02-F15): the
+  // setup handler refuses setup while this is false, so a short or
+  // missing token can never guard setup, including on the AD-72
+  // warn-and-continue path where boot proceeded without the
+  // prerequisite. Computed from the normalized token when the
+  // override is absent.
+  setupTokenLengthOk: boolean;
   encryptionKey: string | undefined;
+  // Retired encryption key values, in trial order, for opening
+  // TOTP seals made before a rotation (DA-02-K02). Parsed from
+  // ENCRYPTION_PREVIOUS_KEYS in the same `version=key` comma
+  // form as the envelope key ring (lib/crypto/key-ring.ts).
+  // Decryption-only: sealing always uses encryptionKey. Empty
+  // when unconfigured.
+  previousEncryptionKeys: readonly string[];
   canonicalOrigin: string | undefined;
   trustProxy: boolean;
   cookieSecure: boolean;
@@ -48,7 +64,9 @@ export interface AuthContextOverrides {
   hasher?: PasswordHasher;
   authSecret?: string | undefined;
   setupToken?: string | undefined;
+  setupTokenLengthOk?: boolean;
   encryptionKey?: string | undefined;
+  previousEncryptionKeys?: readonly string[];
   canonicalOrigin?: string | undefined;
   trustProxy?: boolean;
   cookieSecure?: boolean;
@@ -64,12 +82,23 @@ export function createAuthContext(overrides: AuthContextOverrides = {}): AuthCon
   // cached; its only purpose is to give unknown-email logins the same
   // Argon2 cost as a real verification (anti-enumeration timing).
   let dummyPassword: string | null = null;
+  // Secret values are normalized once here (DA-03-F09, DA-20-15):
+  // surrounding whitespace is trimmed and a whitespace-only value
+  // counts as unset, so the runtime value can never disagree with
+  // the length flag computed from it. AUTH_SECRET is deliberately
+  // NOT trimmed: it is used raw as an HMAC key everywhere, so
+  // trimming it would silently rotate every derived value; there
+  // is no comparison mismatch for it to fix.
+  const setupToken = normalizeSecretValue(overrides.setupToken);
   return {
     store: overrides.store ?? null,
     hasher,
     authSecret: overrides.authSecret,
-    setupToken: overrides.setupToken,
-    encryptionKey: overrides.encryptionKey,
+    setupToken,
+    setupTokenLengthOk:
+      overrides.setupTokenLengthOk ?? (setupToken !== undefined && setupToken.length >= MIN_SECRET_LENGTH),
+    encryptionKey: normalizeSecretValue(overrides.encryptionKey),
+    previousEncryptionKeys: overrides.previousEncryptionKeys ?? [],
     canonicalOrigin: overrides.canonicalOrigin,
     trustProxy: overrides.trustProxy ?? false,
     cookieSecure: overrides.cookieSecure ?? false,
@@ -77,7 +106,15 @@ export function createAuthContext(overrides: AuthContextOverrides = {}): AuthCon
     clock: overrides.clock ?? (() => Date.now()),
     dummyPasswordHash: () => {
       dummyPassword ??= randomBytes(32).toString('base64url');
-      dummyHashPromise ??= hasher.hash(dummyPassword);
+      // DA-02-F20: a rejected first hash must not poison the cache
+      // forever. On rejection the cached promise is cleared before
+      // the error propagates, so the next unknown-email login
+      // retries the hash instead of replaying the same rejection
+      // (500) for the life of the context.
+      dummyHashPromise ??= hasher.hash(dummyPassword).catch((error: unknown) => {
+        dummyHashPromise = null;
+        throw error;
+      });
       return dummyHashPromise;
     },
     close: async () => {},
@@ -97,6 +134,38 @@ export interface SetupPrerequisiteFlags {
 // V3-01b report). The database handle is isolated per application
 // (createDb, not the process singleton) so buildApp stays safe to
 // call repeatedly in tests; close() ends the handle.
+// Parses ENCRYPTION_PREVIOUS_KEYS (DA-02-K02): a comma-separated
+// list in the key-ring `version=key` form, exactly like
+// loadKeyRingFromEnv in lib/crypto/key-ring.ts. Only the key values
+// are kept, in listed order; the versions are not needed for the
+// TOTP trial because v1 seals do not record which previous key
+// sealed them, so every previous key is tried in order. A malformed
+// entry throws, so a misconfigured rotation fails boot loudly
+// instead of silently trialing zero keys. Key material is never
+// included in the error and never logged.
+export function parsePreviousEncryptionKeys(raw: string | undefined): readonly string[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  const values: string[] = [];
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (trimmed === '') {
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) {
+      throw new Error('ENCRYPTION_PREVIOUS_KEYS entries must use version=key form');
+    }
+    const value = trimmed.slice(eq + 1).trim();
+    if (value === '') {
+      throw new Error('ENCRYPTION_PREVIOUS_KEYS entries must use version=key form');
+    }
+    values.push(value);
+  }
+  return values;
+}
+
 export function createAuthContextFromConfig(
   config: ServerConfig,
   overrides: AuthContextOverrides = {},
@@ -114,16 +183,24 @@ export function createAuthContextFromConfig(
       store = null;
     }
   }
+  // The encryption key is resolved through the shared resolver
+  // (DA-02-K07, DA-20-10): the canonical ENCRYPTION_KEY wins, the
+  // legacy SECRETS_ENCRYPTION_KEY is a fallback only, and a
+  // mismatch between the two is a boot warning in env config and a
+  // hard failure when the settings cipher loads. Whether the alias
+  // is removed stays an open integrator decision (recorded in the
+  // V3-01b report; server/.env.example already says the alias is
+  // not for new deployments).
   const encryptionKey =
-    overrides.encryptionKey ??
-    process.env.ENCRYPTION_KEY ??
-    process.env.SECRETS_ENCRYPTION_KEY ??
-    undefined;
+    overrides.encryptionKey ?? resolveEncryptionKeyValue(process.env).raw ?? undefined;
+  const previousEncryptionKeys =
+    overrides.previousEncryptionKeys ?? parsePreviousEncryptionKeys(process.env.ENCRYPTION_PREVIOUS_KEYS);
   const base = createAuthContext({
     store,
     authSecret: overrides.authSecret ?? process.env.AUTH_SECRET ?? undefined,
     setupToken: overrides.setupToken ?? process.env.SETUP_TOKEN ?? undefined,
     encryptionKey,
+    previousEncryptionKeys,
     canonicalOrigin: overrides.canonicalOrigin ?? config.publicBaseUrl,
     trustProxy: overrides.trustProxy ?? config.trustProxy,
     cookieSecure: overrides.cookieSecure ?? config.cookieSecure,
@@ -157,17 +234,24 @@ export function requireStore(context: AuthContext): AuthStore {
 }
 
 // SETUP_TOKEN boot prerequisite (V2-02 handoff, desain-auth.md
-// section 2.2): when the database holds no accounts, boot must
+// section 2.1): when the installation is not complete, boot must
 // refuse unless a setup token of sufficient length is configured.
-// Returns 'ok' or 'refused'; database errors propagate so the caller
-// (server.ts) can warn and continue when migrations have not run
-// yet, instead of refusing boot for an unmigrated database.
+// The predicate is the same isInstallationCompleted the setup gate
+// uses (DA-03-F11): the old user-count predicate refused boot when
+// the only account had been deleted after installation completed,
+// even though the setup endpoint was already 404 and the token
+// granted nothing. Returns 'ok' or 'refused'; database errors
+// propagate so the caller (server.ts) can warn and continue when
+// migrations have not run yet, instead of refusing boot for an
+// unmigrated database. NOTE: aligning the predicate changes the
+// refused semantics AD-72 recorded (a completed installation with
+// zero accounts no longer refuses); an AD-72 addendum is owed to
+// record the change.
 export async function checkSetupBootPrerequisite(
   store: AuthStore,
   flags: SetupPrerequisiteFlags,
 ): Promise<'ok' | 'refused'> {
-  const userCount = await store.getUserCount();
-  if (userCount > 0) {
+  if (await store.isInstallationCompleted()) {
     return 'ok';
   }
   if (!flags.setupTokenConfigured || !flags.setupTokenLengthOk) {

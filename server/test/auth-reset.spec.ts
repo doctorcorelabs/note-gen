@@ -494,6 +494,28 @@ describe('POST /api/auth/password/reset-confirm', () => {
     await app.close();
   });
 
+  it('an over-long token or new password answers 400 validation_failed before token validation (DA-03-F07, DA-04-F07)', async () => {
+    const { app, fixture, resetStore } = await buildResetApp();
+    const user = await seedKnownUser(fixture, KNOWN_EMAIL, OLD_PASSWORD);
+    const tokenRow = resetStore.seed({ token: VALID_TOKEN, userId: user.id, email: KNOWN_EMAIL });
+    const longToken = await app.inject(
+      postJson('/api/auth/password/reset-confirm', { token: 't'.repeat(1025), newPassword: NEW_PASSWORD }),
+    );
+    expect(longToken.statusCode).toBe(400);
+    expect(errorOf(longToken).code).toBe('validation_failed');
+    const longPassword = await app.inject(
+      postJson('/api/auth/password/reset-confirm', { token: VALID_TOKEN, newPassword: 'n'.repeat(129) }),
+    );
+    expect(longPassword.statusCode).toBe(400);
+    expect(errorOf(longPassword).code).toBe('validation_failed');
+    expect(tokenRow.usedAt).toBeNull();
+    const good = await app.inject(
+      postJson('/api/auth/password/reset-confirm', { token: VALID_TOKEN, newPassword: NEW_PASSWORD }),
+    );
+    expect(good.statusCode).toBe(200);
+    await app.close();
+  });
+
   it('a missing token answers invalid_action_token, a missing new password answers validation_failed, and unknown fields are ignored', async () => {
     const { app, fixture, resetStore } = await buildResetApp();
     const user = await seedKnownUser(fixture, KNOWN_EMAIL, OLD_PASSWORD);

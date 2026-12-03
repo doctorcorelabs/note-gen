@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   InvalidPreconditionError,
   buildRevision,
+  buildRevisionFromChunks,
   contentHash,
   ifNoneMatchMatches,
   isRevision,
@@ -68,6 +69,41 @@ describe('buildRevision formula', () => {
 
   it('does not normalize line endings', () => {
     expect(buildRevision('ws', 'a.md', 'a\r\nb')).not.toBe(buildRevision('ws', 'a.md', 'a\nb'));
+  });
+});
+
+describe('buildRevisionFromChunks (DA-05-10)', () => {
+  async function* chunksOf(content: Buffer, size: number): AsyncGenerator<Buffer> {
+    for (let at = 0; at < content.length; at += size) {
+      yield content.subarray(at, Math.min(at + size, content.length));
+    }
+  }
+
+  it('equals buildRevision for the same bytes, at any chunk split', async () => {
+    const content = Buffer.from('line one\nline two\nline three\n', 'utf8');
+    const expected = buildRevision('ws-uuid-1', 'sub/file.md', content);
+    for (const size of [1, 2, 7, 64, 1024]) {
+      await expect(
+        buildRevisionFromChunks('ws-uuid-1', 'sub/file.md', chunksOf(content, size)),
+      ).resolves.toBe(expected);
+    }
+    await expect(
+      buildRevisionFromChunks('ws-uuid-1', 'sub/file.md', chunksOf(content, 3)),
+    ).resolves.toBe(independentRevision('ws-uuid-1', 'sub/file.md', content));
+  });
+
+  it('handles empty content and observes each chunk through onChunk', async () => {
+    const seen: number[] = [];
+    await expect(buildRevisionFromChunks('ws', 'a.md', chunksOf(Buffer.alloc(0), 8))).resolves.toBe(
+      buildRevision('ws', 'a.md', Buffer.alloc(0)),
+    );
+    const content = Buffer.from('abcdef', 'utf8');
+    await expect(
+      buildRevisionFromChunks('ws', 'a.md', chunksOf(content, 2), (chunk) =>
+        seen.push(chunk.length),
+      ),
+    ).resolves.toBe(buildRevision('ws', 'a.md', content));
+    expect(seen).toEqual([2, 2, 2]);
   });
 });
 

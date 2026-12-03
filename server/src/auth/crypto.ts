@@ -21,6 +21,19 @@
 // new token, so rotation on login, step-up, and password change is
 // preserved. The derivation needs AUTH_SECRET; without it, login and
 // GET /api/auth/csrf fail closed.
+//
+// Rotation consequence (DA-02-K06, DA-30-U-11): rotating AUTH_SECRET
+// changes the derived token for every live session at once, while
+// each session row still stores the hash of the value derived under
+// the old secret, so every older session's mutations fail CSRF
+// verification (403 csrf_invalid) until the session is replaced by
+// a fresh login or the credential epoch is bumped and the account
+// logs in again. Rotating the secret is therefore a session-wide
+// logout, not a silent key roll. No rotation procedure exists yet:
+// desain-auth.md section 13 and AD-16/F6 7.1 require a recorded
+// runbook procedure before any rotation is attempted. This note
+// records the consequence only; it is a K02/K03 rotation follow-up,
+// not a new finding.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -131,6 +144,19 @@ export function clearSessionCookie(options: CookieOptions): string {
   return buildSessionCookie('', 0, options);
 }
 
+// DA-02-F07: clear BOTH session cookie names. A browser that holds
+// both (for example after a mode change) must not keep a stale one
+// after logout: the row is already dead server-side, but a
+// leftover cookie confuses diagnosis and can be re-presented.
+// Logout paths use this; set paths still use buildSessionCookie
+// with the single configured name.
+export function clearAllSessionCookies(): string[] {
+  return [
+    buildSessionCookie('', 0, { cookieSecure: true }),
+    buildSessionCookie('', 0, { cookieSecure: false }),
+  ];
+}
+
 const BROWSER_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Edge', pattern: /Edg\//i },
   { label: 'Chrome', pattern: /Chrome\//i },
@@ -170,24 +196,139 @@ export function truncateUserAgent(userAgent: string | undefined): string | null 
 }
 
 // Client IP for rate limiting and audit (desain-auth.md section 6.6).
-// X-Forwarded-For is honored only when the proxy is trusted; otherwise
-// the socket peer is used. Returns undefined when no usable IP exists.
+// The header chain this deployment assumes, in order:
+// 1. Cloudflare is the only ingress (AD-18), so when the proxy is
+//    trusted the single-valued CF-Connecting-IP is the client IP.
+// 2. Otherwise the first X-Forwarded-For entry is the client IP.
+// 3. Otherwise the canonicalized socket peer is the client IP.
+// Proxy headers are honored only when the flag is on AND the socket
+// peer is a trusted proxy (loopback, RFC1918, IPv6 ULA, or IPv6
+// link-local); a direct client can never inject its own header
+// value, and an invalid header value falls back to the peer instead
+// of to undefined, so a client always lands in exactly one
+// rate-limit bucket. The live header chain itself (Cloudflare in
+// front of Caddy in front of the API) is still owed a live
+// verification; this code only makes the local rule explicit and
+// fail-closed.
 export function clientIp(request: FastifyRequest, trustProxy: boolean): string | undefined {
-  let candidate: string | undefined;
-  if (trustProxy) {
+  const peer = normalizeIpAddress(request.ip);
+  if (trustProxy && peer !== undefined && isTrustedPeerIp(peer)) {
+    const cfConnecting = singleHeaderValue(request.headers['cf-connecting-ip']);
+    const cfIp = normalizeIpAddress(cfConnecting);
+    if (cfIp !== undefined) {
+      return cfIp;
+    }
     const forwarded = request.headers['x-forwarded-for'];
     const first = typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : undefined;
-    if (first !== undefined && first !== '') {
-      candidate = first;
+    const xffIp = normalizeIpAddress(first);
+    if (xffIp !== undefined) {
+      return xffIp;
     }
   }
-  if (candidate === undefined) {
-    candidate = request.ip;
-  }
-  if (candidate === undefined || candidate === '') {
+  return peer;
+}
+
+// Normalize one IP literal to its canonical form, or undefined when
+// it is not a valid IP: trim, lowercase, strip an IPv4-mapped
+// ::ffff: prefix, and compress IPv6 (drop leading zeros, compress
+// the longest run of zero groups per RFC 5952). The same client
+// therefore always maps to the same rate-limit bucket regardless
+// of the textual form the peer or proxy header used.
+export function normalizeIpAddress(value: string | undefined): string | undefined {
+  if (value === undefined) {
     return undefined;
   }
-  return isIP(candidate) !== 0 ? candidate : undefined;
+  let candidate = value.trim().toLowerCase();
+  if (candidate.startsWith('::ffff:')) {
+    candidate = candidate.slice('::ffff:'.length);
+  }
+  if (candidate === '') {
+    return undefined;
+  }
+  const version = isIP(candidate);
+  if (version === 0) {
+    return undefined;
+  }
+  if (version === 6) {
+    return canonicalizeIpv6(candidate);
+  }
+  return candidate;
+}
+
+// True when the socket peer is a proxy this server trusts to speak
+// for the client: loopback, RFC1918 private IPv4, IPv6 unique-local
+// (fc00::/7), or IPv6 link-local (fe80::/10). Anything else is a
+// direct client and its proxy headers are ignored.
+export function isTrustedPeerIp(ip: string): boolean {
+  if (ip === '127.0.0.1' || ip === '::1') {
+    return true;
+  }
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) {
+    return true;
+  }
+  const cgn = /^172\.(\d+)\./.exec(ip);
+  if (cgn !== null) {
+    const second = Number(cgn[1]);
+    if (second >= 16 && second <= 31) {
+      return true;
+    }
+  }
+  if (ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true;
+  }
+  return ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb');
+}
+
+function singleHeaderValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') {
+    return value;
+  }
+  return value === undefined || value.length === 0 ? undefined : value[0];
+}
+
+function canonicalizeIpv6(value: string): string {
+  const doubleColon = value.indexOf('::');
+  const head = doubleColon === -1 ? value.split(':') : value.slice(0, doubleColon).split(':').filter((g) => g !== '');
+  const tail =
+    doubleColon === -1 ? [] : value.slice(doubleColon + 2).split(':').filter((g) => g !== '');
+  const missing = 8 - head.length - tail.length;
+  const groups = [...head, ...Array.from({ length: missing }, () => '0'), ...tail].map((g) =>
+    Number.parseInt(g, 16).toString(16),
+  );
+  let bestStart = -1;
+  let bestLength = 0;
+  let runStart = -1;
+  for (let i = 0; i <= groups.length; i += 1) {
+    if (i < groups.length && groups[i] === '0') {
+      if (runStart === -1) {
+        runStart = i;
+      }
+    } else {
+      if (runStart !== -1) {
+        const runLength = i - runStart;
+        if (runLength > bestLength) {
+          bestStart = runStart;
+          bestLength = runLength;
+        }
+        runStart = -1;
+      }
+    }
+  }
+  if (bestLength < 2) {
+    return groups.join(':');
+  }
+  const before = groups.slice(0, bestStart).join(':');
+  const after = groups.slice(bestStart + bestLength).join(':');
+  if (before === '' && after === '') {
+    return '::';
+  }
+  if (before === '') {
+    return `::${after}`;
+  }
+  if (after === '') {
+    return `${before}::`;
+  }
+  return `${before}::${after}`;
 }
 
 export function userAgentHash(userAgent: string | undefined): string | null {

@@ -229,6 +229,31 @@ describe('secret presence flags', () => {
     expect(config.encryptionKeyConfigured).toBe(true);
   });
 
+  it('judges SETUP_TOKEN flags from the trimmed value and warns on surrounding whitespace (DA-03-F09, DA-20-15)', () => {
+    const padded = loadConfig({ SETUP_TOKEN: `  ${LONG_SECRET}  ` });
+    expect(padded.setupTokenConfigured).toBe(true);
+    expect(padded.setupTokenLengthOk).toBe(true);
+    expect(padded.warnings.join(' ')).toContain('SETUP_TOKEN has leading or trailing whitespace');
+    expect(JSON.stringify(padded)).not.toContain(LONG_SECRET);
+    const paddedShort = loadConfig({ SETUP_TOKEN: `  ${SHORT_SECRET}  ` });
+    expect(paddedShort.setupTokenConfigured).toBe(true);
+    expect(paddedShort.setupTokenLengthOk).toBe(false);
+    expect(loadConfig({ SETUP_TOKEN: '   ' }).setupTokenConfigured).toBe(false);
+  });
+
+  it('warns when both encryption key names decode to different keys, not when they are two encodings of one key (DA-02-K07, DA-20-10)', () => {
+    const keyA = 'aa'.repeat(32);
+    const keyB = 'bb'.repeat(32);
+    const mismatched = loadConfig({ ENCRYPTION_KEY: keyA, SECRETS_ENCRYPTION_KEY: keyB });
+    expect(mismatched.encryptionKeyConfigured).toBe(true);
+    expect(mismatched.warnings.join(' ')).toContain('decode to different keys');
+    const sameKey = loadConfig({
+      ENCRYPTION_KEY: keyA,
+      SECRETS_ENCRYPTION_KEY: Buffer.from(keyA, 'hex').toString('base64'),
+    });
+    expect(sameKey.warnings.join(' ')).not.toContain('decode to different keys');
+  });
+
   it('never puts a secret value in any warning', () => {
     const markerAuth = 'MARKER_AUTH_9f27';
     const markerSetup = 'MARKER_SETUP_9f27';

@@ -96,8 +96,9 @@ export function isAgentTokenScope(value: unknown): value is AgentTokenScope {
 }
 
 // Audit event types written by the auth core (desain-auth.md section
-// 12.1). TOTP enrollment, reset, and admin event types belong to V3-02
-// and are not listed here.
+// 12.1). The V3-02 types (TOTP enrollment, reset, admin) are listed
+// here as well, so their writers use the union instead of casts
+// (DA-02-K09).
 export const AUDIT_EVENT_TYPES = {
   installationCompleted: 'installation_completed',
   installationFailed: 'installation_failed',
@@ -109,9 +110,16 @@ export const AUDIT_EVENT_TYPES = {
   sessionRevoked: 'session_revoked',
   passwordChanged: 'password_changed',
   passwordChangeFailed: 'password_change_failed',
+  passwordResetRequested: 'password_reset_requested',
+  passwordResetCompleted: 'password_reset_completed',
+  totpEnrolled: 'totp_enrolled',
+  totpDisabled: 'totp_disabled',
   recoveryCodeUsed: 'recovery_code_used',
+  recoveryCodesRegenerated: 'recovery_codes_regenerated',
   stepUpSucceeded: 'step_up_succeeded',
   stepUpFailed: 'step_up_failed',
+  accountDisabled: 'account_disabled',
+  accountRestored: 'account_restored',
   agentTokenCreated: 'agent_token_created',
   agentTokenRevoked: 'agent_token_revoked',
   agentTokenUsed: 'agent_token_used',

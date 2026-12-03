@@ -55,7 +55,8 @@ const WRONG_PASSWORD = 'fixture-wrong-password-1';
 const TOTP_EMAIL = 'stepup-totp@example.invalid';
 const TOTP_PASSWORD = 'fixture-stepup-totp-password-1';
 // RFC 6238 test-vector style Base32 secret, fixture only.
-const TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+// DA-02-F18: 32-char canonical Base32 for a 20-byte secret, matching production. The previous 16-char value decoded to 10 bytes and is now rejected by the 16-byte minimum.
+const TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const MINUTE_MS = 60_000;
 // Recovery codes for the step-up tests. Alphabet-valid per
 // desain-auth.md section 1.4 (no l, o, 0, or 1); the server only
@@ -192,6 +193,7 @@ describe('POST /api/auth/step-up success', () => {
 
     const res = await stepUp(app, before, { password: USER_PASSWORD });
     expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
     const data = bodyOf(res).data as Record<string, unknown>;
     expect(Object.keys(data)).toEqual(['csrfToken']);
     expect(typeof data['csrfToken']).toBe('string');
@@ -569,6 +571,9 @@ describe('POST /api/auth/step-up with a recovery code (DA-02-F04)', () => {
     expect(res.statusCode).toBe(200);
     expect(await fixture.store.countUnusedRecoveryCodes(userId)).toBe(0);
     expect(fixture.store.auditEvents.map((event) => event.eventType)).toContain('recovery_code_used');
+    const used = fixture.store.auditEvents.find((event) => event.eventType === 'recovery_code_used');
+    // The single seeded code was consumed, so none remain (G47).
+    expect(used?.metadata).toMatchObject({ remainingRecoveryCodes: 0 });
     const succeeded = fixture.store.auditEvents.find((event) => event.eventType === 'step_up_succeeded');
     expect(succeeded?.metadata).toMatchObject({ recoveryCodeUsed: true });
     // The fresh step-up unlocks a sensitive action, which is the

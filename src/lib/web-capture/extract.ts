@@ -88,13 +88,19 @@ export function toAbsoluteUrl(value: string, baseUrl: string) {
   // '\x01javascript:' passes a plain scheme test yet parses as javascript:
   // (DA21-14). Test the scheme on the compacted view the parser
   // effectively sees, using the same strip pattern as the DA21-03 fix in
-  // tiptap-editor.tsx, and keep the original value for parsing so
-  // legitimate spaces survive as %20.
+  // tiptap-editor.tsx. Parse the C0-stripped value (below) so
+  // legitimate spaces survive as %20 while control characters cannot
+  // hide percent-encoded in the path.
   const compacted = trimmed.replace(/[\x00-\x1F\x7F\s]/g, '')
   if (BLOCKED_URL_SCHEMES.test(compacted)) return ''
 
+  // DA21-14 (w7-c, rekonsiliasi merge): parse the C0-stripped value,
+  // so an embedded control character cannot survive percent-encoded
+  // in a canonical path. The strip touches only C0 controls, so
+  // legitimate spaces still encode as %20.
+  const cleaned = trimmed.replace(/[\x00-\x1F]/g, '')
   try {
-    const absolute = new URL(trimmed, baseUrl)
+    const absolute = new URL(cleaned, baseUrl)
     // Belt and braces: the check runs on the parsed URL, so any
     // obfuscation the parser resolves to a blocked scheme is still
     // rejected (same shape as the server isValidHttpUrl protocol check

@@ -64,8 +64,9 @@ import {
   validationFailed,
   type FieldIssue,
 } from '../auth/validation.js';
-import { PASSWORD_CHANGE_FAILURE_LIMIT, PASSWORD_CHANGE_FAILURE_WINDOW_MS } from '../auth/values.js';
+import { PASSWORD_CHANGE_FAILURE_LIMIT, PASSWORD_CHANGE_FAILURE_WINDOW_MS, PASSWORD_MAX_LENGTH } from '../auth/values.js';
 import { changePassword } from '../services/auth/password-change.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthPasswordRouteDeps {
   auth: AuthContext;
@@ -81,9 +82,19 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
     '/api/auth/password/change',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const body = requireBodyObject(request.body);
       const issues: FieldIssue[] = [...unknownFieldIssues(body, ['currentPassword', 'newPassword'])];
-      const currentPassword = requiredString(body, 'currentPassword', issues);
+      // DA-03-F07, DA-04-F07: the current password gets the same
+      // 128-code-point route bound the step-up route already has,
+      // so an oversized value answers 400 before any Argon2 work.
+      // The new password gets NO route bound here: it is the
+      // post-verification value, and a bound on it would change the
+      // 401-vs-400 precedent (a wrong current password with an
+      // over-long new password still answers 401, per DA-04-F07).
+      const currentPassword = requiredString(body, 'currentPassword', issues, {
+        maxCodePoints: PASSWORD_MAX_LENGTH,
+      });
       const newPassword = requiredString(body, 'newPassword', issues);
       throwIfIssues(issues);
 
@@ -122,6 +133,19 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
         newPassword: newPassword as string,
         request,
         now: new Date(nowMs),
+        // DA-02-K08: the password_changed audit event rides
+        // inside the replaceUserPassword transaction, so a failed
+        // audit write fails the credential change instead of
+        // standing beside it best-effort. Katalog 12.1 metadata
+        // for password_changed is the account id.
+        audit: {
+          userId: loaded.user.id,
+          actorUserId: loaded.user.id,
+          eventType: 'password_changed',
+          ip,
+          userAgent,
+          metadata: { userId: loaded.user.id },
+        },
       });
 
       if (result.outcome === 'invalid_current') {
@@ -153,20 +177,11 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
         throw validationFailed([{ field: 'newPassword', issue: result.issue }]);
       }
 
-      await recordAudit(
-        store,
-        {
-          userId: loaded.user.id,
-          actorUserId: loaded.user.id,
-          eventType: 'password_changed',
-          ip,
-          userAgent,
-          metadata: {},
-        },
-        () => {
-          request.log.warn({ event: 'password_changed' }, 'audit write failed');
-        },
-      );
+      // DA-02-K08: the password_changed audit event was written
+      // inside the replaceUserPassword transaction by
+      // changePassword (see the audit input above); a failed audit
+      // write fails the change itself, so there is no post-hoc
+      // best-effort write here anymore.
       reply.header(
         'Set-Cookie',
         buildSessionCookie(

@@ -75,6 +75,7 @@ import {
   validateWorkspacePath,
 } from '../lib/paths.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
+import { requirePrincipal } from './settings.js';
 import type { WorkspaceEntry } from '../services/workspace/read.js';
 import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import { fieldError, rejectUnknownFields } from '../services/workspace/write-guards.js';
@@ -179,6 +180,8 @@ export async function registerWorkspaceMkdirRoutes(
     '/api/workspace/mkdir',
     { config: { requiresAuth: true }, bodyLimit: MKDIR_BODY_LIMIT_BYTES },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       // Fase 2, S-P0-13 (AD-1112 D2): identity resolves before any
       // disk access; a null identity answers the generic 404
       // (AD-08), an unwired resolver or an unset parent root

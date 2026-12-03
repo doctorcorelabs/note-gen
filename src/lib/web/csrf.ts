@@ -60,6 +60,8 @@
 // session-check.ts or boot-guard.ts: it reports expiry through
 // listeners, and the guard modules keep their own contract.
 
+import { createRequestId } from "./api-client";
+
 export const CSRF_ENDPOINT = "/api/auth/csrf";
 
 /** Canonical header name for the CSRF token (kontrak 1.2). */
@@ -85,6 +87,7 @@ export type CsrfFetchErrorReason =
   | "unauthenticated"
   | "invalid_response"
   | "server_error"
+  | "rate_limited"
   | "network_error"
   | "timeout";
 
@@ -92,17 +95,25 @@ export type CsrfFetchErrorReason =
  * Thrown when GET /api/auth/csrf does not yield a usable token. The
  * message never contains the token value. Callers branch on
  * `sessionExpired` (true only for HTTP 401) and `reason`, never on
- * the message text.
+ * the message text. `requestId` carries the response X-Request-Id
+ * (or the envelope requestId) for correlation (DA-06-04); it is
+ * null when no response was received.
  */
 export class CsrfTokenError extends Error {
   readonly status?: number;
   readonly wireCode?: string;
   readonly reason: CsrfFetchErrorReason;
   readonly sessionExpired: boolean;
+  readonly requestId: string | null;
 
   constructor(
     message: string,
-    options: { status?: number; wireCode?: string; reason: CsrfFetchErrorReason },
+    options: {
+      status?: number;
+      wireCode?: string;
+      reason: CsrfFetchErrorReason;
+      requestId?: string | null;
+    },
   ) {
     super(message);
     this.name = "CsrfTokenError";
@@ -110,6 +121,7 @@ export class CsrfTokenError extends Error {
     this.wireCode = options.wireCode;
     this.reason = options.reason;
     this.sessionExpired = options.reason === "unauthenticated";
+    this.requestId = options.requestId ?? null;
   }
 }
 
@@ -208,6 +220,12 @@ export interface CsrfTokenStoreDeps {
    * treated as 0.
    */
   timeoutMs?: number;
+  /**
+   * Supplies X-Request-Id values for the token fetch (DA-06-04).
+   * Defaults to the shared ApiClient generator, so the CSRF fetch
+   * correlates with the same id scheme as every other request.
+   */
+  requestIdProvider?: () => string;
 }
 
 /**
@@ -252,6 +270,7 @@ export function createCsrfTokenStore(deps: CsrfTokenStoreDeps = {}): CsrfTokenSt
   const fetchFn = deps.fetchFn ?? fetch;
   const endpoint = deps.endpoint ?? CSRF_ENDPOINT;
   const timeoutMs = deps.timeoutMs ?? CSRF_FETCH_TIMEOUT_MS;
+  const requestIdProvider = deps.requestIdProvider ?? createRequestId;
 
   let cached: string | null = null;
   let generation = 0;
@@ -277,19 +296,33 @@ export function createCsrfTokenStore(deps: CsrfTokenStoreDeps = {}): CsrfTokenSt
         fetchFn(endpoint, {
           method: "GET",
           credentials: "include",
-          headers: { Accept: "application/json" },
+          headers: { Accept: "application/json", "X-Request-Id": requestIdProvider() },
           cache: "no-store",
           signal: controller.signal,
         }),
         timeoutPromise,
       ]);
       const bodyText = await Promise.race([response.text(), timeoutPromise]);
+      // Correlation for the failure: the response header wins, the
+      // envelope requestId is the fallback (DA-06-04).
+      const responseRequestId = (() => {
+        try {
+          const header = response.headers?.get("X-Request-Id");
+          if (typeof header === "string" && header !== "") {
+            return header;
+          }
+        } catch {
+          // Fall through to the envelope value below.
+        }
+        return parseErrorEnvelopeBody(bodyText).requestId ?? null;
+      })();
       if (response.status === 401) {
         const envelope = parseErrorEnvelopeBody(bodyText);
         throw new CsrfTokenError("Session expired while fetching the CSRF token", {
           status: response.status,
           wireCode: envelope.code ?? UNAUTHENTICATED_CODE,
           reason: "unauthenticated",
+          requestId: responseRequestId,
         });
       }
       if (response.status !== 200) {
@@ -297,7 +330,13 @@ export function createCsrfTokenStore(deps: CsrfTokenStoreDeps = {}): CsrfTokenSt
         throw new CsrfTokenError("CSRF token endpoint returned an unexpected status", {
           status: response.status,
           wireCode: envelope.code,
-          reason: response.status >= 500 ? "server_error" : "invalid_response",
+          reason:
+            response.status === 429
+              ? "rate_limited"
+              : response.status >= 500
+                ? "server_error"
+                : "invalid_response",
+          requestId: responseRequestId,
         });
       }
       const token = parseCsrfTokenBody(bodyText);
@@ -305,6 +344,7 @@ export function createCsrfTokenStore(deps: CsrfTokenStoreDeps = {}): CsrfTokenSt
         throw new CsrfTokenError("CSRF token endpoint returned an unusable response", {
           status: response.status,
           reason: "invalid_response",
+          requestId: responseRequestId,
         });
       }
       return token;
@@ -627,7 +667,11 @@ export async function withCsrfRetry<T>(
       return refresh ? await seam.csrf.refreshToken() : await seam.csrf.getToken();
     } catch (error) {
       if (error instanceof CsrfTokenError && error.sessionExpired) {
-        seam.onUnauthorized({ code: error.wireCode, path: options.path });
+        seam.onUnauthorized({
+          code: error.wireCode,
+          requestId: error.requestId ?? undefined,
+          path: options.path,
+        });
       }
       throw error;
     }

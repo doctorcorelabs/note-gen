@@ -21,7 +21,9 @@
 //   loadSessionAndUser when they need more than the principal.
 // - Bodies are validated strictly: unknown fields are rejected with
 //   details.fields (kontrak section 1.5). Logout, logout-all, and
-//   session revoke carry no body schema and ignore any body sent.
+//   session revoke carry no body schema, so a body with any field
+//   is rejected (DA-04-F08); a missing body or an empty object is
+//   accepted.
 // - Setup, login, and login/totp answers carry Cache-Control
 //   no-store, set at handler entry so error answers keep it too
 //   (T-28-1).
@@ -47,9 +49,11 @@ import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { createOriginPreHandler, getPrincipal } from '../middleware/auth-hook.js';
 import { csrfTokenForSession } from '../middleware/csrf.js';
 import {
+  LOGIN_LOCKED_AUDIT_SCOPE,
   checkAndCountSetupAttempt,
   checkLockout,
   checkLoginBuckets,
+  recordFailureBucket,
   recordLoginFailureBuckets,
   recordLoginFailureLockout,
   recordLoginIpFailureBucket,
@@ -59,7 +63,7 @@ import { loadSessionAndUser } from '../middleware/session.js';
 import { requireStore, type AuthContext } from '../auth/context.js';
 import {
   buildSessionCookie,
-  clearSessionCookie,
+  clearAllSessionCookies,
   clientIp,
   hashToken,
   isPlausibleEmail,
@@ -73,6 +77,7 @@ import {
 import { passwordShapeIssue } from '../auth/passwords.js';
 import {
   assertRole,
+  assertSessionMintingAvailable,
   createSessionForLogin,
   isStepUpFresh,
   recordAudit,
@@ -83,10 +88,11 @@ import {
   type MeData,
 } from '../auth/service.js';
 import { InstallationAlreadyCompletedError, type AuthUserRow } from '../auth/store.js';
-import { deriveSealKey, unsealTotpSecret } from '../auth/totp-seal.js';
+import { deriveTotpSealKeys, unsealTotpSecretWithKeys } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../auth/totp-verify.js';
 import {
   optionalString,
+  rejectNonEmptyBody,
   requireBodyObject,
   requiredString,
   throwIfIssues,
@@ -94,16 +100,13 @@ import {
   type FieldIssue,
 } from '../auth/validation.js';
 import { LOGIN_CHALLENGE_MAX_ATTEMPTS, LOGIN_CHALLENGE_MS, PASSWORD_MAX_LENGTH } from '../auth/values.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthCoreRouteDeps {
   auth: AuthContext;
 }
 
 const DEFAULT_WORKSPACE_NAME = 'Workspace';
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
-}
 
 function requestIp(request: FastifyRequest, auth: AuthContext): string | undefined {
   return clientIp(request, auth.trustProxy);
@@ -163,11 +166,26 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         eventType: 'login_succeeded',
         ip,
         userAgent,
-        metadata: { recoveryCodeUsed: options.recoveryCodeUsed },
+        // DA-02-F11: katalog 12.1 metadata for login_succeeded
+        // is the session id (row), the device label, and whether
+        // a TOTP code or a recovery code was used. totpUsed is
+        // true exactly when the account has TOTP enabled and the
+        // login did not go through a recovery code.
+        metadata: {
+          sessionId: created.row.id,
+          deviceLabel: created.row.deviceLabel,
+          totpUsed: user.totpEnabled && !options.recoveryCodeUsed,
+          recoveryCodeUsed: options.recoveryCodeUsed,
+        },
       },
       auditFailed(request, 'login_succeeded'),
     );
     if (options.recoveryCodeUsed) {
+      // The code was already marked used before this function ran,
+      // so the count below is the remaining balance after this
+      // login (G47): the audit event carries the number, never a
+      // code value.
+      const remainingCodes = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(user.id));
       await recordAudit(
         store,
         {
@@ -176,7 +194,12 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'recovery_code_used',
           ip,
           userAgent,
-          metadata: {},
+          // DA-02-F11: katalog 12.1 metadata for
+          // recovery_code_used is the account id (the userId
+          // column) plus the remaining-code count. Both keys are
+          // kept so the G47 name (remainingRecoveryCodes) and the
+          // F11 name (remainingCodes) stay valid.
+          metadata: { remainingCodes, remainingRecoveryCodes: remainingCodes },
         },
         auditFailed(request, 'recovery_code_used'),
       );
@@ -233,6 +256,18 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (completed) {
       throw ApiError.notFound();
     }
+    // DA-02-F15: a missing or short setup token must never guard
+    // setup, including on the AD-72 warn-and-continue path where
+    // boot proceeded without the prerequisite. Setup cannot run
+    // until a token of sufficient length is configured, so the
+    // handler refuses with 503 (the deployment is misconfigured),
+    // not the 401 a wrong token would get, so the misconfiguration
+    // is never mistaken for a wrong token. The 404/401 response
+    // shape for the completed and wrong-token cases is unchanged;
+    // unifying it stays a decision for the AD forum, not this fix.
+    if (!auth.setupTokenLengthOk) {
+      throw ApiError.serviceUnavailable('Setup is not available.');
+    }
     const ip = requestIp(request, auth);
     const rate = await checkAndCountSetupAttempt({ store, ip, authSecret: auth.authSecret, nowMs });
     if (!rate.allowed) {
@@ -259,14 +294,18 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     }
     const passwordHash = await auth.hasher.hash(password as string);
     try {
-      const created = await store.createFirstAccount({
-        email,
-        passwordHash,
-        workspaceName,
-        now: new Date(nowMs),
-        ip: ip ?? null,
-        userAgent: truncateUserAgent(requestUserAgent(request)),
-      });
+      const created = await unavailableOnDbError(
+        () =>
+          store.createFirstAccount({
+            email,
+            passwordHash,
+            workspaceName,
+            now: new Date(nowMs),
+            ip: ip ?? null,
+            userAgent: truncateUserAgent(requestUserAgent(request)),
+          }),
+        { passthrough: [InstallationAlreadyCompletedError] },
+      );
       return reply.code(201).send(successEnvelope({ id: created.userId, email, workspaceId: created.workspaceId }));
     } catch (error) {
       if (error instanceof InstallationAlreadyCompletedError) {
@@ -274,7 +313,19 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         // generic 404 as a completed installation.
         throw ApiError.notFound();
       }
-      throw ApiError.serviceUnavailable('The database is not available.');
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      // DA-04-F12: an unexpected failure while creating the first
+      // account is a 500, not a 503. A 503 claims the database is
+      // down; a code defect is not a database outage, and answering
+      // 503 for it hides the defect from every monitor. The detail
+      // goes to the server log only, never to the response. (Whether
+      // 500-vs-503-when-the-database-is-down is itself the right
+      // rule is AD-115, still open; this fix only stops the
+      // catch-all from mislabeling non-database failures.)
+      request.log.error({ err: error }, 'first account creation failed');
+      throw ApiError.internalError();
     }
   });
 
@@ -307,23 +358,39 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (user !== null) {
       const lockout = await checkLockout(store, user.id, nowMs);
       if (lockout.locked) {
-        // One login_locked event per locked attempt (katalog 12.1):
-        // repeated attempts inside the lockout window each write
-        // one event, so the audit trail shows every enforcement.
+        // The cheap 429 path is bounded: record the IP login bucket
+        // so repeated locked attempts trip the 20/15min IP limit
+        // (DA-03-F03). Without this, the lockout branch answered
+        // 429 forever without counting anything.
+        await recordLoginIpFailureBucket({ store, ip, authSecret: auth.authSecret, nowMs });
+        // At most one login_locked event per account per 15-minute
+        // window (DA-03-F03): the katalog 12.1 event means "lockout
+        // applied", not "a locked attempt was made", so one event
+        // per locked attempt floods the audit table under attack.
         // Best-effort like the sibling login events: a failed audit
         // write logs a warning and never changes the 429.
-        await recordAudit(
+        const auditCount = await recordFailureBucket({
           store,
-          {
-            userId: user.id,
-            actorUserId: null,
-            eventType: 'login_locked',
-            ip: ip ?? null,
-            userAgent: truncateUserAgent(requestUserAgent(request)),
-            metadata: { lockoutLevel: lockout.lockoutLevel, lockoutDurationMs: lockout.lockoutDurationMs },
-          },
-          auditFailed(request, 'login_locked'),
-        );
+          scope: LOGIN_LOCKED_AUDIT_SCOPE,
+          rawKey: user.id,
+          authSecret: auth.authSecret,
+          windowMs: 15 * 60 * 1000,
+          nowMs,
+        });
+        if (auditCount === 1) {
+          await recordAudit(
+            store,
+            {
+              userId: user.id,
+              actorUserId: null,
+              eventType: 'login_locked',
+              ip: ip ?? null,
+              userAgent: truncateUserAgent(requestUserAgent(request)),
+              metadata: { lockoutLevel: lockout.lockoutLevel, lockoutDurationMs: lockout.lockoutDurationMs },
+            },
+            auditFailed(request, 'login_locked'),
+          );
+        }
         sendRateLimited(reply, request.id, lockout.retryAfterSeconds);
         return reply;
       }
@@ -354,7 +421,9 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(requestUserAgent(request)),
-          metadata: {},
+          // DA-02-F11: katalog 12.1 metadata for login_failed
+          // is the stage that failed (password/totp).
+          metadata: { stage: 'password' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -429,7 +498,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(userAgent),
-          metadata: { challengeBinding: 'mismatch' },
+          // DA-02-F11: the binding failure happens at the TOTP
+          // step, so it carries stage 'totp' next to the
+          // binding detail.
+          metadata: { stage: 'totp', challengeBinding: 'mismatch' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -448,10 +520,12 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     let usedRecovery = false;
     if (code !== undefined) {
       const credential = await unavailableOnDbError(() => store.findTotpCredential(user.id));
-      const key = deriveSealKey(auth.encryptionKey);
+      // Previous keys are tried in order (DA-02-K02): a credential
+      // sealed before a rotation still verifies.
+      const keys = deriveTotpSealKeys(auth.encryptionKey, auth.previousEncryptionKeys);
       const secret =
-        credential !== null && key !== null
-          ? unsealTotpSecret(credential.secretSealed, key, credential.keyVersion)
+        credential !== null
+          ? unsealTotpSecretWithKeys(credential.secretSealed, keys, credential.keyVersion)
           : null;
       if (secret !== null && credential !== null) {
         const result = verifyTotpCode({
@@ -461,6 +535,11 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           lastUsedStep: credential.lastUsedStep,
         });
         if (result.valid) {
+          // DA-02-F10: preflight BEFORE the claim (see
+          // step-up): without AUTH_SECRET the session below
+          // cannot be minted, and a claim first would burn the
+          // code for nothing.
+          assertSessionMintingAvailable(auth.authSecret);
           verified = await unavailableOnDbError(() => store.claimTotpStep(user.id, result.step, now));
         }
       }
@@ -469,6 +548,10 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         store.findUnusedRecoveryCode(user.id, hashToken(normalizeRecoveryCode(recoveryCode))),
       );
       if (row !== null) {
+        // DA-02-F10: preflight BEFORE the mark, same reason:
+        // a consumed recovery code must not be burned when
+        // the session below cannot be minted.
+        assertSessionMintingAvailable(auth.authSecret);
         verified = await unavailableOnDbError(() => store.markRecoveryCodeUsed(row.id, now));
         usedRecovery = verified;
       }
@@ -488,7 +571,9 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
           eventType: 'login_failed',
           ip: ip ?? null,
           userAgent: truncateUserAgent(userAgent),
-          metadata: {},
+          // DA-02-F11: the TOTP step failed (wrong, replayed,
+          // or missing code, or an unusable recovery code).
+          metadata: { stage: 'totp' },
         },
         auditFailed(request, 'login_failed'),
       );
@@ -502,10 +587,12 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // POST /api/auth/logout: delete the current session server-side
   // and clear the cookie. 200 with null data.
   app.post('/api/auth/logout', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const store = requireStore(auth);
     await unavailableOnDbError(() => store.deleteSessionById(principal.sessionId));
     await recordAudit(
@@ -516,11 +603,15 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         eventType: 'logout',
         ip: requestIp(request, auth) ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
-        metadata: {},
+        // DA-02-F11: katalog 12.1 metadata for logout is the
+        // session id.
+        metadata: { sessionId: principal.sessionId },
       },
       auditFailed(request, 'logout'),
     );
-    reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+    // DA-02-F07: clear both cookie names, so a browser holding a
+    // stale name from the other mode does not keep it after logout.
+    reply.header('Set-Cookie', clearAllSessionCookies());
     return reply.code(200).send(successEnvelope(null));
   });
 
@@ -528,10 +619,12 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // bump the credential epoch, and clear the cookie. Requires a
   // fresh step-up (403 step_up_required otherwise).
   app.post('/api/auth/logout-all', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const loaded = await loadSessionAndUser(auth, request, principal);
     if (loaded === null) {
       throw ApiError.unauthenticated();
@@ -541,29 +634,33 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     }
     const store = requireStore(auth);
     await unavailableOnDbError(() =>
-      store.bumpEpochAndRevokeAllSessions(loaded.user.id, {
+      // DA-02-F11: the audit is a builder because the
+      // deleted-session count (katalog 12.1 metadata for
+      // logout_all) is only known after the delete runs.
+      store.bumpEpochAndRevokeAllSessions(loaded.user.id, (revokedSessions) => ({
         userId: loaded.user.id,
         actorUserId: loaded.user.id,
         eventType: 'logout_all',
         ip: requestIp(request, auth) ?? null,
         userAgent: truncateUserAgent(requestUserAgent(request)),
-        metadata: {},
-      }),
+        metadata: { revokedSessions },
+      })),
     );
-    reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+    // DA-02-F07: clear both cookie names (see logout).
+    reply.header('Set-Cookie', clearAllSessionCookies());
     return reply.code(200).send(successEnvelope(null));
   });
 
   // GET /api/auth/sessions: the requester's own sessions, newest
   // activity first. No session ids, hashes, or CSRF tokens.
   app.get('/api/auth/sessions', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
     const store = requireStore(auth);
     const rows = await unavailableOnDbError(() => store.listSessionsByUser(principal.userId));
-    noStore(reply);
     return reply.code(200).send(successEnvelope(rows.map((row) => toSessionListEntry(row, principal.sessionId))));
   });
 
@@ -575,6 +672,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
+    rejectNonEmptyBody(request.body);
     const params = request.params as { id?: unknown };
     const id = typeof params.id === 'string' ? params.id : '';
     if (!isUuid(id)) {
@@ -599,7 +697,8 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
       auditFailed(request, 'session_revoked'),
     );
     if (id === principal.sessionId) {
-      reply.header('Set-Cookie', clearSessionCookie({ cookieSecure: auth.cookieSecure }));
+      // DA-02-F07: clear both cookie names (see logout).
+      reply.header('Set-Cookie', clearAllSessionCookies());
     }
     return reply.code(200).send(successEnvelope(null));
   });
@@ -609,6 +708,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // frontend re-fetches it after a reload, when its in-memory copy
   // is gone. Never cached.
   app.get('/api/auth/csrf', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -621,7 +721,6 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     if (csrfToken === null) {
       throw ApiError.serviceUnavailable('Authentication is not configured.');
     }
-    noStore(reply);
     return reply.code(200).send(successEnvelope({ csrfToken }));
   });
 
@@ -633,6 +732,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // the data fields beyond ok are for the UI and are intentionally
   // tolerant on the guard side.
   app.get('/api/auth/me', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
@@ -646,11 +746,15 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
     // resolveDefaultWorkspaceId, so a non-owner member sees the
     // workspace data endpoints serve them instead of null.
     const workspace = await unavailableOnDbError(() => store.findDefaultWorkspaceForUser(loaded.user.id));
+    const recoveryCodesRemaining = loaded.user.totpEnabled
+      ? await unavailableOnDbError(() => store.countUnusedRecoveryCodes(loaded.user.id))
+      : null;
     const body: MeData = {
       id: loaded.user.id,
       email: loaded.user.email,
       role: assertRole(loaded.user.role),
       totpEnabled: loaded.user.totpEnabled,
+      recoveryCodesRemaining,
       createdAt: loaded.user.createdAt.toISOString(),
       lastLoginAt: loaded.user.lastLoginAt === null ? null : loaded.user.lastLoginAt.toISOString(),
       workspaceId: workspace === null ? null : workspace.id,
@@ -663,7 +767,6 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
         stepUpAt: loaded.row.stepUpAt === null ? null : loaded.row.stepUpAt.toISOString(),
       },
     };
-    noStore(reply);
     return reply.code(200).send(successEnvelope(body));
   });
 

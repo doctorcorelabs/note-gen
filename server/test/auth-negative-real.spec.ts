@@ -144,7 +144,7 @@ const USER_AGENT_B = 'OtherFixtureBrowser/2.0 (Test OS)';
 const START_MS = 1_800_000_000_000;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
-const TOTP_SECRET_BASE32 = 'JBSWY3DPEHPK3PXP';
+const TOTP_SECRET_BASE32 = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'; // DA-02-F18: 20-byte canonical secret.
 const RECOVERY_CODE_FIXTURE = 'abcd-efgh-ijkl-mnop';
 
 function sha256Hex(value: string): string {
@@ -381,6 +381,7 @@ class FakeAuthStore {
   async replaceUserPassword(
     userId: string,
     input: { passwordHash: string; passwordChangedAt: Date },
+    options?: { audit?: Record<string, unknown>; clearLockout?: boolean },
   ): Promise<number> {
     const user = this.users.get(userId);
     if (user === undefined) {
@@ -391,24 +392,27 @@ class FakeAuthStore {
     user.credentialEpoch += 1;
     user.updatedAt = input.passwordChangedAt;
     await this.deleteSessionsByUser(userId);
+    if (options?.audit !== undefined) {
+      await this.insertAuditEvent(options.audit as unknown as Parameters<FakeAuthStore['insertAuditEvent']>[0]);
+    }
     return user.credentialEpoch;
   }
 
   async bumpEpochAndRevokeAllSessions(
     userId: string,
-    audit?: Record<string, unknown>,
-  ): Promise<number> {
+    audit?: (revokedSessions: number) => Record<string, unknown>,
+  ): Promise<{ epoch: number; revokedSessions: number }> {
     const user = this.users.get(userId);
     if (user === undefined) {
       throw new Error('Epoch bump found no user row.');
     }
     user.credentialEpoch += 1;
     user.updatedAt = this.now();
-    await this.deleteSessionsByUser(userId);
+    const revokedSessions = await this.deleteSessionsByUser(userId);
     if (audit !== undefined) {
-      await this.insertAuditEvent(audit as unknown as Parameters<FakeAuthStore['insertAuditEvent']>[0]);
+      await this.insertAuditEvent(audit(revokedSessions) as unknown as Parameters<FakeAuthStore['insertAuditEvent']>[0]);
     }
-    return user.credentialEpoch;
+    return { epoch: user.credentialEpoch, revokedSessions };
   }
 
   async createSession(input: CreateSessionInput): Promise<FakeSessionRow> {

@@ -19,9 +19,12 @@
 // - Path ids are validated as UUIDs; a malformed id answers the same
 //   generic 404 as an unknown id (mirrors the own-session revoke in
 //   routes/auth-core.ts).
-// - Bodies are ignored: disable, restore, and session revoke carry
-//   no body schema, like logout in auth-core.ts. No reason field is
-//   accepted, because the contract defines none.
+// - Bodies are rejected when they carry fields: disable, restore,
+//   and session revoke carry no body schema, like logout in
+//   auth-core.ts, so a body with any field answers 400
+//   validation_failed (DA-04-F08); a missing body or an empty object
+//   is accepted. No reason field is accepted, because the contract
+//   defines none.
 // - The list response carries Cache-Control: no-store, like /me and
 //   /csrf: account metadata must never sit in a shared cache.
 //
@@ -33,6 +36,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { getPrincipal } from '../middleware/auth-hook.js';
 import { clientIp, isUuid, truncateUserAgent } from '../auth/crypto.js';
+import { rejectNonEmptyBody } from '../auth/validation.js';
+import { noStore } from './response-headers.js';
 import {
   disableAccount,
   listAccounts,
@@ -46,10 +51,6 @@ export interface AuthAdminRouteDeps {
   store: AdminAccountStore;
   clock?: () => number;
   trustProxy?: boolean;
-}
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
 }
 
 function factsOf(request: FastifyRequest, deps: AuthAdminRouteDeps): AdminRequestFacts {
@@ -81,12 +82,12 @@ export async function registerAuthAdminRoutes(
   // enforces the admin role and shapes each entry to exactly the
   // four pinned fields.
   app.get('/api/admin/users', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
     const accounts = await listAccounts(store, principal);
-    noStore(reply);
     return reply.code(200).send(successEnvelope(accounts));
   });
 
@@ -96,10 +97,12 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/disable',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       await disableAccount(store, principal, id, factsOf(request, deps));
       return reply.code(200).send(successEnvelope(null));
@@ -113,10 +116,12 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/restore',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       await restoreAccount(store, principal, id, factsOf(request, deps));
       return reply.code(200).send(successEnvelope(null));
@@ -131,10 +136,12 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/sessions/:sessionId',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
+      rejectNonEmptyBody(request.body);
       const id = pathId(request, 'id');
       const sessionId = pathId(request, 'sessionId');
       await revokeAccountSession(store, principal, id, sessionId, factsOf(request, deps));

@@ -67,6 +67,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isTextFilePath } from '../lib/paths.js';
 import { buildRevision, quoteETag } from '../lib/revision.js';
 import { getPrincipal } from '../middleware/auth-hook.js';
+import { requirePrincipal } from './settings.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { createV304aPathPort } from '../services/workspace/write-adapter.js';
 import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
@@ -79,12 +80,12 @@ import {
   type ConflictState,
 } from '../services/workspace/write-guards.js';
 import {
-  IDEMPOTENCY_KEY_MAX_LENGTH,
   IDEMPOTENCY_SCOPE,
   hashBytes,
   hashIdempotencyRequest,
   stableStringify,
 } from '../services/workspace/write-idempotency.js';
+import { parseIdempotencyKey } from '../lib/idempotency.js';
 import type {
   IdempotencyPort,
   StoredIdempotentResponse,
@@ -115,6 +116,12 @@ export const MOVE_BODY_LIMIT_BYTES = 64 * 1024;
 // Rewrite scan bounds (desain section 6.4).
 export const MAX_REWRITE_FILES = 5000;
 export const REWRITE_SCAN_TIMEOUT_MS = 30 * 1000;
+
+// Move bound (DA-05-09): a folder move counts its whole subtree
+// before renaming, so the count itself is bounded the same way as
+// the rewrite scan (desain 6.4, 5000 files). A larger subtree is
+// rejected 413 before any mutation; move it in smaller batches.
+export const MAX_MOVE_SUBTREE_ENTRIES = 5000;
 
 const MOVE_ROUTE_PATH = '/api/workspace/move';
 const REPAIR_LINKS_ROUTE_PATH = '/api/workspace/move/repair-links';
@@ -390,7 +397,10 @@ async function suggestedCopyPath(rootReal: string, path: string): Promise<string
 
 // Count the moved entry plus every entry below it (files, folders,
 // and symlinks as entries; symlinked directories are not followed).
-// Hidden entries count: they move with the subtree.
+// Hidden entries count: they move with the subtree. The count is
+// bounded (DA-05-09): a subtree past MAX_MOVE_SUBTREE_ENTRIES is
+// rejected 413 before the rename, instead of scanning tens of
+// thousands of entries on one request.
 async function countSubtree(absolute: string, isDirectory: boolean): Promise<number> {
   if (!isDirectory) {
     return 1;
@@ -402,6 +412,11 @@ async function countSubtree(absolute: string, isDirectory: boolean): Promise<num
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
       count += 1;
+      if (count > MAX_MOVE_SUBTREE_ENTRIES) {
+        throw ApiError.payloadTooLarge(
+          `The folder has more than ${MAX_MOVE_SUBTREE_ENTRIES} entries; move it in smaller batches.`,
+        );
+      }
       if (entry.isDirectory()) {
         stack.push(join(dir, entry.name));
       }
@@ -437,8 +452,16 @@ async function ensureTargetParents(targetAbsolute: string, rootReal: string): Pr
 // anywhere under the root, skipping hidden segments and symlink
 // entries, never following symlinked directories. Candidates are
 // collected before any rewrite write, so temp files created by
-// atomic writes are never rescanned.
-async function collectRewriteCandidates(rootReal: string): Promise<string[]> {
+// atomic writes are never rescanned. Collection stops as soon as
+// the limit is reached (DA-05-09): the traversal does not walk a
+// whole huge tree just to discard the overflow. truncatedAt names
+// the directory the scan stopped in ('' for the root), so the
+// caller can report the overflow honestly instead of silently
+// succeeding.
+async function collectRewriteCandidates(
+  rootReal: string,
+  limit: number = MAX_REWRITE_FILES,
+): Promise<{ candidates: string[]; truncated: boolean; truncatedAt: string }> {
   const candidates: string[] = [];
   const stack: Array<{ absolute: string; segments: string[] }> = [{ absolute: rootReal, segments: [] }];
   while (stack.length > 0) {
@@ -465,11 +488,15 @@ async function collectRewriteCandidates(rootReal: string): Promise<string[]> {
         stack.push({ absolute: join(current.absolute, entry.name), segments });
       } else if (entry.isFile() && entry.name.endsWith('.md')) {
         candidates.push(segments.join('/'));
+        if (candidates.length >= limit) {
+          candidates.sort();
+          return { candidates, truncated: true, truncatedAt: current.segments.join('/') };
+        }
       }
     }
   }
   candidates.sort();
-  return candidates;
+  return { candidates, truncated: false, truncatedAt: '' };
 }
 
 async function writeFileAtomic(absolute: string, content: Buffer): Promise<void> {
@@ -502,13 +529,21 @@ export async function rewriteWorkspaceLinks(options: {
   const skipped: MoveSkippedFile[] = [];
   const pending: MoveSkippedFile[] = [];
   const startedAt = Date.now();
-  const candidates = await collectRewriteCandidates(rootReal);
-  const processable = candidates.slice(0, MAX_REWRITE_FILES);
-  for (const path of candidates.slice(MAX_REWRITE_FILES)) {
+  const { candidates, truncated, truncatedAt } = await collectRewriteCandidates(rootReal);
+  // Candidates are already capped at MAX_REWRITE_FILES by the
+  // collector. When the scan truncated, the un-scanned remainder
+  // cannot be enumerated without walking the whole tree, so one
+  // pending entry names the directory the scan stopped in; the
+  // status stays partial until repair-links is rerun.
+  const processable = candidates;
+  if (truncated) {
     pending.push({
-      path,
+      path: truncatedAt,
       reason: 'scan_limit',
-      detail: 'The scan limit was reached; rerun repair-links.',
+      detail:
+        truncatedAt === ''
+          ? 'The scan limit was reached at the workspace root; rerun repair-links.'
+          : `The scan limit was reached in ${truncatedAt}; rerun repair-links.`,
     });
   }
   for (let index = 0; index < processable.length; index += 1) {
@@ -575,24 +610,6 @@ export async function rewriteWorkspaceLinks(options: {
   return { rewrittenFiles, skipped, pending };
 }
 
-function readIdempotencyKey(request: FastifyRequest): string | undefined {
-  const raw = request.headers['idempotency-key'];
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (Array.isArray(raw)) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must appear once' }],
-    });
-  }
-  if (raw === '' || raw.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must be 1 to 128 characters' }],
-    });
-  }
-  return raw;
-}
-
 export async function registerWorkspaceMoveRoutes(
   app: FastifyInstance,
   deps: WorkspaceMoveRouteDeps,
@@ -603,6 +620,9 @@ export async function registerWorkspaceMoveRoutes(
     MOVE_ROUTE_PATH,
     { config: { requiresAuth: true }, bodyLimit: MOVE_BODY_LIMIT_BYTES },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached; a
+      // missing principal fails closed 401 here.
+      requirePrincipal(request);
       // Body shape first (kontrak K-09 + section 1.5): unknown
       // fields and wrong-typed fields are validation_failed; only
       // syntactically malformed paths reach invalid_path below.
@@ -657,7 +677,7 @@ export async function registerWorkspaceMoveRoutes(
       // and a reused key with a different request answers 409
       // before the move is judged. Only successes are stored, so a
       // corrected retry after an error is always possible.
-      const idempotencyKey = readIdempotencyKey(request);
+      const idempotencyKey = parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined;
       const idempotencyRequest = {
         method: 'POST',
         path: MOVE_ROUTE_PATH,
@@ -743,7 +763,7 @@ export async function registerWorkspaceMoveRoutes(
             suggestedCopyPath: await suggestedCopyPath(rootReal, source),
           };
           throw new ApiError(412, 'revision_conflict', 'The file has changed since it was last read.', {
-            details: { detail: `path: ${source}`, ...conflictDetails(state) },
+            details: conflictDetails(state),
           });
         }
       }
@@ -894,6 +914,8 @@ export async function registerWorkspaceMoveRoutes(
     REPAIR_LINKS_ROUTE_PATH,
     { config: { requiresAuth: true }, bodyLimit: MOVE_BODY_LIMIT_BYTES },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const body = requireJsonObject(request.body);
       rejectUnknownFields(body, ['source', 'target']);
       const rawSource = body['source'];

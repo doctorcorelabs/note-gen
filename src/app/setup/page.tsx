@@ -25,7 +25,7 @@
 // the i18n owner, not a behavior change.
 'use client'
 
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -34,9 +34,11 @@ import {
   AuthClientError,
   createFirstAccount,
   getSharedAuthSession,
+  isValidEmailFormat,
   isValidSetupPassword,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
+  WORKSPACE_NAME_MAX_LENGTH,
   type AuthClientErrorCode,
 } from '@/lib/web/auth-client'
 
@@ -51,7 +53,21 @@ const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   REQUEST_REJECTED: 'The request was rejected. Reload the page and try again.',
   STEP_UP_REQUIRED: 'Something went wrong. Try again.',
   NETWORK_ERROR: 'Could not reach the server. Check your connection and try again.',
+  SERVICE_UNAVAILABLE: 'The service is temporarily unavailable. Please try again later.',
   SERVER_ERROR: 'Something went wrong. Try again.',
+}
+
+/**
+ * Render the error message for a setup failure. A rate limit with a
+ * Retry-After value (G35) shows the wait in minutes instead of the
+ * bare "try again later", so the user knows when to retry.
+ */
+function errorMessage(code: AuthClientErrorCode, retryAfterSeconds: number | null): string {
+  if (code === 'RATE_LIMITED' && retryAfterSeconds !== null) {
+    const minutes = Math.max(1, Math.round(retryAfterSeconds / 60))
+    return `Too many attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}.`
+  }
+  return ERROR_MESSAGES[code]
 }
 
 type Phase = 'form' | 'done' | 'closed'
@@ -66,14 +82,23 @@ export default function SetupPage() {
   const [workspaceName, setWorkspaceName] = useState('')
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
+  const [errorDetail, setErrorDetail] = useState<{ requestId: string | null; retryable: boolean } | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const tokenRef = useRef<HTMLInputElement>(null)
+
+  // DA-01-F16: the setup token is the first thing the operator
+  // types, so it gets focus on mount. The ref was attached but
+  // never focused before.
+  useEffect(() => {
+    tokenRef.current?.focus()
+  }, [])
 
   function validate(): string | null {
     if (setupToken.trim() === '') {
       return 'Enter the setup token from the deployment.'
     }
-    if (email.trim() === '' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (email.trim() === '' || !isValidEmailFormat(email)) {
       return 'Enter a valid email address.'
     }
     if (!isValidSetupPassword(password)) {
@@ -81,6 +106,12 @@ export default function SetupPage() {
     }
     if (password !== confirmPassword) {
       return 'The passwords do not match.'
+    }
+    // The server caps the workspace name at 128 code points
+    // (DA-01-F14): reject a longer name here with a field error
+    // instead of a server 400 after the submit.
+    if ([...workspaceName.trim()].length > WORKSPACE_NAME_MAX_LENGTH) {
+      return `Use a workspace name of at most ${WORKSPACE_NAME_MAX_LENGTH} characters.`
     }
     return null
   }
@@ -97,6 +128,8 @@ export default function SetupPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       await createFirstAccount(getSharedAuthSession(), {
@@ -112,12 +145,23 @@ export default function SetupPage() {
     } catch (error) {
       if (error instanceof AuthClientError) {
         if (error.code === 'SETUP_CLOSED') {
+          // DA-01-F16: the form no longer renders on this phase,
+          // so the secret fields are cleared instead of lingering
+          // in component state (same minimisation as the success
+          // path above).
+          setSetupToken('')
+          setPassword('')
+          setConfirmPassword('')
           setPhase('closed')
         } else {
           setErrorCode(error.code)
+          setRetryAfterSeconds(error.retryAfterSeconds)
+          setErrorDetail({ requestId: error.requestId, retryable: error.retryable })
         }
       } else {
         setErrorCode('SERVER_ERROR')
+        setRetryAfterSeconds(null)
+        setErrorDetail(null)
       }
     } finally {
       setBusy(false)
@@ -175,9 +219,22 @@ export default function SetupPage() {
         </CardHeader>
         <CardContent>
           {errorCode !== null && (
-            <p role="alert" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {ERROR_MESSAGES[errorCode]}
-            </p>
+            <div className="mb-4">
+              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {errorMessage(errorCode, retryAfterSeconds)}
+              </p>
+              {errorDetail !== null && (
+                <p className="mt-2 font-mono text-xs text-muted-foreground">
+                  Code: {errorCode}
+                  {errorDetail.requestId !== null ? ` · Request ID: ${errorDetail.requestId}` : ''}
+                  {errorDetail.retryable
+                    ? ' · Please try again.'
+                    : errorCode === 'VALIDATION_FAILED'
+                      ? ' · Check your input and try again.'
+                      : ''}
+                </p>
+              )}
+            </div>
           )}
           <form onSubmit={handleSubmit} noValidate>
             <div className="flex flex-col gap-4">

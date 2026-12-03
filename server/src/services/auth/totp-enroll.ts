@@ -45,9 +45,9 @@ import { and, eq, ne } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { recoveryCodes, sessions, totpCredentials, totpEnrollmentStages, users } from '../../db/index.js';
 import { hashToken } from '../../auth/crypto.js';
-import { unsealTotpSecret } from '../../auth/totp-seal.js';
+import { unsealTotpSecretWithKeys } from '../../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../../auth/totp-verify.js';
-import type { AuditEventType } from '../../auth/values.js';
+import { AUDIT_EVENT_TYPES } from '../../auth/values.js';
 
 export const TOTP_ISSUER = 'NoteGen';
 export const TOTP_ENROLL_STAGE_MS = 15 * 60 * 1000;
@@ -61,16 +61,14 @@ export const RECOVERY_CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 // Audit event types for TOTP enrollment (desain-auth.md section
-// 12.1). AUDIT_EVENT_TYPES in ../../auth/values.ts does not list them
-// yet ("TOTP enrollment, reset, and admin event types belong to
-// V3-02"); the union extension there is integrator follow-up for
-// this overlap batch, which must not edit existing auth files.
-// The casts below are safe at runtime: audit_events.event_type is
-// plain text enforced by code, not by a CHECK constraint (see
-// db/schema/m1-foundation.ts), so these values persist unchanged.
-export const TOTP_ENROLLED_EVENT = 'totp_enrolled' as AuditEventType;
-export const TOTP_DISABLED_EVENT = 'totp_disabled' as AuditEventType;
-export const RECOVERY_CODES_REGENERATED_EVENT = 'recovery_codes_regenerated' as AuditEventType;
+// 12.1). The names are members of AUDIT_EVENT_TYPES in
+// ../../auth/values.ts (DA-02-K09), so no cast is needed: the
+// audit_events.event_type column is plain text enforced by code,
+// not by a CHECK constraint (see db/schema/m1-foundation.ts), and
+// these values persist unchanged.
+export const TOTP_ENROLLED_EVENT = AUDIT_EVENT_TYPES.totpEnrolled;
+export const TOTP_DISABLED_EVENT = AUDIT_EVENT_TYPES.totpDisabled;
+export const RECOVERY_CODES_REGENERATED_EVENT = AUDIT_EVENT_TYPES.recoveryCodesRegenerated;
 
 // RFC 4648 Base32 encoding without padding. Round-trips with
 // decodeBase32 in ../../auth/totp-verify.ts (covered by the enrollment
@@ -170,14 +168,18 @@ export type TotpProofResult = { valid: true; step: number } | { valid: false };
 
 export function verifyTotpProof(input: {
   credential: TotpProofCredential | null;
-  sealKey: Buffer | null;
+  sealKeys: readonly Buffer[];
   code: string;
   nowMs: number;
 }): TotpProofResult {
-  if (input.credential === null || input.sealKey === null) {
+  if (input.credential === null || input.sealKeys.length === 0) {
     return { valid: false };
   }
-  const secret = unsealTotpSecret(input.credential.secretSealed, input.sealKey, input.credential.keyVersion);
+  const secret = unsealTotpSecretWithKeys(
+    input.credential.secretSealed,
+    input.sealKeys,
+    input.credential.keyVersion,
+  );
   if (secret === null) {
     return { valid: false };
   }

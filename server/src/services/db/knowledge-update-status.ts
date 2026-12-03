@@ -147,10 +147,10 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   const currentStatus = existing.status as KnowledgeIndexStatus;
   const update = op.update;
   if (update.expectedStatus !== undefined && update.expectedStatus !== currentStatus) {
-    throw ApiError.revisionConflict({ currentStatus });
+    throw ApiError.revisionConflict({ currentStatus }, { status: 409 });
   }
   if (!LEGAL_TRANSITIONS[currentStatus].includes(update.status)) {
-    throw ApiError.revisionConflict({ currentStatus, status: update.status });
+    throw ApiError.revisionConflict({ currentStatus, status: update.status }, { status: 409 });
   }
   await ctx.tx
     .update(knowledgeSources)

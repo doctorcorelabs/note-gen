@@ -64,8 +64,61 @@ export function decodeEncryptionKey(value: string): Buffer {
   throw invalidKeyError('key must be hex, base64, or base64url encoded');
 }
 
-function present(raw: string | undefined): string | undefined {
-  return raw === undefined || raw.trim() === '' ? undefined : raw;
+// The single secret-normalization helper (DA-03-F09, DA-20-15):
+// trim surrounding whitespace; a value that is empty after trim
+// counts as unset. Returns the trimmed value, never the raw one,
+// so a length flag computed from it can never disagree with the
+// runtime value, and a whitespace-only value can never count as
+// configured. Callers must never log the result.
+export function normalizeSecretValue(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  return raw.trim();
+}
+
+export interface EncryptionKeyEnv {
+  ENCRYPTION_KEY?: string | undefined;
+  SECRETS_ENCRYPTION_KEY?: string | undefined;
+}
+
+export interface EncryptionKeyResolution {
+  /** The single resolved value (trimmed, canonical wins), or undefined when neither name is set. */
+  raw: string | undefined;
+  /** True when the canonical name is set (non-empty after trim). */
+  canonicalSet: boolean;
+  /** True when the legacy alias is set (non-empty after trim). */
+  aliasSet: boolean;
+  /** True when both names are set and decode to different keys. */
+  mismatch: boolean;
+}
+
+// The single resolution of the encryption key from its two names
+// (DA-02-K07, DA-20-10): the canonical ENCRYPTION_KEY wins, the
+// legacy SECRETS_ENCRYPTION_KEY is a fallback only, and a mismatch
+// between the two is reported here instead of being resolved
+// silently per subsystem. A mismatch is judged on decoded key
+// bytes, so two encodings of the same key do not count as one;
+// values that cannot be decoded at all cannot be compared and
+// report no mismatch (loadKeyRingFromEnv still rejects them when
+// the cipher is built).
+export function resolveEncryptionKeyValue(env: EncryptionKeyEnv): EncryptionKeyResolution {
+  const canonical = normalizeSecretValue(env.ENCRYPTION_KEY);
+  const alias = normalizeSecretValue(env.SECRETS_ENCRYPTION_KEY);
+  let mismatch = false;
+  if (canonical !== undefined && alias !== undefined) {
+    try {
+      mismatch = !decodeEncryptionKey(alias).equals(decodeEncryptionKey(canonical));
+    } catch {
+      mismatch = false;
+    }
+  }
+  return {
+    raw: canonical ?? alias,
+    canonicalSet: canonical !== undefined,
+    aliasSet: alias !== undefined,
+    mismatch,
+  };
 }
 
 function parseKeyVersion(raw: string | undefined, label: string, allowEmpty: boolean): number {
@@ -224,15 +277,14 @@ export type KeyRingEnv = Readonly<Record<string, string | undefined>>;
  * name fails with ENCRYPTION_KEY_MISSING.
  */
 export function loadKeyRingFromEnv(env: KeyRingEnv): KeyRing {
-  const canonical = present(env.ENCRYPTION_KEY);
-  const legacy = present(env.SECRETS_ENCRYPTION_KEY);
-  const rawKey = canonical ?? legacy;
+  const resolved = resolveEncryptionKeyValue(env);
+  const rawKey = resolved.raw;
   if (rawKey === undefined) {
     throw missingKeyError();
   }
   const currentVersion = parseKeyVersion(env.ENCRYPTION_KEY_VERSION, 'ENCRYPTION_KEY_VERSION', true);
   const currentKey = decodeEncryptionKey(rawKey);
-  if (canonical !== undefined && legacy !== undefined && !decodeEncryptionKey(legacy).equals(currentKey)) {
+  if (resolved.mismatch) {
     throw invalidKeyError('ENCRYPTION_KEY and SECRETS_ENCRYPTION_KEY decode to different keys');
   }
   const previous = parsePreviousKeys(env.ENCRYPTION_PREVIOUS_KEYS);

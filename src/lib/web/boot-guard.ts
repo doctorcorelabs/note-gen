@@ -28,6 +28,7 @@ import {
   type SessionCheckDeps,
   type SessionCheckResult,
 } from "./session-check";
+import { createRequestId } from "./api-client";
 
 /** Total budget for one guard attempt, from the first check to the redirect decision. */
 export const BOOT_GUARD_TIMEOUT_MS = 15000;
@@ -68,6 +69,14 @@ export interface BootGuardFailure {
    * Never a raw error message, URL, stack trace, or secret value.
    */
   detail?: string;
+  /**
+   * Correlation id of the failing response (DA-06-05): the
+   * response X-Request-Id header from the probe or health fetch
+   * that produced this failure. Shown on the boot failure screen
+   * so a support report can be correlated server-side. Absent
+   * when no response was received.
+   */
+  requestId?: string | null;
 }
 
 export interface BootGuardMessage {
@@ -147,6 +156,8 @@ export type BootGuardOutcome =
 export interface HealthResponse {
   status: number;
   text: () => Promise<string>;
+  /** Response headers, when the fetch implementation exposes them (DA-06-05). */
+  headers?: { get(name: string): string | null };
 }
 
 export type HealthFetch = (path: string, signal: AbortSignal) => Promise<HealthResponse>;
@@ -155,7 +166,7 @@ export async function defaultHealthFetch(path: string, signal: AbortSignal): Pro
   return fetch(path, {
     method: "GET",
     credentials: "same-origin",
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", "X-Request-Id": createRequestId() },
     cache: "no-store",
     signal,
   });
@@ -236,12 +247,26 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
  * relative value must never become a navigation away from the app.
  * Legitimate stored values are internal paths and pass through
  * unchanged; anything else falls back to the branch default.
+ * The rules mirror resolvePostLoginTarget (DA-01-F11, DA-21-09):
+ * trim, reject non-"/" starts, "//", backslashes, whitespace or
+ * angle brackets, and the /login and /setup paths, which are never
+ * valid restore targets.
  */
 function sanitizeRedirectTarget(target: string, fallback: string): string {
-  if (!target.startsWith("/") || target.startsWith("//")) {
+  const raw = target.trim();
+  if (
+    !raw.startsWith("/") ||
+    raw.startsWith("//") ||
+    raw.includes("\\") ||
+    /[\s<>]/.test(raw)
+  ) {
     return fallback;
   }
-  return target;
+  const path = raw.split(/[?#]/)[0];
+  if (path === "/login" || path === "/setup") {
+    return fallback;
+  }
+  return raw;
 }
 
 /**
@@ -312,6 +337,16 @@ function safeDetailCode(value: unknown, fallback: string): string {
     return value;
   }
   return fallback;
+}
+
+/** Read the X-Request-Id response header, defensively (DA-06-05). */
+function responseRequestId(response: HealthResponse): string | null {
+  try {
+    const value = response.headers?.get("X-Request-Id");
+    return typeof value === "string" && value !== "" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 interface ReadyCheckShape {
@@ -485,10 +520,20 @@ export async function runBootGuard(
       return fail({ code: "BOOT_SESSION_UNKNOWN", step: "session", detail: "SESSION_CHECK_FAILED" });
     }
     if (session.state === "unauthenticated") {
-      return fail({ code: "BOOT_SESSION_EXPIRED", step: "session", detail: "SESSION_REJECTED" });
+      return fail({
+        code: "BOOT_SESSION_EXPIRED",
+        step: "session",
+        detail: "SESSION_REJECTED",
+        requestId: session.requestId ?? null,
+      });
     }
     if (session.state !== "authenticated") {
-      return fail({ code: "BOOT_SESSION_UNKNOWN", step: "session", detail: session.code });
+      return fail({
+        code: "BOOT_SESSION_UNKNOWN",
+        step: "session",
+        detail: session.code,
+        requestId: session.requestId ?? null,
+      });
     }
 
     const fetchHealth = deps.healthFetch ?? defaultHealthFetch;
@@ -496,9 +541,11 @@ export async function runBootGuard(
     deps.onStep?.("live");
     let liveStatus: number;
     let liveText: string;
+    let liveRequestId: string | null = null;
     try {
       const live = await awaitWithSignal(fetchHealth("/api/health/live", signal), signal);
       liveStatus = live.status;
+      liveRequestId = responseRequestId(live);
       liveText = await awaitWithSignal(live.text(), signal);
     } catch (error) {
       if (error instanceof BootGuardAbortedError) {
@@ -514,15 +561,22 @@ export async function runBootGuard(
       });
     }
     if (!classifyLiveResponse(liveStatus, liveText)) {
-      return fail({ code: "BOOT_UNKNOWN", step: "live", detail: `LIVE_HTTP_${liveStatus}` });
+      return fail({
+        code: "BOOT_UNKNOWN",
+        step: "live",
+        detail: `LIVE_HTTP_${liveStatus}`,
+        requestId: liveRequestId,
+      });
     }
 
     deps.onStep?.("ready");
     let readyStatus: number;
     let readyText: string;
+    let readyRequestId: string | null = null;
     try {
       const ready = await awaitWithSignal(fetchHealth("/api/health/ready", signal), signal);
       readyStatus = ready.status;
+      readyRequestId = responseRequestId(ready);
       readyText = await awaitWithSignal(ready.text(), signal);
     } catch (error) {
       if (error instanceof BootGuardAbortedError) {
@@ -539,9 +593,12 @@ export async function runBootGuard(
     }
     const readyClassified = classifyReadyResponse(readyStatus, readyText);
     if (!readyClassified.ready) {
-      return fail(
-        readyClassified.failure ?? { code: "BOOT_UNKNOWN", step: "ready", detail: "READY_NOT_OK" },
-      );
+      const failure = readyClassified.failure ?? {
+        code: "BOOT_UNKNOWN",
+        step: "ready",
+        detail: "READY_NOT_OK",
+      };
+      return fail({ ...failure, requestId: readyRequestId });
     }
 
     deps.onStep?.("store");

@@ -177,19 +177,22 @@ function unsupportedMediaType(): ApiError {
   return new ApiError(415, 'unsupported_media_type', 'The media type is not supported.');
 }
 
-// Validates one upload against the section 7.3 table. Throws 415
-// unsupported_media_type with details naming the extension and the
-// detected type when an inline-claiming extension mismatches its
-// magic, when a rejected extension is used, or when HTML is
-// detected. Returns the serving facts for a storable upload.
-export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValidation {
+// Decision table behind validateMedia, split out (DA-05-10) so a
+// large file can be validated from its detected prefix plus a
+// precomputed whole-file UTF-8 verdict, without buffering it:
+// detectMediaType only reads the first 512 bytes, and only the
+// .md/.txt branch needs the whole content (for isValidUtf8).
+export function validateMediaParts(
+  normalizedPath: string,
+  detected: string,
+  utf8Valid: boolean,
+): MediaValidation {
   const ext = extensionOf(normalizedPath);
   if (REJECTED_MEDIA_EXTS.has(ext)) {
     throw new ApiError(415, 'unsupported_media_type', 'The media type is not supported.', {
       details: { extension: ext, detectedType: 'rejected' },
     });
   }
-  const detected = detectMediaType(bytes);
   if (detected === 'html') {
     throw unsupportedMediaType();
   }
@@ -200,7 +203,7 @@ export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValid
     return { mimeType: 'application/octet-stream', detectedType: 'svg', disposition: 'attachment' };
   }
   if (ext === '.md' || ext === '.txt') {
-    if (!isValidUtf8(bytes)) {
+    if (!utf8Valid) {
       throw unsupportedMediaType();
     }
     return {
@@ -233,6 +236,15 @@ export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValid
     detectedType: detected,
     disposition: INLINE_TYPES.has(detected) ? 'inline' : 'attachment',
   };
+}
+
+// Validates one upload against the section 7.3 table. Throws 415
+// unsupported_media_type with details naming the extension and the
+// detected type when an inline-claiming extension mismatches its
+// magic, when a rejected extension is used, or when HTML is
+// detected. Returns the serving facts for a storable upload.
+export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValidation {
+  return validateMediaParts(normalizedPath, detectMediaType(bytes), isValidUtf8(bytes));
 }
 
 // Builds the read URL for an uploaded file: per-segment encoding,
@@ -318,6 +330,17 @@ function parseDispositionParams(headerValue: string): Map<string, string> {
 // closing delimiter. Part bodies keep their exact bytes: exactly one
 // trailing CRLF (the delimiter's line break) is stripped, nothing
 // more.
+//
+// Two early-abort caps (DA-04-F11) bound degenerate bodies before
+// they are copied in full: at most MAX_MULTIPART_PARTS parts, and at
+// most one file part. Every caller already rejects more than one
+// file part after parsing, so the second-file abort changes no valid
+// shape: assets and agent assets accept one file plus at most one
+// fileName field, media accepts one file plus path and at most one
+// guard field each (four parts at most), so a cap of 8 leaves
+// headroom for every valid shape.
+export const MAX_MULTIPART_PARTS = 8;
+
 export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart {
   const delimiter = Buffer.from(`--${boundary}`, 'utf8');
   const fields = new Map<string, string[]>();
@@ -329,6 +352,7 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
   }
   cursor += delimiter.length;
 
+  let partCount = 0;
   for (;;) {
     // After a delimiter comes CRLF (part follows), "--" (closing
     // delimiter), or "--" + CRLF. Anything else is malformed.
@@ -340,6 +364,10 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
     } else if (body[cursor] === 0x0a) {
       cursor += 1;
     } else {
+      throw invalidUpload();
+    }
+    partCount += 1;
+    if (partCount > MAX_MULTIPART_PARTS) {
       throw invalidUpload();
     }
 
@@ -397,6 +425,11 @@ export function parseMultipart(body: Buffer, boundary: string): ParsedMultipart 
     const data = body.subarray(bodyStart, partEnd);
     const filename = params.get('filename');
     if (filename !== undefined) {
+      // DA-04-F11: a second file part aborts before its bytes are
+      // copied; every caller accepts exactly one file part.
+      if (files.length >= 1) {
+        throw invalidUpload();
+      }
       files.push({ name: fieldName, filename, contentType: partContentType, data: Buffer.from(data) });
     } else {
       const values = fields.get(fieldName) ?? [];

@@ -294,6 +294,7 @@ describe('POST /api/workspace/move', () => {
     const details = errorOf(res, 412, 'revision_conflict');
     expect(details['path']).toBe('move/stale.md');
     expect(details['serverRevision']).toBe(currentRevision);
+    expect(details['detail']).toBeUndefined();
     expect(await readFile(join(dir, 'move/stale.md'), 'utf8')).toBe('v2');
     await expect(readFile(join(dir, 'move/stale-new.md'))).rejects.toThrow();
   });

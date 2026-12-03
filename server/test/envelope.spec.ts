@@ -127,14 +127,20 @@ describe('ApiError factories', () => {
     expect(ApiError.csrfInvalid().code).not.toBe(ApiError.originRejected().code);
   });
 
-  it('maps revision_conflict to 412 for a header guard and 409 for a body guard', () => {
-    const header = ApiError.revisionConflict({ serverRevision: 'r2' }, { headerGuard: true });
+  it('maps revision_conflict to the status the caller passes (409 or 412)', () => {
+    const header = ApiError.revisionConflict({ serverRevision: 'r2' }, { status: 412 });
     expect(header.statusCode).toBe(412);
     expect(header.code).toBe('revision_conflict');
     expect(header.details).toEqual({ serverRevision: 'r2' });
-    const body = ApiError.revisionConflict({ serverRevision: 'r2' });
+    const body = ApiError.revisionConflict({ serverRevision: 'r2' }, { status: 409 });
     expect(body.statusCode).toBe(409);
     expect(body.code).toBe('revision_conflict');
+  });
+
+  it('refuses revision_conflict without an explicit status instead of guessing one', () => {
+    expect(() => ApiError.revisionConflict({ serverRevision: 'r2' })).toThrow(
+      'requires an explicit status',
+    );
   });
 
   it('puts the capability name in details for capability_unavailable', () => {
@@ -149,7 +155,7 @@ describe('ApiError factories', () => {
   });
 
   it('keeps 409 conflicts retryable false', () => {
-    expect(ApiError.revisionConflict().retryable).toBe(false);
+    expect(ApiError.revisionConflict(undefined, { status: 409 }).retryable).toBe(false);
     expect(new ApiError(409, 'idempotency_key_reused', 'Key reused.').retryable).toBe(false);
   });
 });
@@ -166,14 +172,34 @@ describe('toErrorEnvelope', () => {
     expect(envelope.error.details).toEqual({ fields: [{ field: 'name', issue: 'required' }] });
   });
 
-  it('maps Fastify schema validation failures to validation_failed', () => {
+  it('maps Fastify schema validation failures to validation_failed with details.fields', () => {
     const { statusCode, envelope } = toErrorEnvelope(
       { statusCode: 400, code: 'FST_ERR_VALIDATION', validation: [{ message: 'must be string' }] },
       'req-10',
     );
     expect(statusCode).toBe(400);
     expect(envelope.error.code).toBe('validation_failed');
-    expect(envelope.error.details).toEqual({});
+    expect(envelope.error.details).toEqual({ fields: [{ field: 'body', issue: 'must be string' }] });
+  });
+
+  it('maps Fastify schema validation instancePath to dotted field names', () => {
+    const { envelope } = toErrorEnvelope(
+      {
+        statusCode: 400,
+        code: 'FST_ERR_VALIDATION',
+        validation: [
+          { instancePath: '/settings/theme', message: 'must be equal to one of the allowed values' },
+          { instancePath: '', message: 'must have required property' },
+        ],
+      },
+      'req-10b',
+    );
+    expect(envelope.error.details).toEqual({
+      fields: [
+        { field: 'settings.theme', issue: 'must be equal to one of the allowed values' },
+        { field: 'body', issue: 'must have required property' },
+      ],
+    });
   });
 
   it('maps malformed JSON bodies to invalid_json', () => {
@@ -210,6 +236,39 @@ describe('toErrorEnvelope', () => {
       expect(statusCode).toBe(status);
       expect(envelope.error.code).toBe(code);
       expect(envelope.error.retryable).toBe(retryable);
+    }
+  });
+
+  it('forwards a catalog code on a non-ApiError 401 or 403 instead of relabeling it', () => {
+    const unauthenticated = toErrorEnvelope(
+      { statusCode: 401, code: 'csrf_invalid' },
+      'req-13a',
+    );
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(unauthenticated.envelope.error.code).toBe('csrf_invalid');
+    const forbidden = toErrorEnvelope({ statusCode: 403, code: 'validation_failed' }, 'req-13b');
+    expect(forbidden.statusCode).toBe(403);
+    expect(forbidden.envelope.error.code).toBe('validation_failed');
+    const unknown = toErrorEnvelope({ statusCode: 401, code: 'FST_ERR_UNKNOWN' }, 'req-13c');
+    expect(unknown.envelope.error.code).toBe('unauthenticated');
+  });
+
+  it('maps only 400 and 422 to validation_failed and 428 to precondition_required', () => {
+    for (const status of [400, 422]) {
+      const { statusCode, envelope } = toErrorEnvelope({ statusCode: status }, 'req-13d');
+      expect(statusCode).toBe(status);
+      expect(envelope.error.code).toBe('validation_failed');
+    }
+    const precondition = toErrorEnvelope({ statusCode: 428 }, 'req-13e');
+    expect(precondition.statusCode).toBe(428);
+    expect(precondition.envelope.error.code).toBe('precondition_required');
+  });
+
+  it('does not label other unhandled 4xx as validation_failed', () => {
+    for (const status of [409, 412, 418]) {
+      const { statusCode, envelope } = toErrorEnvelope({ statusCode: status }, 'req-13f');
+      expect(statusCode).toBe(500);
+      expect(envelope.error.code).toBe('internal_error');
     }
   });
 

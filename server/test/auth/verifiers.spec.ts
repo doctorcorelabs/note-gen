@@ -175,12 +175,20 @@ describe('CSRF verifier', () => {
     expect(await verify(fakeRequest({ 'x-csrf-token': csrfToken }), { ...principal, credentialEpoch: 99 })).toBe(false);
   });
 
-  it('fails closed without a store or on a database failure', async () => {
+  // DA-02-F09: a missing store or a database failure THROWS 503
+  // service_unavailable instead of answering false. "Cannot
+  // verify" is not "invalid token": the session verifier already
+  // throws 503 for the same condition.
+  it('throws 503 without a store or on a database failure', async () => {
     const noStore = createAuthContext({ store: null, hasher: new FakePasswordHasher() });
     const principal = { userId: 'u', role: 'user' as const, sessionId: 's' };
-    expect(await createCsrfVerifier(noStore)(fakeRequest({ 'x-csrf-token': 'x' }), principal)).toBe(false);
+    await expect(
+      createCsrfVerifier(noStore)(fakeRequest({ 'x-csrf-token': 'x' }), principal),
+    ).rejects.toMatchObject({ statusCode: 503, code: 'service_unavailable' });
     const fixture = makeTestAuth();
     fixture.store.failFindSessionById = true;
-    expect(await createCsrfVerifier(fixture.auth)(fakeRequest({ 'x-csrf-token': 'x' }), principal)).toBe(false);
+    await expect(
+      createCsrfVerifier(fixture.auth)(fakeRequest({ 'x-csrf-token': 'x' }), principal),
+    ).rejects.toMatchObject({ statusCode: 503, code: 'service_unavailable' });
   });
 });

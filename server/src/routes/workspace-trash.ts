@@ -33,7 +33,10 @@
 // Authentication comes from the frozen global auth hook
 // (middleware/auth-hook.ts): these routes set requiresAuth true and
 // rely on the hook for the 401 session check plus the Origin and
-// CSRF checks on mutations. GET needs the session only. JSON
+// CSRF checks on mutations. Each handler also re-checks the
+// principal with requirePrincipal (DA-05-12), so a route mounted
+// on a bare Fastify app without the hook still fails closed 401
+// instead of running anonymously. GET needs the session only. JSON
 // responses use the canonical envelope (plugins/envelope.ts).
 // Unknown JSON body fields are rejected (kontrak K-09); unknown
 // query parameters are ignored (kontrak 1.5).
@@ -45,6 +48,7 @@
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { getPrincipal } from '../middleware/auth-hook.js';
+import { requirePrincipal } from './settings.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import {
   fieldError,
@@ -66,6 +70,12 @@ export interface WorkspaceTrashRouteDeps extends WorkspaceTrashDeps {
   // a resolver that returns null answers the generic 404 (AD-08).
   resolveIdentity?: WorkspaceIdentityResolver;
 }
+
+// Body cap for the trash routes that carry a body (kontrak 6.2,
+// "64 KiB workspace"; DA-05-08): the same 64 KiB the mkdir, move,
+// and reconcile routes enforce, so a large batch body is rejected
+// by Fastify before the item-count limit is even reached.
+export const TRASH_BODY_LIMIT_BYTES = 64 * 1024;
 
 function queryRecord(request: FastifyRequest): Record<string, unknown> {
   const query = request.query as unknown;
@@ -139,13 +149,15 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/file',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      const { userId } = requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
       rejectPermanentDelete(query);
       const result = await trash.moveToTrash(query['path'], {
         identity,
         expectedKind: 'file',
-        actorId: actorIdOf(request),
+        actorId: userId,
       });
       return successEnvelope(result);
     },
@@ -158,13 +170,15 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/folder',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      const { userId } = requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
       rejectPermanentDelete(query);
       const result = await trash.moveToTrash(query['path'], {
         identity,
         expectedKind: 'folder',
-        actorId: actorIdOf(request),
+        actorId: userId,
       });
       return successEnvelope(result);
     },
@@ -175,6 +189,8 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
       const result = await trash.list(
@@ -190,8 +206,10 @@ export async function registerWorkspaceTrashRoutes(
   // array or an over-limit array answers 400 validation_failed.
   app.post(
     '/api/workspace/trash',
-    { config: { requiresAuth: true } },
+    { config: { requiresAuth: true }, bodyLimit: TRASH_BODY_LIMIT_BYTES },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const body = requireJsonObject(request.body);
       rejectUnknownFields(body, ['paths']);
@@ -214,8 +232,10 @@ export async function registerWorkspaceTrashRoutes(
   // path, or to body.target. Never overwrites an occupied target.
   app.post(
     '/api/workspace/trash/:id/restore',
-    { config: { requiresAuth: true } },
+    { config: { requiresAuth: true }, bodyLimit: TRASH_BODY_LIMIT_BYTES },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const params = request.params as { id?: unknown };
       const body = request.body === undefined ? {} : requireJsonObject(request.body);
@@ -238,6 +258,8 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash/:id',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       const params = request.params as { id?: unknown };
       const result = await trash.purge(params.id, identity);
@@ -250,8 +272,10 @@ export async function registerWorkspaceTrashRoutes(
   // confirm_required.
   app.delete(
     '/api/workspace/trash',
-    { config: { requiresAuth: true } },
+    { config: { requiresAuth: true }, bodyLimit: TRASH_BODY_LIMIT_BYTES },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const identity = await requireTrashIdentity(request);
       if (request.body === undefined) {
         throw new ApiError(400, 'confirm_required', 'Confirmation is required to empty the trash.');

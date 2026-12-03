@@ -328,7 +328,7 @@ export function createDrizzleDeepSearchRepository(db: Database): DeepSearchRepos
         ) {
           throw ApiError.revisionConflict(
             { status: row.status },
-            {},
+            { status: 409 },
             'The job can no longer be cancelled.',
           );
         }
@@ -347,7 +347,7 @@ export function createDrizzleDeepSearchRepository(db: Database): DeepSearchRepos
         if (row.status !== 'failed') {
           throw ApiError.revisionConflict(
             { status: row.status },
-            {},
+            { status: 409 },
             'Only a failed job can be retried.',
           );
         }
@@ -856,7 +856,7 @@ export function createDrizzleDeepSearchRepository(db: Database): DeepSearchRepos
         ) {
           throw ApiError.revisionConflict(
             { status: row.status },
-            {},
+            { status: 409 },
             'The job can no longer be approved for writing.',
           );
         }

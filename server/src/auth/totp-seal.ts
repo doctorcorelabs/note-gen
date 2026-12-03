@@ -75,3 +75,49 @@ export function unsealTotpSecret(sealed: string, key: Buffer, keyVersion: number
     return null;
   }
 }
+
+// Previous-key trial for v1 seals (DA-02-K02, UTANG-SEC2C-1 step
+// 0): after an ENCRYPTION_KEY rotation, credentials sealed under
+// the retired key must still verify. Tries each key in order and
+// returns the first success; AES-GCM tag verification makes a
+// false positive negligible. The version gate applies to every
+// trial: a seal with any other version never opens, whichever key
+// is tried. This changes NO format and NO derivation (both are
+// gated on AD-1 per utang-sec2c-1.md section 7), performs NO
+// rotation (banned until AD-3), and does NO lazy re-seal (AD-2
+// gated). Sealing always uses the current key only.
+export function unsealTotpSecretWithKeys(
+  sealed: string,
+  keys: readonly Buffer[],
+  keyVersion: number,
+): string | null {
+  for (const key of keys) {
+    const secret = unsealTotpSecret(sealed, key, keyVersion);
+    if (secret !== null) {
+      return secret;
+    }
+  }
+  return null;
+}
+
+// Ordered seal keys for unsealing: the current key first, then the
+// previous keys in configured order. Null derivations are dropped:
+// an unconfigured current key simply contributes nothing, and a
+// previous value that derives to null is skipped the same way.
+export function deriveTotpSealKeys(
+  encryptionKey: string | undefined,
+  previousEncryptionKeys: readonly string[],
+): Buffer[] {
+  const keys: Buffer[] = [];
+  const current = deriveSealKey(encryptionKey);
+  if (current !== null) {
+    keys.push(current);
+  }
+  for (const value of previousEncryptionKeys) {
+    const key = deriveSealKey(value);
+    if (key !== null) {
+      keys.push(key);
+    }
+  }
+  return keys;
+}

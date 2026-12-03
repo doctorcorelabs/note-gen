@@ -429,6 +429,34 @@ export interface ApiErrorOptions {
   details?: Record<string, unknown>;
   /** Raw server message text. Never used in Error.message. */
   wireMessage?: string | null;
+  /**
+   * Retry-After value in whole seconds from the response header
+   * (G-F2-6 W1 G35), or null when the response carried none. The
+   * server sends it on 429 answers; callers use it to tell the user
+   * how long to wait instead of showing a bare "try again later".
+   */
+  retryAfterSeconds?: number | null;
+}
+
+/**
+ * Parse a Retry-After header value in whole seconds. Only the
+ * delay-seconds form is accepted; an HTTP-date form or an
+ * unparseable value yields null. Clamped to 1..86400 so a corrupt
+ * header can never produce a nonsensical wait.
+ */
+export function parseRetryAfterSeconds(value: string | null): number | null {
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const seconds = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(seconds)) {
+    return null;
+  }
+  return Math.min(86400, Math.max(1, seconds));
 }
 
 function buildApiErrorMessage(
@@ -490,6 +518,8 @@ export class ApiError extends Error {
   readonly requestId: string | null;
   readonly details: Readonly<Record<string, unknown>>;
   readonly wireMessage: string | null;
+  /** Retry-After in whole seconds from the response header, or null when absent. */
+  readonly retryAfterSeconds: number | null;
 
   constructor(options: ApiErrorOptions) {
     const wireCode = options.wireCode ?? null;
@@ -504,12 +534,13 @@ export class ApiError extends Error {
     this.requestId = options.requestId ?? null;
     this.details = Object.freeze({ ...(options.details ?? {}) });
     this.wireMessage = options.wireMessage ?? null;
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null;
   }
 
   /**
-   * Log-safe summary: codes, status, retryable, and requestId only.
-   * No details, no message text, no path. This is the only shape
-   * callers should log for an ApiError.
+   * Log-safe summary: codes, status, retryable, requestId, and
+   * Retry-After only. No details, no message text, no path. This
+   * is the only shape callers should log for an ApiError.
    */
   toSafeSummary(): {
     localCode: LocalApiErrorCode;
@@ -517,6 +548,7 @@ export class ApiError extends Error {
     status: number | null;
     retryable: boolean;
     requestId: string | null;
+    retryAfterSeconds?: number | null;
   } {
     return {
       localCode: this.localCode,
@@ -524,6 +556,9 @@ export class ApiError extends Error {
       status: this.status,
       retryable: this.retryable,
       requestId: this.requestId,
+      // Only present when the response carried a Retry-After (G35),
+      // so the pinned summary shape for ordinary errors is unchanged.
+      ...(this.retryAfterSeconds !== null ? { retryAfterSeconds: this.retryAfterSeconds } : {}),
     };
   }
 }
@@ -592,6 +627,7 @@ export interface WireErrorInput {
   requestId?: string | null;
   retryable?: boolean;
   details?: Record<string, unknown>;
+  retryAfterSeconds?: number | null;
 }
 
 /**
@@ -609,6 +645,7 @@ export function createApiErrorFromWire(input: WireErrorInput): ApiError {
     retryable,
     details: input.details ?? {},
     wireMessage: input.wireMessage ?? null,
+    retryAfterSeconds: input.retryAfterSeconds ?? null,
   };
   if (input.wireCode === "fuzzy_search_unavailable") {
     return new FuzzySearchUnavailableError(shared);
@@ -637,6 +674,7 @@ export function createApiErrorWithoutEnvelope(input: {
   status: number;
   requestId?: string | null;
   details?: Record<string, unknown>;
+  retryAfterSeconds?: number | null;
 }): ApiError {
   return new ApiError({
     localCode: mapStatusToLocalCode(input.status),
@@ -646,6 +684,7 @@ export function createApiErrorWithoutEnvelope(input: {
     requestId: input.requestId ?? null,
     details: input.details ?? {},
     wireMessage: null,
+    retryAfterSeconds: input.retryAfterSeconds ?? null,
   });
 }
 

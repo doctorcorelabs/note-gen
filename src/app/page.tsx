@@ -270,7 +270,7 @@ export default function Home() {
     const message = BOOT_FAILURE_MESSAGES[state.failure.code]
     const detail = `Code: ${state.failure.code} (step: ${state.failure.step}${
       state.failure.detail ? `, ${state.failure.detail}` : ''
-    })`
+    }${state.failure.requestId ? `, request: ${state.failure.requestId}` : ''})`
     return (
       <main className="flex min-h-screen items-center justify-center bg-background p-6">
         <div

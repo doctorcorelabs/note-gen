@@ -36,12 +36,24 @@ import { SESSION_ABSOLUTE_MS, STEP_UP_WINDOW_MS } from './values.js';
 // for an unexpected throw: the database is a declared dependency and
 // its outage is temporary by nature. ApiError values pass through
 // untouched, so deliberate 400/401/403/404 outcomes are never masked.
-export async function unavailableOnDbError<T>(fn: () => Promise<T>): Promise<T> {
+// A caller may also name error classes to pass through untouched
+// (DA-04-F12): a race error the caller already handles, such as
+// InstallationAlreadyCompletedError in the setup handler, must
+// survive the wrapper instead of being flattened into a 503.
+export async function unavailableOnDbError<T>(
+  fn: () => Promise<T>,
+  options: { passthrough?: Array<new (...args: never[]) => Error> } = {},
+): Promise<T> {
   try {
     return await fn();
   } catch (error) {
     if (error instanceof ApiError) {
       throw error;
+    }
+    for (const passthrough of options.passthrough ?? []) {
+      if (error instanceof passthrough) {
+        throw error;
+      }
     }
     throw ApiError.serviceUnavailable('The database is not available.');
   }
@@ -99,6 +111,10 @@ export interface MeData {
   email: string;
   role: UserRole;
   totpEnabled: boolean;
+  // Unused recovery codes left (G-F2-6 W1 G47, desain-auth.md
+  // section 8.1): a count only, never the codes themselves. Null
+  // when TOTP is not enabled (no codes exist).
+  recoveryCodesRemaining: number | null;
   createdAt: string;
   lastLoginAt: string | null;
   workspaceId: string | null;
@@ -136,6 +152,20 @@ export interface CreatedSession {
   sessionId: string;
   csrfToken: string;
   row: AuthSessionRow;
+}
+
+// DA-02-F10 preflight: fail closed BEFORE a credential change
+// consumes anything (a TOTP step claim, a recovery code, a
+// password replacement) when no session can be minted afterwards.
+// Without AUTH_SECRET the CSRF token cannot be derived, so
+// createSessionForLogin and rotateSessionForRow would throw 503
+// after the side effect already happened; the caller would be left
+// with a changed credential and no session, or a burned code. The
+// check mirrors newSessionSecrets below, without minting anything.
+export function assertSessionMintingAvailable(authSecret: string | undefined): void {
+  if (authSecret === undefined || authSecret === '') {
+    throw ApiError.serviceUnavailable('Authentication is not configured.');
+  }
 }
 
 function newSessionSecrets(

@@ -67,22 +67,25 @@ import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { requireStore, type AuthContext } from '../auth/context.js';
 import { buildSessionCookie, clientIp, hashToken, truncateUserAgent } from '../auth/crypto.js';
 import {
+  assertSessionMintingAvailable,
   isStepUpFresh,
   recordAudit,
   rotateSessionForRow,
   sessionCookieMaxAgeSeconds,
   unavailableOnDbError,
 } from '../auth/service.js';
-import { deriveSealKey, sealTotpSecret, TOTP_SEAL_KEY_VERSION } from '../auth/totp-seal.js';
+import { deriveSealKey, deriveTotpSealKeys, sealTotpSecret, TOTP_SEAL_KEY_VERSION } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode } from '../auth/totp-verify.js';
 import {
   optionalString,
+  rejectNonEmptyBody,
   requireBodyObject,
   requiredString,
   throwIfIssues,
   unknownFieldIssues,
   type FieldIssue,
 } from '../auth/validation.js';
+import type { AuditEventType } from '../auth/values.js';
 import {
   buildOtpauthUrl,
   generateTotpSecret,
@@ -94,14 +97,11 @@ import {
   verifyTotpProof,
   type TotpEnrollmentStore,
 } from '../services/auth/totp-enroll.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthTotpRouteDeps {
   auth: AuthContext;
   enrollment: TotpEnrollmentStore;
-}
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
 }
 
 function requestIp(request: FastifyRequest, auth: AuthContext): string | undefined {
@@ -151,6 +151,18 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     return key;
   };
 
+  // The ordered unseal keys, or a fail-closed 503 when no key is
+  // configured at all: the current key first, then the previous
+  // keys for seals made before a rotation (DA-02-K02). Sealing
+  // always uses sealKeyOr503 above, never this list.
+  const sealKeysOr503 = (): Buffer[] => {
+    const keys = deriveTotpSealKeys(auth.encryptionKey, auth.previousEncryptionKeys);
+    if (keys.length === 0) {
+      throw ApiError.serviceUnavailable('Encryption is not configured.');
+    }
+    return keys;
+  };
+
   // Rotates the current session (step-up and absolute expiry
   // preserved), deletes every other session of the account, sets
   // the new session cookie, and returns the new CSRF token.
@@ -177,7 +189,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   const auditTotpEvent = async (
     request: FastifyRequest,
     userId: string,
-    eventType: typeof TOTP_ENROLLED_EVENT,
+    eventType: AuditEventType,
   ): Promise<void> => {
     const store = requireStore(auth);
     await recordAudit(
@@ -195,15 +207,18 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   };
 
   // POST /api/auth/totp/enroll/start: stage a fresh sealed secret
-  // and show it once as an otpauth URL plus its Base32 string. The
-  // body, if any, is ignored, like logout. The stage lives in
+  // and show it once as an otpauth URL plus its Base32 string. A
+  // body with any field is rejected (DA-04-F08); a missing body or
+  // an empty object is accepted. The stage lives in
   // totp_enrollment_stages, apart from the live credential row, so
   // a re-enrollment never disturbs TOTP login until confirm
   // promotes the stage; a user who abandons a re-enrollment keeps
   // logging in with the old secret, and an expired stage simply
   // requires a fresh start.
   app.post('/api/auth/totp/enroll/start', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const loaded = await loadSteppedUp(request);
+    rejectNonEmptyBody(request.body);
     const key = sealKeyOr503();
     const secret = generateTotpSecret();
     const sealed = sealTotpSecret(secret, key);
@@ -216,7 +231,6 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
         stagedAt: now,
       }),
     );
-    noStore(reply);
     return reply.code(200).send(
       successEnvelope({
         otpauthUrl: buildOtpauthUrl(loaded.user.email, secret),
@@ -236,12 +250,13 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // The confirmation step is recorded by activation itself, so no
   // separate step claim runs here.
   app.post('/api/auth/totp/enroll/confirm', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const body = requireBodyObject(request.body);
     const issues: FieldIssue[] = [...unknownFieldIssues(body, ['code'])];
     const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
     throwIfIssues(issues);
     const loaded = await loadSteppedUp(request);
-    const key = sealKeyOr503();
+    const keys = sealKeysOr503();
     const nowMs = auth.clock();
     const now = new Date(nowMs);
     const stage = await unavailableOnDbError(() => enrollment.findStage(loaded.user.id));
@@ -254,7 +269,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     }
     const proof = verifyTotpProof({
       credential: { secretSealed: stage.secretSealed, keyVersion: stage.keyVersion, lastUsedStep: null },
-      sealKey: key,
+      sealKeys: keys,
       code: code as string,
       nowMs,
     });
@@ -286,6 +301,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // prove possession with exactly one of a TOTP code or a
   // recovery code.
   app.post('/api/auth/totp/disable', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const loaded = await loadSteppedUp(request);
     const store = requireStore(auth);
     const nowMs = auth.clock();
@@ -312,11 +328,16 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     throwIfIssues(issues);
     let proven = false;
     if (code !== undefined) {
-      const key = sealKeyOr503();
+      const keys = sealKeysOr503();
       const credential = await unavailableOnDbError(() => store.findTotpCredential(loaded.user.id));
       if (credential !== null) {
-        const proof = verifyTotpProof({ credential, sealKey: key, code, nowMs });
+        const proof = verifyTotpProof({ credential, sealKeys: keys, code, nowMs });
         if (proof.valid) {
+          // DA-02-F10: preflight BEFORE the claim. The disable
+          // below rotates the session (rotateAndRevokeOthers);
+          // without AUTH_SECRET that mint throws 503 after the
+          // code is burned, so fail closed first.
+          assertSessionMintingAvailable(auth.authSecret);
           proven = await unavailableOnDbError(() => store.claimTotpStep(loaded.user.id, proof.step, now));
         }
       }
@@ -346,19 +367,20 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     '/api/auth/totp/recovery-codes/regenerate',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const body = requireBodyObject(request.body);
       const issues: FieldIssue[] = [...unknownFieldIssues(body, ['code'])];
       const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
       throwIfIssues(issues);
       const loaded = await loadSteppedUp(request);
-      const key = sealKeyOr503();
+      const keys = sealKeysOr503();
       const store = requireStore(auth);
       const nowMs = auth.clock();
       const now = new Date(nowMs);
       const credential = await unavailableOnDbError(() => store.findTotpCredential(loaded.user.id));
       const proof =
         loaded.user.totpEnabled && credential !== null
-          ? verifyTotpProof({ credential, sealKey: key, code: code as string, nowMs })
+          ? verifyTotpProof({ credential, sealKeys: keys, code: code as string, nowMs })
           : { valid: false as const };
       if (!proof.valid) {
         throw ApiError.invalidVerificationCode();
@@ -370,7 +392,6 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
       const batch = newRecoveryCodeBatch(now);
       await unavailableOnDbError(() => enrollment.replaceRecoveryCodes(loaded.user.id, batch));
       await auditTotpEvent(request, loaded.user.id, RECOVERY_CODES_REGENERATED_EVENT);
-      noStore(reply);
       return reply.code(200).send(successEnvelope({ codes: batch.codes }));
     },
   );

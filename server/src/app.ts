@@ -17,13 +17,22 @@
 // 3. Auth hooks: the Cloudflare Access preHandler (when enabled in
 //    config) runs BEFORE the session hook, so a request without a
 //    valid Access JWT never reaches session verification
-//    (desain-auth.md section 7.3 order; AD-132; AD-133). Routes under /api/
-//    are protected by default (see middleware/auth-hook.ts). Health
-//    routes are explicitly public at the session layer; at the
-//    Access layer only the exemption predicate in
-//    middleware/cf-access-exemptions.ts skips verification.
-//    Without an injected verifySession, protected routes answer 401:
-//    the foundation is deny-by-default until the auth worker lands.
+//    (desain-auth.md section 7.3 order; AD-132; AD-133). Between
+//    Access and the session hook runs the general API IP rate limit
+//    (desain-auth.md section 6.5; G-F2-6 W1 G01): unauthenticated
+//    requests are counted against the 60/min IP bucket even though
+//    they will 401, so scanning is bounded. After the session hook
+//    runs the general API account rate limit: authenticated requests
+//    are counted against the 240/min per-account bucket. Routes under
+//    /api/ are protected by default (see middleware/auth-hook.ts).
+//    Health routes are explicitly public at the session layer and
+//    exempt from both general limits; at the Access layer only the
+//    exemption predicate in middleware/cf-access-exemptions.ts skips
+//    verification. Agent routes (/api/agent/*) are exempt from both
+//    general limits: the agent guard owns their per-token and
+//    aggregate limits. Without an injected verifySession, protected
+//    routes answer 401: the foundation is deny-by-default until the
+//    auth worker lands.
 // 4. Route groups (AD-61): registered by the generated index
 //    (routes-generated.ts), which calls one handwritten adapter
 //    per group in rank order. Health routes keep their Fase 0
@@ -59,6 +68,10 @@ import {
 } from './middleware/auth-hook.js';
 import { createAgentRequestGuard, createAgentTokenVerifier } from './middleware/agent-token.js';
 import { createCsrfVerifier } from './middleware/csrf.js';
+import {
+  createGeneralApiAccountRateLimitPreHandler,
+  createGeneralApiIpRateLimitPreHandler,
+} from './middleware/general-rate-limit.js';
 import { createSessionVerifier } from './middleware/session.js';
 import { registerErrorHandling } from './plugins/error-handler.js';
 import { buildLoggerOptions } from './plugins/logging.js';
@@ -144,6 +157,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     deps.verifyAgentToken ?? (deps.auth === undefined ? undefined : createAgentTokenVerifier(deps.auth));
   const agentGuard =
     deps.agentGuard ?? (deps.auth === undefined ? undefined : createAgentRequestGuard(deps.auth));
+  // General API IP limit (desain-auth.md section 6.5; G-F2-6 W1
+  // G01): registered BEFORE the session hook, so requests without
+  // a session are counted against the 60/min IP bucket even though
+  // they will 401. Installed only when an auth context is injected.
+  if (deps.auth !== undefined) {
+    app.addHook('preHandler', createGeneralApiIpRateLimitPreHandler({ auth: deps.auth }));
+  }
   registerAuthHooks(app, {
     verifySession,
     verifyCsrf,
@@ -151,7 +171,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     verifyAgentToken,
     agentGuard,
     canonicalOrigin: deps.config.publicBaseUrl,
+    // DA-02-F07: the hook accepts only the cookie name this
+    // configuration sets.
+    cookieSecure: deps.auth?.cookieSecure,
   });
+  // General API limits (desain-auth.md section 6.5; G-F2-6 W1 G01).
+  // The IP hook runs BEFORE the session hook so unauthenticated
+  // requests are counted even though they will 401; the account
+  // hook runs AFTER it, once the principal is known. Both are
+  // installed only when an auth context is injected: without a
+  // store there is nothing to count against, and the foundation
+  // deny-by-default behavior of point 3 is unchanged.
+  if (deps.auth !== undefined) {
+    app.addHook('preHandler', createGeneralApiAccountRateLimitPreHandler({ auth: deps.auth }));
+  }
 
   // Route groups (AD-61): one handwritten adapter per group, called
   // in rank order by the generated index (routes-generated.ts).

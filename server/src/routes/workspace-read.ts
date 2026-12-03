@@ -27,9 +27,10 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { getPrincipal } from '../middleware/auth-hook.js';
-import { quoteETag } from '../lib/revision.js';
+import { ifNoneMatchMatches, quoteETag } from '../lib/revision.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
-import { createWorkspaceReader } from '../services/workspace/read.js';
+import { requirePrincipal } from './settings.js';
+import { createWorkspaceReader, type WorkspaceReaderDeps } from '../services/workspace/read.js';
 import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import type { WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
 
@@ -103,6 +104,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/list',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.list(query['path'], {
@@ -122,12 +125,20 @@ export async function registerWorkspaceReadRoutes(
     url: '/api/workspace/file',
     config: { requiresAuth: true },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const reader = await readerFor(request);
       const query = queryRecord(request);
       if (request.method === 'HEAD') {
         const head = await reader.headFile(query['path']);
         setFileHeaders(reply, head);
         reply.header('Content-Length', String(head.size));
+        // DA-05-05: HEAD honors If-None-Match like GET (and like the
+        // media HEAD path): a matching revision answers 304 with the
+        // same headers and no body.
+        if (ifNoneMatchMatches(request.headers['if-none-match'], head.revision)) {
+          return reply.code(304).send();
+        }
         return reply.code(200).send();
       }
       const result = await reader.readFile(query['path'], request.headers['if-none-match']);
@@ -144,6 +155,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/scan',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.scan(query['folder'], {
@@ -159,6 +172,8 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/stat',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // DA-05-12: re-check the principal the hook attached.
+      requirePrincipal(request);
       const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.stat(query['path']);

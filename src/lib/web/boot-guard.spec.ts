@@ -62,8 +62,23 @@ function jsonFetch(status: number, bodyText: string): typeof fetch {
   return asFetch(async () => ({ status, text: async () => bodyText }));
 }
 
-function healthResponse(status: number, bodyText: string): HealthResponse {
-  return { status, text: async () => bodyText };
+function headerFetch(status: number, bodyText: string, requestId: string): typeof fetch {
+  return asFetch(async () => ({
+    status,
+    text: async () => bodyText,
+    headers: { get: (name: string) => (name === "X-Request-Id" ? requestId : null) },
+  }));
+}
+
+function healthResponse(status: number, bodyText: string, requestId?: string): HealthResponse {
+  return {
+    status,
+    text: async () => bodyText,
+    headers:
+      requestId === undefined
+        ? undefined
+        : { get: (name: string) => (name === "X-Request-Id" ? requestId : null) },
+  };
 }
 
 /**
@@ -152,8 +167,8 @@ describe("isValidSessionBody", () => {
     assert.equal(isValidSessionBody('{"ok":false}'), false);
   });
 
-  it("accepts a body without an ok field", () => {
-    assert.equal(isValidSessionBody("{}"), true);
+  it("rejects a body without an ok field (DA-01-F08)", () => {
+    assert.equal(isValidSessionBody("{}"), false);
   });
 
   it("rejects unparseable bodies and arrays", () => {
@@ -202,6 +217,30 @@ describe("checkSession timeout", () => {
     );
     assert.equal(result.state, "unknown");
     assert.equal(result.code, "SESSION_UNKNOWN");
+  });
+
+  it("returns unknown for a 200 response without an ok field (DA-01-F08)", async () => {
+    const result = await withBound(
+      checkSession({ fetchFn: jsonFetch(200, "{}"), timeoutMs: 1000 }),
+      "checkSession missing-ok control",
+    );
+    assert.equal(result.state, "unknown");
+    assert.equal(result.code, "SESSION_UNKNOWN");
+  });
+
+  it("carries the response X-Request-Id on the result (DA-06-05)", async () => {
+    const ok = await withBound(
+      checkSession({ fetchFn: headerFetch(200, '{"ok":true}', "req-probe-1"), timeoutMs: 1000 }),
+      "checkSession request id control",
+    );
+    assert.equal(ok.state, "authenticated");
+    assert.equal(ok.requestId, "req-probe-1");
+    const rejected = await withBound(
+      checkSession({ fetchFn: headerFetch(401, "{}", "req-probe-2"), timeoutMs: 1000 }),
+      "checkSession request id rejected control",
+    );
+    assert.equal(rejected.state, "unauthenticated");
+    assert.equal(rejected.requestId, "req-probe-2");
   });
 });
 
@@ -274,7 +313,12 @@ describe("runBootGuard timeout", () => {
     );
     assert.deepEqual(outcome, {
       status: "failed",
-      failure: { code: "BOOT_SESSION_UNKNOWN", step: "session", detail: "SESSION_TIMEOUT" },
+      failure: {
+        code: "BOOT_SESSION_UNKNOWN",
+        step: "session",
+        detail: "SESSION_TIMEOUT",
+        requestId: null,
+      },
     });
   });
 
@@ -295,7 +339,60 @@ describe("runBootGuard timeout", () => {
     );
     assert.deepEqual(outcome, {
       status: "failed",
-      failure: { code: "BOOT_SESSION_EXPIRED", step: "session", detail: "SESSION_REJECTED" },
+      failure: {
+        code: "BOOT_SESSION_EXPIRED",
+        step: "session",
+        detail: "SESSION_REJECTED",
+        requestId: null,
+      },
+    });
+  });
+
+  it("carries the probe request id on a session failure (DA-06-05)", async () => {
+    const outcome = await withBound(
+      runBootGuard(
+        readyDeps({
+          timeoutMs: 5000,
+          checkSessionFn: async (): Promise<SessionCheckResult> => ({
+            state: "unauthenticated",
+            code: "SESSION_REJECTED",
+            status: 401,
+            checkedAt: Date.now(),
+            requestId: "req-session-9",
+          }),
+        }),
+      ),
+      "runBootGuard session request id control",
+    );
+    assert.deepEqual(outcome, {
+      status: "failed",
+      failure: {
+        code: "BOOT_SESSION_EXPIRED",
+        step: "session",
+        detail: "SESSION_REJECTED",
+        requestId: "req-session-9",
+      },
+    });
+  });
+
+  it("carries the live health request id on a live failure (DA-06-05)", async () => {
+    const outcome = await withBound(
+      runBootGuard(
+        readyDeps({
+          timeoutMs: 5000,
+          healthFetch: async (path: string) => {
+            if (path === "/api/health/live") {
+              return healthResponse(500, "boom", "req-live-7");
+            }
+            return healthResponse(200, JSON.stringify({ ok: true }));
+          },
+        }),
+      ),
+      "runBootGuard live request id control",
+    );
+    assert.deepEqual(outcome, {
+      status: "failed",
+      failure: { code: "BOOT_UNKNOWN", step: "live", detail: "LIVE_HTTP_500", requestId: "req-live-7" },
     });
   });
 });
@@ -338,6 +435,40 @@ describe("resolveRedirectTarget", () => {
 
   it("selects the mobile shell for a narrow viewport even when the UA is desktop", () => {
     assert.deepEqual(resolveRedirectTarget(undefined, false, { viewportWidth: 360 }), {
+      target: "/mobile/chat",
+      storeUpdate: null,
+    });
+  });
+
+  it("rejects backslashes, whitespace, and angle brackets like the login target rules", () => {
+    assert.deepEqual(resolveRedirectTarget("/core\\main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/core main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/core/main<x>", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("  /core/main  ", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("rejects the login and setup pages as restore targets", () => {
+    assert.deepEqual(resolveRedirectTarget("/login", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/setup?next=/core/main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/login", true), {
       target: "/mobile/chat",
       storeUpdate: null,
     });
@@ -402,6 +533,17 @@ describe("resolveRedirectTarget", () => {
       resolveRedirectTarget("/mobile/knowledge/abc", false, { viewportWidth: 1024 }),
       { target: "/core/main", storeUpdate: "/core/main" },
     );
+  });
+
+  it("keeps legitimate internal paths with query and hash", () => {
+    assert.deepEqual(resolveRedirectTarget("/core/main?tab=1#top", false), {
+      target: "/core/main?tab=1#top",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/login-history", false), {
+      target: "/login-history",
+      storeUpdate: null,
+    });
   });
 });
 

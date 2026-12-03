@@ -4240,6 +4240,7 @@
         "unavailable": "服务暂时不可用，请稍后再试。",
         "unknown": "出现问题，请重试。",
         "invalidCurrent": "当前密码不正确。",
+        "invalidPassword": "密码不正确。",
         "invalidNew": "新密码不符合要求，请使用 12 至 128 个字符，且与当前密码不同。"
       },
       "totp": {
@@ -4278,6 +4279,11 @@
         "regenerateTitle": "要生成新的恢复代码吗？",
         "regenerateDialogDesc": "输入验证器应用中的当前验证码。10 个新代码仅显示一次。",
         "regenerateConfirm": "生成代码",
+        "remainingCodes": "还剩 {count} 个恢复代码（共 {total} 个）。",
+        "remainingCodesLow": "仅剩 {count} 个恢复代码（共 {total} 个），请尽快重新生成。",
+        "recoveryLoginNotice": "您使用恢复代码登录。请重新生成恢复代码并检查验证器应用。",
+        "recoveryLoginSettings": "打开安全设置",
+        "dismiss": "关闭",
         "codesTitle": "恢复代码",
         "codesWarning": "这些代码仅显示一次，请妥善保存。每个代码只能使用一次。",
         "copyAll": "复制全部代码",

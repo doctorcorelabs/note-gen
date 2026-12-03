@@ -340,7 +340,7 @@ export async function patchSettings(
     const currentRevision = await tx.getRevision();
     if (body.baseRevision !== currentRevision) {
       const current = await readEnrichedSettings(tx, null);
-      throw ApiError.revisionConflict({ revision: current.revision, settings: current.settings });
+      throw ApiError.revisionConflict({ revision: current.revision, settings: current.settings }, { status: 409 });
     }
     const applied: string[] = [];
     const rejected: RejectedKey[] = [];

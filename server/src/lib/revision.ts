@@ -75,6 +75,29 @@ export function buildRevision(
   return `${REVISION_PREFIX}${hash.digest('hex')}`;
 }
 
+// Build a revision from a chunk stream (DA-05-10): the exact same
+// formula as buildRevision, without holding the content in memory.
+// Callers use it for files too large to buffer (media reads, HEAD).
+// onChunk, when given, observes each chunk (for example to run a
+// streaming UTF-8 check) without a second pass over the file.
+export async function buildRevisionFromChunks(
+  workspaceKey: string,
+  filePath: string,
+  chunks: AsyncIterable<Uint8Array>,
+  onChunk?: (chunk: Uint8Array) => void,
+): Promise<string> {
+  const hash = createHash('sha256');
+  hash.update(workspaceKey, 'utf8');
+  hash.update(Buffer.from([0]));
+  hash.update(filePath, 'utf8');
+  hash.update(Buffer.from([0]));
+  for await (const chunk of chunks) {
+    hash.update(chunk);
+    onChunk?.(chunk);
+  }
+  return `${REVISION_PREFIX}${hash.digest('hex')}`;
+}
+
 // Hex SHA-256 over content bytes alone (files.content_hash). Not a
 // revision and never usable as a guard.
 export function contentHash(content: Uint8Array | string): string {

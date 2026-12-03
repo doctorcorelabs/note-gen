@@ -30,9 +30,14 @@ export function throwIfIssues(issues: FieldIssue[]): void {
 }
 
 // The request body must be a plain JSON object. Fastify delivers
-// undefined when a POST carries no body; that is a validation failure
-// for endpoints that require a body, not an empty object.
+// undefined when a POST carries no body; per AD-64 that is
+// invalid_json, not validation_failed: the client sent no JSON at
+// all. A parsed non-object (array, string, number) still fails
+// validation below, because JSON was present but the wrong shape.
 export function requireBodyObject(body: unknown): Record<string, unknown> {
+  if (body === undefined) {
+    throw ApiError.invalidJson();
+  }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw validationFailed([{ field: 'body', issue: 'body must be a JSON object' }]);
   }
@@ -45,6 +50,21 @@ export function unknownFieldIssues(body: Record<string, unknown>, allowed: reado
     .filter((key) => !allowedSet.has(key))
     .sort()
     .map((key) => ({ field: key, issue: 'unknown field' }));
+}
+
+// Endpoints without a body schema (logout, logout-all, session
+// revoke, TOTP enroll/start, admin disable/restore/revoke) must
+// still reject a body that carries fields (kontrak section 1.5,
+// DA-04-F08): a JSON body that is not an empty object is a client
+// mistake, answered 400 validation_failed. A missing body
+// (undefined, the Fastify value for a bodyless POST) is accepted,
+// as is an empty object.
+export function rejectNonEmptyBody(body: unknown): void {
+  if (body === undefined) {
+    return;
+  }
+  const record = requireBodyObject(body);
+  throwIfIssues(unknownFieldIssues(record, []));
 }
 
 // Reads a required string field. Returns undefined and records an

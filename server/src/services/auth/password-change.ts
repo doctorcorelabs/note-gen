@@ -47,11 +47,12 @@ import type { FastifyRequest } from 'fastify';
 import type { AuthContext } from '../../auth/context.js';
 import { passwordShapeIssue } from '../../auth/passwords.js';
 import {
+  assertSessionMintingAvailable,
   createSessionForLogin,
   unavailableOnDbError,
   type CreatedSession,
 } from '../../auth/service.js';
-import type { AuthStore, AuthUserRow } from '../../auth/store.js';
+import type { AuditEventInput, AuthStore, AuthUserRow } from '../../auth/store.js';
 
 export interface PasswordChangeInput {
   user: AuthUserRow;
@@ -59,6 +60,12 @@ export interface PasswordChangeInput {
   newPassword: string;
   request: FastifyRequest;
   now: Date;
+  // DA-02-K08: when supplied, the password_changed audit event is
+  // written inside the replaceUserPassword transaction
+  // (fail-action discipline), instead of best-effort after it.
+  // The caller builds the event with the request's ip and user
+  // agent.
+  audit?: AuditEventInput;
 }
 
 export type PasswordChangeResult =
@@ -84,8 +91,17 @@ export async function changePassword(
     return { outcome: 'invalid_new', issue: 'new password must be different from the current password' };
   }
   const newHash = await auth.hasher.hash(input.newPassword);
+  // DA-02-F10: preflight BEFORE the replacement. Without
+  // AUTH_SECRET the fresh session below cannot be minted, and a
+  // replace first would leave the account with a new password,
+  // a bumped epoch, all sessions dead, and no replacement session.
+  assertSessionMintingAvailable(auth.authSecret);
   const credentialEpoch = await unavailableOnDbError(() =>
-    store.replaceUserPassword(input.user.id, { passwordHash: newHash, passwordChangedAt: input.now }),
+    store.replaceUserPassword(
+      input.user.id,
+      { passwordHash: newHash, passwordChangedAt: input.now },
+      { audit: input.audit },
+    ),
   );
   const created = await createSessionForLogin(
     auth,

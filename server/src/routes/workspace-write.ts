@@ -46,7 +46,7 @@ import {
   rejectUnknownFields,
   requireJsonObject,
 } from '../services/workspace/write-guards.js';
-import { IDEMPOTENCY_KEY_MAX_LENGTH } from '../services/workspace/write-idempotency.js';
+import { parseIdempotencyKey } from '../lib/idempotency.js';
 import {
   MEDIA_LIMIT_BYTES,
   TEXT_LIMIT_BYTES,
@@ -229,24 +229,6 @@ function queryPath(request: FastifyRequest): unknown {
   return query.path;
 }
 
-function readIdempotencyKey(request: FastifyRequest): string | undefined {
-  const raw = request.headers['idempotency-key'];
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (Array.isArray(raw)) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must appear once' }],
-    });
-  }
-  if (raw === '' || raw.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must be 1 to 128 characters' }],
-    });
-  }
-  return raw;
-}
-
 function rawBodyBuffer(request: FastifyRequest): Buffer {
   const body = request.body;
   if (body === undefined || body === null) {
@@ -318,8 +300,17 @@ export async function registerWorkspaceWriteRoutes(
     return service;
   }
 
-  function principalOf(request: FastifyRequest): SessionPrincipal | undefined {
-    return getPrincipal(request);
+  function principalOf(request: FastifyRequest): SessionPrincipal {
+    // DA-05-12: the handler re-checks the principal the hook
+    // attached (the requirePrincipal pattern from settings.ts).
+    // A missing principal means the hook did not run, so the
+    // write fails closed 401 instead of continuing anonymously
+    // on a bare Fastify app without the hook.
+    const principal = getPrincipal(request);
+    if (principal === undefined) {
+      throw ApiError.unauthenticated();
+    }
+    return principal;
   }
 
   // PUT /api/workspace/file: create or overwrite a text file.
@@ -341,7 +332,7 @@ export async function registerWorkspaceWriteRoutes(
         rawPath: queryPath(request),
         guard,
         body: rawBodyBuffer(request),
-        idempotencyKey: readIdempotencyKey(request),
+        idempotencyKey: parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined,
         principal: principalOf(request),
       });
       logForcedWrite(request, outcome);
@@ -367,7 +358,7 @@ export async function registerWorkspaceWriteRoutes(
         rawPath: queryPath(request),
         guard,
         content,
-        idempotencyKey: readIdempotencyKey(request),
+        idempotencyKey: parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined,
         principal: principalOf(request),
       });
       logForcedWrite(request, outcome);
@@ -411,7 +402,7 @@ export async function registerWorkspaceWriteRoutes(
         startLine,
         endLine,
         replacement,
-        idempotencyKey: readIdempotencyKey(request),
+        idempotencyKey: parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined,
         principal: principalOf(request),
       });
       logForcedWrite(request, outcome);
@@ -475,7 +466,7 @@ export async function registerWorkspaceWriteRoutes(
         rawPath: paths[0],
         guard,
         body: file.data,
-        idempotencyKey: readIdempotencyKey(request),
+        idempotencyKey: parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined,
         principal: principalOf(request),
       });
       logForcedWrite(request, outcome);
@@ -513,7 +504,7 @@ export async function registerWorkspaceWriteRoutes(
         rawPath: queryPath(request),
         guard,
         body: rawBodyBuffer(request),
-        idempotencyKey: readIdempotencyKey(request),
+        idempotencyKey: parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined,
         principal: principalOf(request),
       });
       logForcedWrite(request, outcome);

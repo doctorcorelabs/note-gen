@@ -112,6 +112,24 @@ describe('audit and database error mapping', () => {
     });
   });
 
+  it('passes a named race error through untouched when the caller opts in (DA-04-F12)', async () => {
+    class RaceError extends Error {}
+    const race = new RaceError('lost the race');
+    await expect(
+      unavailableOnDbError(
+        async () => {
+          throw race;
+        },
+        { passthrough: [RaceError] },
+      ),
+    ).rejects.toBe(race);
+    await expect(
+      unavailableOnDbError(async () => {
+        throw race;
+      }),
+    ).rejects.toMatchObject({ code: 'service_unavailable', statusCode: 503 });
+  });
+
   it('records audit events and swallows audit failures with a callback', async () => {
     const store = new FakeAuthStore();
     await recordAudit(store, {
