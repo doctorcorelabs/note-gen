@@ -28,6 +28,7 @@ import 'dayjs/locale/ja'
 import 'dayjs/locale/pt-br'
 import 'dayjs/locale/de'
 import { useI18n } from '@/hooks/useI18n'
+import { useTranslations } from 'next-intl'
 import { useSyncConfirmStore } from '@/stores/sync-confirm'
 import useSettingStore from '@/stores/setting'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -42,6 +43,7 @@ dayjs.extend(relativeTime)
 
 export function SyncConfirmDialog() {
   const { currentLocale } = useI18n()
+  const t = useTranslations('article.syncConfirm')
   const isMobile = useIsMobile() || checkIsMobileDevice()
   const {
     isOpen,
@@ -152,10 +154,10 @@ export function SyncConfirmDialog() {
                 <DrawerHeader>
                   <DrawerTitle className="flex items-center gap-2">
                     <ArrowDownToLine className="h-5 w-5" />
-                    Remote file update detected
+                    {t('title')}
                   </DrawerTitle>
                   <DrawerDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> has a remote update
+                    {t.rich('description', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DrawerDescription>
                 </DrawerHeader>
 
@@ -163,7 +165,7 @@ export function SyncConfirmDialog() {
                   {commitInfo && (
                     <div className="flex flex-col gap-3">
                       <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-medium">Latest commit info</h4>
+                        <h4 className="text-sm font-medium">{t('commitInfo')}</h4>
                         <Badge variant="outline" className="text-xs">
                           {commitInfo.sha.slice(0, 7)}
                         </Badge>
@@ -171,7 +173,7 @@ export function SyncConfirmDialog() {
 
                       <div className="flex flex-col gap-3 rounded-lg bg-muted/30 p-4">
                         <div>
-                          <p className="text-sm font-medium mb-1">Commit message</p>
+                          <p className="text-sm font-medium mb-1">{t('commitMessage')}</p>
                           <p className="text-sm">{commitInfo.message}</p>
                         </div>
 
@@ -210,14 +212,14 @@ export function SyncConfirmDialog() {
                 <DrawerFooter className="flex-row gap-2">
                   {onIgnore && (
                     <Button variant="outline" onClick={handleIgnore} className="flex-1">
-                      Ignore
+                      {t('ignore')}
                     </Button>
                   )}
                   <Button variant="outline" onClick={handleCancel} className="flex-1">
-                    Cancel
+                    {t('cancel')}
                   </Button>
                   <Button onClick={handleConfirm} className="flex-1">
-                    Confirm pull
+                    {t('confirmPull')}
                   </Button>
                 </DrawerFooter>
               </>
@@ -228,10 +230,10 @@ export function SyncConfirmDialog() {
                 <DrawerHeader>
                   <DrawerTitle className="flex items-center gap-2">
                     <GitMerge className="h-5 w-5" />
-                    File conflict detected
+                    {t('conflictTitle')}
                   </DrawerTitle>
                   <DrawerDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> has a conflict
+                    {t.rich('conflictDescription', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DrawerDescription>
                 </DrawerHeader>
 
@@ -239,7 +241,7 @@ export function SyncConfirmDialog() {
                   {commitInfo && (
                     <div className="flex flex-col gap-3">
                       <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-medium">Remote version info</h4>
+                        <h4 className="text-sm font-medium">{t('remoteVersionInfo')}</h4>
                         <Badge variant="outline" className="text-xs">
                           {commitInfo.sha.slice(0, 7)}
                         </Badge>
@@ -247,7 +249,7 @@ export function SyncConfirmDialog() {
 
                       <div className="flex flex-col gap-2 rounded-lg bg-muted/30 p-4">
                         <div>
-                          <p className="text-sm font-medium mb-1">Commit message</p>
+                          <p className="text-sm font-medium mb-1">{t('commitMessage')}</p>
                           <p className="text-sm">{commitInfo.message}</p>
                         </div>
                         <div className="flex items-center gap-4 text-sm text-muted-foreground">
@@ -266,7 +268,7 @@ export function SyncConfirmDialog() {
 
                   <Alert>
                     <AlertDescription>
-                      Choose how to handle this conflict: keep the local version, keep the remote version, or cancel and merge manually.
+                      {t('conflictMessage')}
                     </AlertDescription>
                   </Alert>
                 </div>
@@ -275,22 +277,22 @@ export function SyncConfirmDialog() {
                   <div className="grid grid-cols-2 gap-2 w-full">
                     <Button variant="outline" onClick={handleKeepLocal} className="gap-2">
                       <ArrowUpFromLine className="h-4 w-4" />
-                      Keep local
+                      {t('keepLocal')}
                     </Button>
                     <Button variant="default" onClick={handleConfirm} className="gap-2">
                       <ArrowDownToLine className="h-4 w-4" />
-                      Keep remote
+                      {t('keepRemote')}
                     </Button>
                   </div>
                   {onMerge && (
                     <Button variant="secondary" onClick={handleMerge} className="w-full gap-2">
                       <GitMerge className="h-4 w-4" />
-                      Merge both
+                      {t('mergeBoth')}
                     </Button>
                   )}
                   <Button variant="ghost" onClick={handleCancel} className="w-full gap-2">
                     <X className="h-4 w-4" />
-                    Cancel
+                    {t('cancel')}
                   </Button>
                 </DrawerFooter>
               </>
@@ -301,31 +303,31 @@ export function SyncConfirmDialog() {
                 <DrawerHeader>
                   <DrawerTitle className="flex items-center gap-2">
                     <GitMerge className="h-5 w-5" />
-                    Sync conflict detected
+                    {t('shaMismatchTitle')}
                   </DrawerTitle>
                   <DrawerDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> push failed
+                    {t.rich('shaMismatchDescription', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DrawerDescription>
                 </DrawerHeader>
 
                 <div className="flex flex-col gap-4 overflow-y-auto px-4">
                   <Alert variant="destructive">
                     <AlertDescription>
-                      The remote file SHA does not match the local record; it may have been modified by another device.
+                      {t('shaMismatchMessage')}
                     </AlertDescription>
                   </Alert>
 
                   <div className="flex flex-col gap-3">
                     <div className="flex items-start justify-between gap-3 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Local record SHA:</span>
+                      <span className="shrink-0 text-muted-foreground">{t('localRecordSha')}</span>
                       <code className="min-w-0 break-all bg-muted px-2 py-1 rounded text-right text-xs">
-                        {localSha || 'None'}
+                        {localSha || t('none')}
                       </code>
                     </div>
                     <div className="flex items-start justify-between gap-3 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Remote file SHA:</span>
+                      <span className="shrink-0 text-muted-foreground">{t('remoteFileSha')}</span>
                       <code className="min-w-0 break-all bg-muted px-2 py-1 rounded text-right text-xs">
-                        {remoteSha || 'None'}
+                        {remoteSha || t('none')}
                       </code>
                     </div>
                   </div>
@@ -333,11 +335,11 @@ export function SyncConfirmDialog() {
 
                 <DrawerFooter className="flex-row gap-2">
                   <Button variant="outline" onClick={handleCancel} className="flex-1">
-                    Cancel
+                    {t('cancel')}
                   </Button>
                   <Button variant="destructive" onClick={handleConfirm} className="flex-1 gap-2">
                     <ArrowUpFromLine className="h-4 w-4" />
-                    Force upload
+                    {t('forceUpload')}
                   </Button>
                 </DrawerFooter>
               </>
@@ -352,10 +354,10 @@ export function SyncConfirmDialog() {
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2">
                     <ArrowDownToLine className="h-5 w-5" />
-                    Remote file update detected
+                    {t('title')}
                   </DialogTitle>
                   <DialogDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> has a remote update
+                    {t.rich('description', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DialogDescription>
                 </DialogHeader>
 
@@ -363,7 +365,7 @@ export function SyncConfirmDialog() {
                   {commitInfo && (
                     <div className="flex flex-col gap-3">
                       <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-medium">Latest commit info</h4>
+                        <h4 className="text-sm font-medium">{t('commitInfo')}</h4>
                         <Badge variant="outline" className="text-xs">
                           {commitInfo.sha.slice(0, 7)}
                         </Badge>
@@ -371,7 +373,7 @@ export function SyncConfirmDialog() {
 
                       <div className="flex flex-col gap-3 rounded-lg bg-muted/30 p-4">
                         <div>
-                          <p className="text-sm font-medium mb-1">Commit message</p>
+                          <p className="text-sm font-medium mb-1">{t('commitMessage')}</p>
                           <p className="text-sm">{commitInfo.message}</p>
                         </div>
 
@@ -410,14 +412,14 @@ export function SyncConfirmDialog() {
                 <DialogFooter>
                   {onIgnore && (
                     <Button variant="outline" onClick={handleIgnore}>
-                      Ignore
+                      {t('ignore')}
                     </Button>
                   )}
                   <Button variant="outline" onClick={handleCancel}>
-                    Cancel
+                    {t('cancel')}
                   </Button>
                   <Button onClick={handleConfirm}>
-                    Confirm pull
+                    {t('confirmPull')}
                   </Button>
                 </DialogFooter>
               </>
@@ -428,10 +430,10 @@ export function SyncConfirmDialog() {
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2">
                     <GitMerge className="h-5 w-5" />
-                    File conflict detected
+                    {t('conflictTitle')}
                   </DialogTitle>
                   <DialogDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> has a conflict
+                    {t.rich('conflictDescription', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DialogDescription>
                 </DialogHeader>
 
@@ -439,7 +441,7 @@ export function SyncConfirmDialog() {
                   {commitInfo && (
                     <div className="flex flex-col gap-3">
                       <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-medium">Remote version info</h4>
+                        <h4 className="text-sm font-medium">{t('remoteVersionInfo')}</h4>
                         <Badge variant="outline" className="text-xs">
                           {commitInfo.sha.slice(0, 7)}
                         </Badge>
@@ -447,7 +449,7 @@ export function SyncConfirmDialog() {
 
                       <div className="flex flex-col gap-2 rounded-lg bg-muted/30 p-4">
                         <div>
-                          <p className="text-sm font-medium mb-1">Commit message</p>
+                          <p className="text-sm font-medium mb-1">{t('commitMessage')}</p>
                           <p className="text-sm">{commitInfo.message}</p>
                         </div>
                         <div className="flex items-center gap-4 text-sm text-muted-foreground">
@@ -466,7 +468,7 @@ export function SyncConfirmDialog() {
 
                   <Alert>
                     <AlertDescription>
-                      Choose how to handle this conflict: keep the local version, keep the remote version, or cancel and merge manually.
+                      {t('conflictMessage')}
                     </AlertDescription>
                   </Alert>
                 </div>
@@ -474,21 +476,21 @@ export function SyncConfirmDialog() {
                 <DialogFooter className="gap-2">
                   <Button variant="outline" onClick={handleKeepLocal} className="gap-2">
                     <ArrowUpFromLine className="h-4 w-4" />
-                    Keep local
+                    {t('keepLocal')}
                   </Button>
                   {onMerge && (
                     <Button variant="secondary" onClick={handleMerge} className="gap-2">
                       <GitMerge className="h-4 w-4" />
-                      Merge both
+                      {t('mergeBoth')}
                     </Button>
                   )}
                   <Button variant="default" onClick={handleConfirm} className="gap-2">
                     <ArrowDownToLine className="h-4 w-4" />
-                    Keep remote
+                    {t('keepRemote')}
                   </Button>
                   <Button variant="ghost" onClick={handleCancel} className="gap-2">
                     <X className="h-4 w-4" />
-                    Cancel
+                    {t('cancel')}
                   </Button>
                 </DialogFooter>
               </>
@@ -499,31 +501,31 @@ export function SyncConfirmDialog() {
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2">
                     <GitMerge className="h-5 w-5" />
-                    Sync conflict detected
+                    {t('shaMismatchTitle')}
                   </DialogTitle>
                   <DialogDescription>
-                    File <span className="font-mono bg-muted px-1 rounded">{fileName}</span> push failed
+                    {t.rich('shaMismatchDescription', {fileName: (chunks) => (<span className="font-mono bg-muted px-1 rounded">{chunks}</span>)})}
                   </DialogDescription>
                 </DialogHeader>
 
                 <div className="flex flex-col gap-4 py-4">
                   <Alert variant="destructive">
                     <AlertDescription>
-                      The remote file SHA does not match the local record; it may have been modified by another device.
+                      {t('shaMismatchMessage')}
                     </AlertDescription>
                   </Alert>
 
                   <div className="flex flex-col gap-3">
                     <div className="flex items-start justify-between gap-3 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Local record SHA:</span>
+                      <span className="shrink-0 text-muted-foreground">{t('localRecordSha')}</span>
                       <code className="min-w-0 break-all bg-muted px-2 py-1 rounded text-right text-xs">
-                        {localSha || 'None'}
+                        {localSha || t('none')}
                       </code>
                     </div>
                     <div className="flex items-start justify-between gap-3 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Remote file SHA:</span>
+                      <span className="shrink-0 text-muted-foreground">{t('remoteFileSha')}</span>
                       <code className="min-w-0 break-all bg-muted px-2 py-1 rounded text-right text-xs">
-                        {remoteSha || 'None'}
+                        {remoteSha || t('none')}
                       </code>
                     </div>
                   </div>
@@ -531,11 +533,11 @@ export function SyncConfirmDialog() {
 
                 <DialogFooter>
                   <Button variant="outline" onClick={handleCancel}>
-                    Cancel
+                    {t('cancel')}
                   </Button>
                   <Button variant="destructive" onClick={handleConfirm} className="gap-2">
                     <ArrowUpFromLine className="h-4 w-4" />
-                    Force upload (overwrite remote)
+                    {t('forceUploadOverwrite')}
                   </Button>
                 </DialogFooter>
               </>

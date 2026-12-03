@@ -39,8 +39,7 @@
     "close": "Close pinned image",
     "copied": "Image copied",
     "zoomLabel": "Zoom {percent}%",
-    "hint": "Drag the top bar to move; scroll to zoom; Esc to close",
-    "webUnavailable": "Pinned screenshots are not available in the web version."
+    "hint": "Drag the top bar to move; scroll to zoom; Esc to close"
   },
   "screenshotEditor": {
     "title": "Desktop screenshot",
@@ -79,8 +78,7 @@
     "addText": "Add text",
     "discardText": "Discard text",
     "pixelSize": "{width} × {height} px",
-    "retry": "Retry",
-    "webUnavailable": "Desktop screenshot capture is not available in the web version."
+    "retry": "Retry"
   },
   "appLock": {
     "title": "Startup password lock",
@@ -3993,9 +3991,7 @@
       "ttsResultInvalid": "The TTS model returned an invalid format.",
       "embeddingModelNotConfigured": "No embedding model configured, or the model configuration is incorrect",
       "embeddingModelConfigIncomplete": "Embedding model configuration is incomplete",
-      "embeddingResultFormatInvalid": "Embedding result format is invalid.",
       "batchEmbeddingCountMismatch": "Batch embedding result count does not match",
-      "rerankResultFormatInvalid": "Rerank result format is invalid.",
       "rerankResultNoValidScores": "The rerank result has no valid scores",
       "embeddingIncompleteResult": "The embedding result is incomplete",
       "noProvider": {
@@ -4063,8 +4059,7 @@
       "conflictGlobal": "Conflicts with global shortcut \"{name}\"",
       "globalShortcuts": {
         "title": "Global shortcuts",
-        "desc": "These shortcuts are registered by the system and can work when NoteGen is not focused.",
-        "webUnavailable": "Global shortcuts are only available in the desktop app. In the browser, shortcuts cannot capture keys pressed outside this tab."
+        "desc": "These shortcuts are registered by the system and can work when NoteGen is not focused."
       },
       "editorShortcuts": {
         "title": "Editor shortcuts",
@@ -6646,7 +6641,17 @@
   "sync": {
     "status": "Sync Repository Status",
     "imageRepo": "Image Repository",
-    "articleRepo": "Article Repository"
+    "articleRepo": "Article Repository",
+    "pull": {
+      "conflict": "Conflict",
+      "updateAvailable": "Update Available",
+      "pull": "Pull",
+      "pulling": "Pulling...",
+      "checking": "Checking",
+      "resolveConflict": "Resolve Conflict",
+      "pullUpdates": "Pull Updates",
+      "manualPull": "Manually Pull the Remote File"
+    }
   },
   "ai": {
     "thinking": "Thinking",
@@ -6669,7 +6674,23 @@
       "changes": "Changes",
       "confirmMessage": "Are you sure you want to pull the remote version and overwrite the local file? This action cannot be undone.",
       "cancel": "Cancel",
-      "confirmPull": "Confirm Pull"
+      "confirmPull": "Confirm Pull",
+      "ignore": "Ignore",
+      "conflictTitle": "File Conflict Detected",
+      "conflictDescription": "File {fileName} has a conflict",
+      "remoteVersionInfo": "Remote Version Info",
+      "conflictMessage": "Choose how to handle this conflict: keep the local version, keep the remote version, or cancel and merge manually.",
+      "keepLocal": "Keep Local",
+      "keepRemote": "Keep Remote",
+      "mergeBoth": "Merge Both",
+      "shaMismatchTitle": "Sync Conflict Detected",
+      "shaMismatchDescription": "File {fileName} push failed",
+      "shaMismatchMessage": "The remote file SHA does not match the local record; it may have been modified by another device.",
+      "localRecordSha": "Local Record SHA:",
+      "remoteFileSha": "Remote File SHA:",
+      "none": "None",
+      "forceUpload": "Force Upload",
+      "forceUploadOverwrite": "Force Upload (Overwrite Remote)"
     },
     "emptyState": {
       "title": "Capture first, organize later",

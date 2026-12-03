@@ -117,7 +117,7 @@ export function SystemBehaviorSettings() {
                 slot i18n-g5 under
                 settings.general.behavior.autostart.desktopOnly; no new
                 key is claimed for it here. */}
-            <ItemTitle>{t('close.title')} {!desktopApp && <Badge variant="secondary">Desktop only</Badge>}</ItemTitle>
+            <ItemTitle>{t('close.title')} {!desktopApp && <Badge variant="secondary">{t('autostart.desktopOnly')}</Badge>}</ItemTitle>
             <ItemDescription>{t('close.desc')}</ItemDescription>
           </ItemContent>
           <ItemActions className="basis-full sm:ml-auto sm:basis-auto">

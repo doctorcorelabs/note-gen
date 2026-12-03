@@ -382,7 +382,7 @@ function runBlockCommand(chain: { run: () => boolean }, failedTitle: string) {
 }
 
 export const suggestionItems = (t?: SlashCommandTranslations): SlashCommandItem[] => {
-  // 默认中文翻译（作为后备）
+  // Default English translations (fallback when no catalogue translations are passed)
   const defaultT: SlashCommandTranslations = {
     groups: {
       ai: 'AI',
@@ -969,6 +969,13 @@ export function registerMenuKeyDownHandler(view: EditorView, handler: MenuKeyDow
   }
 }
 
+// NOTE (DA-16-15): Tiptap calls `items` below, but the render path
+// (onStart/onUpdate) never reads the returned list: it dispatches
+// custom events and slash-menu.tsx rebuilds the visible menu from
+// catalogue translations (suggestionItems(translations)). The English
+// default here is therefore fallback-only plumbing, not a visible
+// string. Keep the no-argument call working: the slash-command specs
+// rely on suggestionItems() without translations.
 export const suggestionOptions = {
   items: ({ query }: { query: string }) => {
     return filterItems(suggestionItems(), query)
