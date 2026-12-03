@@ -24,6 +24,7 @@ import { Label } from '@/components/ui/label'
 import { SettingSection } from '../components/setting-base'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import {
+  RECOVERY_CODE_COUNT,
   classifySecurityError,
   createShowOnce,
   isRecoveryCodeInput,
@@ -50,11 +51,14 @@ type TotpPhase = 'idle' | 'enrolling' | 'justEnrolled' | 'codes'
 export function TotpSection({
   api,
   totpEnabled,
+  recoveryCodesRemaining,
   runSensitive,
   onTotpChanged,
 }: {
   api: SecuritySettingsApi
   totpEnabled: boolean
+  /** Unused recovery codes left, or null when unknown / TOTP off. */
+  recoveryCodesRemaining: number | null
   runSensitive: <T>(action: () => Promise<T>) => Promise<T | null>
   onTotpChanged: () => Promise<void>
 }) {
@@ -202,6 +206,10 @@ export function TotpSection({
       setRegenerateCode('')
       setRegenerateOpen(false)
       setPhase('codes')
+      // The new set has RECOVERY_CODE_COUNT unused codes; refresh
+      // the count shown under the section once the user
+      // acknowledges the new set.
+      await onTotpChanged()
     } catch (error) {
       setRegenerateError(errorMessage(error))
     } finally {
@@ -269,6 +277,26 @@ export function TotpSection({
           ) : null}
           {totpEnabled && phase === 'idle' ? (
             <p className="text-sm text-muted-foreground">{t('regenerateDesc')}</p>
+          ) : null}
+
+          {totpEnabled && phase === 'idle' && recoveryCodesRemaining !== null ? (
+            <p
+              className={
+                recoveryCodesRemaining <= 2
+                  ? 'text-sm font-medium text-destructive'
+                  : 'text-sm text-muted-foreground'
+              }
+            >
+              {recoveryCodesRemaining <= 2
+                ? t('remainingCodesLow', {
+                    count: recoveryCodesRemaining,
+                    total: RECOVERY_CODE_COUNT,
+                  })
+                : t('remainingCodes', {
+                    count: recoveryCodesRemaining,
+                    total: RECOVERY_CODE_COUNT,
+                  })}
+            </p>
           ) : null}
 
           {panelError ? (

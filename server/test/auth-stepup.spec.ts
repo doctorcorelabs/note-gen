@@ -569,6 +569,9 @@ describe('POST /api/auth/step-up with a recovery code (DA-02-F04)', () => {
     expect(res.statusCode).toBe(200);
     expect(await fixture.store.countUnusedRecoveryCodes(userId)).toBe(0);
     expect(fixture.store.auditEvents.map((event) => event.eventType)).toContain('recovery_code_used');
+    const used = fixture.store.auditEvents.find((event) => event.eventType === 'recovery_code_used');
+    // The single seeded code was consumed, so none remain (G47).
+    expect(used?.metadata).toMatchObject({ remainingRecoveryCodes: 0 });
     const succeeded = fixture.store.auditEvents.find((event) => event.eventType === 'step_up_succeeded');
     expect(succeeded?.metadata).toMatchObject({ recoveryCodeUsed: true });
     // The fresh step-up unlocks a sensitive action, which is the

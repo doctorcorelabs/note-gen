@@ -151,6 +151,17 @@ describe("classifySecurityError", () => {
     );
   });
 
+  it("maps a 401 invalid_credentials to invalid_password, not session expiry (DA-06-03)", () => {
+    expect(
+      classifySecurityError({ status: 401, code: "invalid_credentials" }),
+    ).toBe("invalid_password");
+    expect(securityErrorMessageKey("invalid_password")).toBe("invalidPassword");
+    // Other 401s still mean the session is dead.
+    expect(classifySecurityError({ status: 401, code: "unauthenticated" })).toBe(
+      "session_expired",
+    );
+  });
+
   it("maps rate limit, not found, and server failures", () => {
     expect(classifySecurityError({ status: 429, code: "rate_limited" })).toBe(
       "rate_limited",
@@ -293,6 +304,7 @@ describe("createSecuritySettingsApi", () => {
     const { transport, calls } = createFakeTransport(() => ({
       email: "operator@example.test",
       totpEnabled: true,
+      recoveryCodesRemaining: 7,
       session: { id: "session-row-id", stepUpAt: "2026-11-16T09:55:00.000Z" },
     }));
     const api = createSecuritySettingsApi(transport);
@@ -300,6 +312,7 @@ describe("createSecuritySettingsApi", () => {
     expect(status).toEqual({
       email: "operator@example.test",
       totpEnabled: true,
+      recoveryCodesRemaining: 7,
       stepUpAt: "2026-11-16T09:55:00.000Z",
       currentSessionId: "session-row-id",
     });
@@ -315,6 +328,10 @@ describe("createSecuritySettingsApi", () => {
     const status = await api.getSecurityStatus();
     expect(status.stepUpAt).toBeNull();
     expect(status.currentSessionId).toBeNull();
+    // An older server without the count reads as unknown, not as
+    // zero: the settings page hides the count line instead of
+    // claiming no codes are left.
+    expect(status.recoveryCodesRemaining).toBeNull();
   });
 
   it("rejects a malformed /me response", async () => {

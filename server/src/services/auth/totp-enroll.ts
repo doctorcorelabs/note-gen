@@ -45,7 +45,7 @@ import { and, eq, ne } from 'drizzle-orm';
 import type { Database } from '../../db/index.js';
 import { recoveryCodes, sessions, totpCredentials, totpEnrollmentStages, users } from '../../db/index.js';
 import { hashToken } from '../../auth/crypto.js';
-import { unsealTotpSecret } from '../../auth/totp-seal.js';
+import { unsealTotpSecretWithKeys } from '../../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../../auth/totp-verify.js';
 import type { AuditEventType } from '../../auth/values.js';
 
@@ -170,14 +170,18 @@ export type TotpProofResult = { valid: true; step: number } | { valid: false };
 
 export function verifyTotpProof(input: {
   credential: TotpProofCredential | null;
-  sealKey: Buffer | null;
+  sealKeys: readonly Buffer[];
   code: string;
   nowMs: number;
 }): TotpProofResult {
-  if (input.credential === null || input.sealKey === null) {
+  if (input.credential === null || input.sealKeys.length === 0) {
     return { valid: false };
   }
-  const secret = unsealTotpSecret(input.credential.secretSealed, input.sealKey, input.credential.keyVersion);
+  const secret = unsealTotpSecretWithKeys(
+    input.credential.secretSealed,
+    input.sealKeys,
+    input.credential.keyVersion,
+  );
   if (secret === null) {
     return { valid: false };
   }

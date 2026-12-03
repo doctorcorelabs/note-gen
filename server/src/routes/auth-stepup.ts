@@ -61,7 +61,7 @@ import {
   sessionCookieMaxAgeSeconds,
   unavailableOnDbError,
 } from '../auth/service.js';
-import { deriveSealKey, unsealTotpSecret } from '../auth/totp-seal.js';
+import { deriveTotpSealKeys, unsealTotpSecretWithKeys } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode, verifyTotpCode } from '../auth/totp-verify.js';
 import {
   optionalString,
@@ -177,10 +177,12 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
         if (hasCode) {
           let totpStep: number | null = null;
           const credential = await unavailableOnDbError(() => store.findTotpCredential(loaded.user.id));
-          const key = deriveSealKey(auth.encryptionKey);
+          // Previous keys are tried in order (DA-02-K02): a
+          // credential sealed before a rotation still verifies.
+          const keys = deriveTotpSealKeys(auth.encryptionKey, auth.previousEncryptionKeys);
           const secret =
-            credential !== null && key !== null
-              ? unsealTotpSecret(credential.secretSealed, key, credential.keyVersion)
+            credential !== null
+              ? unsealTotpSecretWithKeys(credential.secretSealed, keys, credential.keyVersion)
               : null;
           if (secret !== null && credential !== null) {
             const result = verifyTotpCode({
@@ -245,6 +247,9 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
         },
       );
       if (usedRecovery) {
+        // The code was already marked used above, so this is the
+        // remaining balance after this step-up (G47).
+        const remaining = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(loaded.user.id));
         await recordAudit(
           store,
           {
@@ -253,7 +258,7 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
             eventType: 'recovery_code_used',
             ip,
             userAgent,
-            metadata: {},
+            metadata: { remainingRecoveryCodes: remaining },
           },
           () => {
             request.log.warn({ event: 'recovery_code_used' }, 'audit write failed');

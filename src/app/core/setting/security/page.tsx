@@ -163,6 +163,7 @@ export default function SecuritySettingsPage() {
           <TotpSection
             api={api}
             totpEnabled={status.totpEnabled}
+            recoveryCodesRemaining={status.recoveryCodesRemaining}
             runSensitive={runSensitive}
             onTotpChanged={loadStatus}
           />

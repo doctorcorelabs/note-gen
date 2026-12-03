@@ -83,6 +83,8 @@ export interface AuthSessionEntry {
 export interface SecurityStatus {
   email: string;
   totpEnabled: boolean;
+  /** Unused recovery codes left, or null when TOTP is not enabled. */
+  recoveryCodesRemaining: number | null;
   /** ISO timestamp of the last step-up on this session, or null. */
   stepUpAt: string | null;
   /** Row id of the current session, or null when absent. */
@@ -120,6 +122,7 @@ export type SecurityErrorKind =
   | "invalid_code"
   | "invalid_current"
   | "invalid_new"
+  | "invalid_password"
   | "session_expired"
   | "rate_limited"
   | "not_found"
@@ -259,6 +262,14 @@ export function classifySecurityError(error: unknown): SecurityErrorKind {
   if (status === 401 && code === "invalid_verification_code") {
     return "invalid_code";
   }
+  if (status === 401 && code === "invalid_credentials") {
+    // A wrong password on a POST (step-up, password change) is
+    // "password salah", never "session expired" (DA-06-03). The
+    // branch is keyed on the wire code, so GETs are unaffected:
+    // the server never answers invalid_credentials on a GET, where
+    // a 401 genuinely means the session is dead.
+    return "invalid_password";
+  }
   if (status === 401) {
     return "session_expired";
   }
@@ -294,6 +305,8 @@ export function securityErrorMessageKey(kind: SecurityErrorKind): string {
       return "invalidCurrent";
     case "invalid_new":
       return "invalidNew";
+    case "invalid_password":
+      return "invalidPassword";
     case "session_expired":
       return "sessionExpired";
     case "rate_limited":
@@ -503,9 +516,18 @@ export function createSecuritySettingsApi(
         session !== null && typeof session.id === "string"
           ? session.id
           : null;
+      // Tolerant: an older server without the field, or a malformed
+      // value, reads as unknown rather than failing the page.
+      const recoveryCodesRemaining =
+        typeof data.recoveryCodesRemaining === "number" &&
+        Number.isInteger(data.recoveryCodesRemaining) &&
+        data.recoveryCodesRemaining >= 0
+          ? data.recoveryCodesRemaining
+          : null;
       return {
         email: requireNonEmptyString(data.email, "email"),
         totpEnabled: data.totpEnabled,
+        recoveryCodesRemaining,
         stepUpAt,
         currentSessionId,
       };

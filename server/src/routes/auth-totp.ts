@@ -73,7 +73,7 @@ import {
   sessionCookieMaxAgeSeconds,
   unavailableOnDbError,
 } from '../auth/service.js';
-import { deriveSealKey, sealTotpSecret, TOTP_SEAL_KEY_VERSION } from '../auth/totp-seal.js';
+import { deriveSealKey, deriveTotpSealKeys, sealTotpSecret, TOTP_SEAL_KEY_VERSION } from '../auth/totp-seal.js';
 import { normalizeRecoveryCode } from '../auth/totp-verify.js';
 import {
   optionalString,
@@ -149,6 +149,18 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
       throw ApiError.serviceUnavailable('Encryption is not configured.');
     }
     return key;
+  };
+
+  // The ordered unseal keys, or a fail-closed 503 when no key is
+  // configured at all: the current key first, then the previous
+  // keys for seals made before a rotation (DA-02-K02). Sealing
+  // always uses sealKeyOr503 above, never this list.
+  const sealKeysOr503 = (): Buffer[] => {
+    const keys = deriveTotpSealKeys(auth.encryptionKey, auth.previousEncryptionKeys);
+    if (keys.length === 0) {
+      throw ApiError.serviceUnavailable('Encryption is not configured.');
+    }
+    return keys;
   };
 
   // Rotates the current session (step-up and absolute expiry
@@ -241,7 +253,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
     throwIfIssues(issues);
     const loaded = await loadSteppedUp(request);
-    const key = sealKeyOr503();
+    const keys = sealKeysOr503();
     const nowMs = auth.clock();
     const now = new Date(nowMs);
     const stage = await unavailableOnDbError(() => enrollment.findStage(loaded.user.id));
@@ -254,7 +266,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     }
     const proof = verifyTotpProof({
       credential: { secretSealed: stage.secretSealed, keyVersion: stage.keyVersion, lastUsedStep: null },
-      sealKey: key,
+      sealKeys: keys,
       code: code as string,
       nowMs,
     });
@@ -312,10 +324,10 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     throwIfIssues(issues);
     let proven = false;
     if (code !== undefined) {
-      const key = sealKeyOr503();
+      const keys = sealKeysOr503();
       const credential = await unavailableOnDbError(() => store.findTotpCredential(loaded.user.id));
       if (credential !== null) {
-        const proof = verifyTotpProof({ credential, sealKey: key, code, nowMs });
+        const proof = verifyTotpProof({ credential, sealKeys: keys, code, nowMs });
         if (proof.valid) {
           proven = await unavailableOnDbError(() => store.claimTotpStep(loaded.user.id, proof.step, now));
         }
@@ -351,14 +363,14 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
       const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
       throwIfIssues(issues);
       const loaded = await loadSteppedUp(request);
-      const key = sealKeyOr503();
+      const keys = sealKeysOr503();
       const store = requireStore(auth);
       const nowMs = auth.clock();
       const now = new Date(nowMs);
       const credential = await unavailableOnDbError(() => store.findTotpCredential(loaded.user.id));
       const proof =
         loaded.user.totpEnabled && credential !== null
-          ? verifyTotpProof({ credential, sealKey: key, code: code as string, nowMs })
+          ? verifyTotpProof({ credential, sealKeys: keys, code: code as string, nowMs })
           : { valid: false as const };
       if (!proof.valid) {
         throw ApiError.invalidVerificationCode();

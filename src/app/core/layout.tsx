@@ -28,6 +28,7 @@ import { SessionGuard, TopAppBar, WebDialogHost, WebDialogProvider } from "@/com
 import { platform } from '@/lib/platform'
 import { TextSizeProvider } from "@/contexts/text-size-context"
 import { SyncConfirmDialog } from "@/components/sync-confirm-dialog"
+import { takeRecoveryNotice } from "@/lib/web/recovery-notice"
 import { applyThemeColors } from "@/lib/theme-utils"
 import { applyAppFontFamily } from "@/lib/font-settings"
 import emitter from "@/lib/emitter"
@@ -71,6 +72,17 @@ export default function RootLayout({
   const t = useTranslations()
   const { toast } = useToast()
   const [pluginsReady, setPluginsReady] = useState(false)
+  // One-time banner after a recovery-code login (G47): the login
+  // page sets the flag, this layout reads it once on mount. The
+  // banner sits under the top app bar and pushes the content down
+  // while visible; dismissing it restores the normal layout.
+  const [recoveryNotice, setRecoveryNotice] = useState(false)
+
+  useEffect(() => {
+    if (takeRecoveryNotice()) {
+      setRecoveryNotice(true)
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -599,7 +611,35 @@ export default function RootLayout({
       <TextSizeProvider>
         <WebDialogProvider>
           <TopAppBar />
-          <main className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
+          {recoveryNotice ? (
+            <div
+              role="alert"
+              className="fixed top-9 right-0 left-0 z-40 flex h-10 w-full shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 text-sm"
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {t('settings.security.totp.recoveryLoginNotice')}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 font-medium underline underline-offset-2"
+                onClick={() => {
+                  setRecoveryNotice(false)
+                  openSettings('security')
+                }}
+              >
+                {t('settings.security.totp.recoveryLoginSettings')}
+              </button>
+              <button
+                type="button"
+                aria-label={t('settings.security.totp.dismiss')}
+                className="shrink-0 font-medium underline underline-offset-2"
+                onClick={() => setRecoveryNotice(false)}
+              >
+                {t('settings.security.totp.dismiss')}
+              </button>
+            </div>
+          ) : null}
+          <main className={`flex flex-1 flex-col overflow-hidden w-full ${recoveryNotice ? 'h-[calc(100vh-76px)] mt-[76px]' : 'h-[calc(100vh-36px)] mt-9'}`}>
             {children}
           </main>
           <SettingsDialog />

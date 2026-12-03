@@ -157,6 +157,7 @@ export type AuthClientErrorCode =
   | "REQUEST_REJECTED"
   | "STEP_UP_REQUIRED"
   | "NETWORK_ERROR"
+  | "SERVICE_UNAVAILABLE"
   | "SERVER_ERROR";
 
 export class AuthClientError extends Error {
@@ -164,10 +165,25 @@ export class AuthClientError extends Error {
   readonly status: number | null;
   readonly requestId: string | null;
   readonly retryable: boolean;
+  /** Retry-After in whole seconds from the response header, or null when absent (G35). */
+  readonly retryAfterSeconds: number | null;
+  /**
+   * Per-code fields from the server error details (DA-06-07),
+   * forwarded read-only from ApiError.details. Callers use
+   * details.fields to highlight form fields; raw issue text is
+   * never displayed. Null when the failure carried no details.
+   */
+  readonly details: Readonly<Record<string, unknown>> | null;
 
   constructor(
     code: AuthClientErrorCode,
-    options: { status?: number | null; requestId?: string | null; retryable?: boolean } = {},
+    options: {
+      status?: number | null;
+      requestId?: string | null;
+      retryable?: boolean;
+      retryAfterSeconds?: number | null;
+      details?: Readonly<Record<string, unknown>> | null;
+    } = {},
   ) {
     super(`Auth request failed (${code})`);
     this.name = "AuthClientError";
@@ -175,6 +191,8 @@ export class AuthClientError extends Error {
     this.status = options.status ?? null;
     this.requestId = options.requestId ?? null;
     this.retryable = options.retryable ?? false;
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null;
+    this.details = options.details ?? null;
   }
 }
 
@@ -217,18 +235,26 @@ export function parseLoginSuccess(data: unknown): LoginSuccess | null {
 }
 
 /**
- * Tell the two login outcomes apart by shape: a 202 challenge
- * carries challengeToken plus step "totp" and no session fields; a
- * 200 success carries the session fields. Anything else is null so
- * the caller fails closed instead of guessing.
+ * Tell the two login outcomes apart by status AND shape (DA-01-F13):
+ * a 202 challenge carries challengeToken plus step "totp" and no
+ * session fields; a 200 success carries the session fields. A
+ * challenge body on a 200, or a session body on a 202, is null: the
+ * caller fails closed instead of guessing which outcome the server
+ * meant. A null status (no response) is null as well.
  */
-export function parseLoginResponse(data: unknown): LoginResult | null {
-  if (isRecord(data) && nonEmptyString(data.challengeToken) && data.step === "totp") {
-    return { outcome: "totp_required", challenge: { challengeToken: data.challengeToken } };
+export function parseLoginResponse(data: unknown, status: number | null): LoginResult | null {
+  if (status === 202) {
+    if (isRecord(data) && nonEmptyString(data.challengeToken) && data.step === "totp") {
+      return { outcome: "totp_required", challenge: { challengeToken: data.challengeToken } };
+    }
+    return null;
   }
-  const session = parseLoginSuccess(data);
-  if (session !== null) {
-    return { outcome: "authenticated", session };
+  if (status === 200) {
+    const session = parseLoginSuccess(data);
+    if (session !== null) {
+      return { outcome: "authenticated", session };
+    }
+    return null;
   }
   return null;
 }
@@ -354,6 +380,15 @@ function defaultCodeForStatus(status: number | null, context: ErrorContext): Aut
   if (status === 429) {
     return "RATE_LIMITED";
   }
+  if (status === 502 || status === 503 || status === 504) {
+    // A gateway failure without an envelope (proxy error page):
+    // the server was unreachable through the proxy, so this is a
+    // network failure, not a generic server error (G34). A 503
+    // WITH an envelope reaches here only for an unknown wire code;
+    // the known service_unavailable code maps to
+    // SERVICE_UNAVAILABLE in toAuthClientError below.
+    return "NETWORK_ERROR";
+  }
   return "SERVER_ERROR";
 }
 
@@ -373,6 +408,8 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
         status: null,
         requestId: error.requestId,
         retryable: error.retryable,
+        retryAfterSeconds: error.retryAfterSeconds,
+        details: error.details,
       });
     }
     const wireCode = error.wireCode;
@@ -387,6 +424,20 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       code = "SETUP_CLOSED";
     } else if (wireCode === "validation_failed") {
       code = "VALIDATION_FAILED";
+    } else if (wireCode === "invalid_json") {
+      // A malformed request body (G34): the request itself is
+      // invalid, so the validation family applies.
+      code = "VALIDATION_FAILED";
+    } else if (wireCode === "payload_too_large") {
+      // A body over the server limit (G34): the request itself is
+      // invalid, so the validation family applies.
+      code = "VALIDATION_FAILED";
+    } else if (wireCode === "service_unavailable") {
+      // A 503 WITH an envelope (G34): the server is temporarily
+      // unavailable, a distinct transient code, not the generic
+      // server error. Callers show a retry-later message and may
+      // use retryAfterSeconds when the response carried one.
+      code = "SERVICE_UNAVAILABLE";
     } else if (wireCode === "rate_limited") {
       code = "RATE_LIMITED";
     } else if (wireCode === "unauthenticated") {
@@ -400,6 +451,8 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       status: error.status,
       requestId: error.requestId,
       retryable: error.retryable,
+      retryAfterSeconds: error.retryAfterSeconds,
+      details: error.details,
     });
   }
   return new AuthClientError("SERVER_ERROR");
@@ -520,9 +573,9 @@ export async function loginWithPassword(
   if (email === "" || credentials.password === "") {
     throw new AuthClientError("VALIDATION_FAILED");
   }
-  let data: unknown;
+  let response: { status: number; data: unknown };
   try {
-    data = await session.preSession.postJson<unknown>(
+    response = await session.preSession.postJsonWithStatus<unknown>(
       LOGIN_ENDPOINT,
       { email, password: credentials.password },
       { skipCsrf: true, signal: options.signal },
@@ -530,7 +583,7 @@ export async function loginWithPassword(
   } catch (error) {
     throw toAuthClientError(error, "login");
   }
-  const parsed = parseLoginResponse(data);
+  const parsed = parseLoginResponse(response.data, response.status);
   if (parsed === null) {
     throw new AuthClientError("SERVER_ERROR");
   }

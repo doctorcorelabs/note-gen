@@ -26,6 +26,8 @@
 // exists (see .env.example). The cookie session is opaque and
 // HttpOnly; this probe never reads, stores, or logs any token value.
 
+import { createRequestId } from "./api-client";
+
 export type SessionState = "authenticated" | "unauthenticated" | "unknown";
 
 export type SessionCheckCode =
@@ -44,6 +46,12 @@ export interface SessionCheckResult {
   code: SessionCheckCode;
   /** Unix timestamp in milliseconds when the check completed. */
   checkedAt: number;
+  /**
+   * Correlation id of the probe response (DA-06-05): the response
+   * X-Request-Id header, or null when the response carried none.
+   * Absent when no response was received (network failure, timeout).
+   */
+  requestId?: string | null;
 }
 
 export interface SessionCheckDeps {
@@ -112,11 +120,12 @@ export function classifySessionStatus(status: number): {
 /**
  * Validate a 200 probe body.
  *
- * The body must be a JSON object. When it carries the envelope `ok`
- * field (kontrak-api-kanonis section 2), `ok` must be true; a 200
- * response that reports failure is not authentication. Bodies without
- * an `ok` field are accepted so the probe stays tolerant of the exact
- * metadata shape wave 3 returns. Unparseable bodies are rejected.
+ * The body must be a JSON object whose envelope `ok` field is
+ * exactly true (DA-01-F08): a 200 without `ok` is not
+ * authentication, because a proxy or a wrong endpoint can answer
+ * 200 with a body that is not a session proof. The server always
+ * sends the envelope for /api/auth/me, so requiring it rejects
+ * only non-server answers. Unparseable bodies are rejected.
  */
 export function isValidSessionBody(bodyText: string): boolean {
   let parsed: unknown;
@@ -128,10 +137,7 @@ export function isValidSessionBody(bodyText: string): boolean {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return false;
   }
-  if ("ok" in parsed) {
-    return (parsed as { ok?: unknown }).ok === true;
-  }
-  return true;
+  return (parsed as { ok?: unknown }).ok === true;
 }
 
 /**
@@ -184,16 +190,26 @@ export async function checkSession(deps: SessionCheckDeps = {}): Promise<Session
       fetchFn(endpoint, {
         method: "GET",
         credentials: "include",
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", "X-Request-Id": createRequestId() },
         cache: "no-store",
         signal: controller.signal,
       }),
       timeoutPromise,
       abortPromise,
     ]);
+    // Correlation for the result (DA-06-05): the response
+    // X-Request-Id header, defensively read; null when absent.
+    const requestId = (() => {
+      try {
+        const value = response.headers?.get("X-Request-Id");
+        return typeof value === "string" && value !== "" ? value : null;
+      } catch {
+        return null;
+      }
+    })();
     const classified = classifySessionStatus(response.status);
     if (classified.state !== "authenticated") {
-      return { ...classified, status: response.status, checkedAt: Date.now() };
+      return { ...classified, status: response.status, checkedAt: Date.now(), requestId };
     }
     const bodyText = await Promise.race([response.text(), timeoutPromise, abortPromise]);
     if (!isValidSessionBody(bodyText)) {
@@ -202,6 +218,7 @@ export async function checkSession(deps: SessionCheckDeps = {}): Promise<Session
         code: "SESSION_UNKNOWN",
         status: response.status,
         checkedAt: Date.now(),
+        requestId,
       };
     }
     return {
@@ -209,6 +226,7 @@ export async function checkSession(deps: SessionCheckDeps = {}): Promise<Session
       code: "SESSION_OK",
       status: response.status,
       checkedAt: Date.now(),
+      requestId,
     };
   } catch (error) {
     if (error instanceof SessionCheckCancelledError) {

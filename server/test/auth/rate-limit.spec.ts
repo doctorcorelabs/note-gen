@@ -9,6 +9,7 @@
 import type { FastifyReply } from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
+  checkAndCountGeneralApiLimit,
   checkAndCountSetupAttempt,
   checkFailureBucket,
   checkGeneralApiLimit,
@@ -175,6 +176,70 @@ describe('general API limit helper', () => {
         await checkGeneralApiLimit({
           store,
           userId: undefined,
+          ip: '203.0.113.7',
+          authSecret: TEST_AUTH_SECRET,
+          nowMs: TEST_NOW_MS,
+        })
+      ).allowed,
+    ).toBe(true);
+  });
+
+  it('counts the account bucket: the 240th request is allowed, the 241st is not', async () => {
+    const store = new FakeAuthStore();
+    const input = {
+      store,
+      userId: 'u-1',
+      ip: undefined,
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    let last = await checkAndCountGeneralApiLimit(input);
+    for (let i = 2; i <= 240; i += 1) {
+      last = await checkAndCountGeneralApiLimit(input);
+    }
+    expect(last.allowed).toBe(true);
+    const over = await checkAndCountGeneralApiLimit(input);
+    expect(over.allowed).toBe(false);
+    expect(over.retryAfterSeconds).toBeGreaterThan(0);
+    expect(over.retryAfterSeconds).toBeLessThanOrEqual(60);
+  });
+
+  it('counts the IP bucket: the 60th request is allowed, the 61st is not', async () => {
+    const store = new FakeAuthStore();
+    const input = {
+      store,
+      userId: undefined,
+      ip: '203.0.113.7',
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    let last = await checkAndCountGeneralApiLimit(input);
+    for (let i = 2; i <= 60; i += 1) {
+      last = await checkAndCountGeneralApiLimit(input);
+    }
+    expect(last.allowed).toBe(true);
+    const over = await checkAndCountGeneralApiLimit(input);
+    expect(over.allowed).toBe(false);
+    expect(over.retryAfterSeconds).toBeGreaterThan(0);
+    expect(over.retryAfterSeconds).toBeLessThanOrEqual(60);
+  });
+
+  it('counts account and IP buckets independently', async () => {
+    const store = new FakeAuthStore();
+    for (let i = 0; i < 60; i += 1) {
+      await checkAndCountGeneralApiLimit({
+        store,
+        userId: undefined,
+        ip: '203.0.113.7',
+        authSecret: TEST_AUTH_SECRET,
+        nowMs: TEST_NOW_MS,
+      });
+    }
+    expect(
+      (
+        await checkAndCountGeneralApiLimit({
+          store,
+          userId: 'u-1',
           ip: '203.0.113.7',
           authSecret: TEST_AUTH_SECRET,
           nowMs: TEST_NOW_MS,

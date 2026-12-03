@@ -4228,6 +4228,7 @@
         "unavailable": "The service is temporarily unavailable. Please try again later.",
         "unknown": "Something went wrong. Please try again.",
         "invalidCurrent": "The current password is incorrect.",
+        "invalidPassword": "The password is incorrect.",
         "invalidNew": "The new password is not acceptable. Use 12 to 128 characters and a different password from the current one."
       },
       "totp": {
@@ -4266,6 +4267,11 @@
         "regenerateTitle": "Generate new recovery codes?",
         "regenerateDialogDesc": "Enter the current code from your authenticator app. The 10 new codes are shown only once.",
         "regenerateConfirm": "Generate codes",
+        "remainingCodes": "{count} of {total} recovery codes left.",
+        "remainingCodesLow": "Only {count} of {total} recovery codes left. Regenerate a new set soon.",
+        "recoveryLoginNotice": "You signed in with a recovery code. Regenerate your recovery codes and check your authenticator app.",
+        "recoveryLoginSettings": "Open security settings",
+        "dismiss": "Dismiss",
         "codesTitle": "Recovery codes",
         "codesWarning": "These codes are shown only once. Save them somewhere safe. Each code works once.",
         "copyAll": "Copy all codes",

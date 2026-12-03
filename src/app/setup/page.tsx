@@ -51,7 +51,21 @@ const ERROR_MESSAGES: Record<AuthClientErrorCode, string> = {
   REQUEST_REJECTED: 'The request was rejected. Reload the page and try again.',
   STEP_UP_REQUIRED: 'Something went wrong. Try again.',
   NETWORK_ERROR: 'Could not reach the server. Check your connection and try again.',
+  SERVICE_UNAVAILABLE: 'The service is temporarily unavailable. Please try again later.',
   SERVER_ERROR: 'Something went wrong. Try again.',
+}
+
+/**
+ * Render the error message for a setup failure. A rate limit with a
+ * Retry-After value (G35) shows the wait in minutes instead of the
+ * bare "try again later", so the user knows when to retry.
+ */
+function errorMessage(code: AuthClientErrorCode, retryAfterSeconds: number | null): string {
+  if (code === 'RATE_LIMITED' && retryAfterSeconds !== null) {
+    const minutes = Math.max(1, Math.round(retryAfterSeconds / 60))
+    return `Too many attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}.`
+  }
+  return ERROR_MESSAGES[code]
 }
 
 type Phase = 'form' | 'done' | 'closed'
@@ -66,6 +80,7 @@ export default function SetupPage() {
   const [workspaceName, setWorkspaceName] = useState('')
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
+  const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const tokenRef = useRef<HTMLInputElement>(null)
 
@@ -97,6 +112,7 @@ export default function SetupPage() {
     }
     setBusy(true)
     setErrorCode(null)
+    setRetryAfterSeconds(null)
     setFieldError(null)
     try {
       await createFirstAccount(getSharedAuthSession(), {
@@ -115,9 +131,11 @@ export default function SetupPage() {
           setPhase('closed')
         } else {
           setErrorCode(error.code)
+          setRetryAfterSeconds(error.retryAfterSeconds)
         }
       } else {
         setErrorCode('SERVER_ERROR')
+        setRetryAfterSeconds(null)
       }
     } finally {
       setBusy(false)
@@ -176,7 +194,7 @@ export default function SetupPage() {
         <CardContent>
           {errorCode !== null && (
             <p role="alert" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {ERROR_MESSAGES[errorCode]}
+              {errorMessage(errorCode, retryAfterSeconds)}
             </p>
           )}
           <form onSubmit={handleSubmit} noValidate>
