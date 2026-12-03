@@ -42,6 +42,26 @@ function exportFileName(path?: string) {
   return `${name}.html`
 }
 
+/**
+ * Trigger a browser download (Blob + anchor). Web adapter for file
+ * exports (F8 seksi 4.1): no native save dialog exists in the browser,
+ * so the download itself is the save. Callers treat a triggered
+ * download as saved.
+ */
+function triggerBrowserDownload(bytes: Uint8Array, fileName: string, mimeType: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new PluginError('RuntimeFailure', 'Browser download is unavailable in this environment')
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
 /** The host owns content and attachment bytes for every HTML output transaction. */
 export async function exportPluginHtml(
   pluginId: string,
@@ -73,7 +93,8 @@ async function outputPluginHtml(
   output: 'file' | 'source' | 'rich-text',
 ) {
   requirePluginUserAction(pluginId)
-  if (!checkIsTauri() || ['ios', 'android'].includes(platform.os.platform())) {
+  const isWeb = !checkIsTauri()
+  if (!isWeb && ['ios', 'android'].includes(platform.os.platform())) {
     throw new PluginError('UnavailableOnPlatform', 'HTML output requires the desktop app')
   }
   if (htmlExports.has(owner) || exportDialogs.has(owner)) {
@@ -93,18 +114,26 @@ async function outputPluginHtml(
     }
     const identity = { editorId: snapshot.editorId, documentId: snapshot.documentId, revision: snapshot.revision }
     let selectedPath: string | null = null
+    let requestedFileName: string | null = null
     if (output === 'file') {
-      exportDialogs.add(owner)
-      try {
-        const requestedName = ('fileName' in options && options.fileName) || exportFileName(path)
-        selectedPath = await platform.dialog.save({
-          defaultPath: /\.html$/i.test(requestedName) ? requestedName : `${requestedName}.html`,
-          filters: [{ name: 'HTML', extensions: ['html'] }],
-        })
-      } finally { exportDialogs.delete(owner) }
-      if (!selectedPath) return { ...identity, completed: false, warnings: [] }
-      await services.guard('editor.read')
-      await services.guard(permission)
+      const baseName = ('fileName' in options && options.fileName) || exportFileName(path)
+      requestedFileName = /\.html$/i.test(baseName) ? baseName : `${baseName}.html`
+      if (isWeb) {
+        // Web adapter (F8 seksi 4.1): no native save dialog exists, so
+        // the download is triggered after the HTML is generated below.
+        // saved means the download was triggered.
+      } else {
+        exportDialogs.add(owner)
+        try {
+          selectedPath = await platform.dialog.save({
+            defaultPath: requestedFileName,
+            filters: [{ name: 'HTML', extensions: ['html'] }],
+          })
+        } finally { exportDialogs.delete(owner) }
+        if (!selectedPath) return { ...identity, completed: false, warnings: [] }
+        await services.guard('editor.read')
+        await services.guard(permission)
+      }
     }
 
     const readImage = async (source: string): Promise<string | undefined> => {
@@ -164,10 +193,19 @@ async function outputPluginHtml(
     for (const attachment of usedAttachments) await services.guard('attachments.read', attachment)
     await services.guard(permission)
     requirePluginUserAction(pluginId)
+    let degradedToPlainText = false
     try {
-      if (output === 'file' && selectedPath) await platform.fs.writeFile(/\.html$/i.test(selectedPath) ? selectedPath : `${selectedPath}.html`, bytes)
-      else if (rich) await platform.clipboard.writeHtml(rich.html, rich.text)
-      else await platform.clipboard.writeText(generated.html)
+      if (output === 'file' && isWeb) triggerBrowserDownload(bytes, requestedFileName ?? exportFileName(path), 'text/html')
+      else if (output === 'file' && selectedPath) await platform.fs.writeFile(/\.html$/i.test(selectedPath) ? selectedPath : `${selectedPath}.html`, bytes)
+      else if (rich) {
+        if (isWeb && typeof ClipboardItem === 'undefined') {
+          // Graceful degradation (F8 seksi 4.1): this browser has no
+          // rich-text clipboard, so fall back to plain text and report
+          // the degradation as a warning on the result.
+          await platform.clipboard.writeText(rich.text)
+          degradedToPlainText = true
+        } else await platform.clipboard.writeHtml(rich.html, rich.text)
+      } else await platform.clipboard.writeText(generated.html)
     } catch (error) {
       await services.guard(permission)
       if (output === 'file') {
@@ -175,6 +213,10 @@ async function outputPluginHtml(
         throw new PluginError(code, 'Unable to save the exported HTML file')
       }
       throw new PluginError('RuntimeFailure', 'Unable to write HTML to the clipboard')
+    }
+    if (degradedToPlainText) {
+      warnings.push({ code: 'rich-text-content-omitted', message: 'Rich-text clipboard is not supported in this browser; plain text was copied instead' })
+      if (warnings.length > 32) warnings.splice(31, warnings.length - 31, { code: 'additional-warnings', message: 'Additional export warnings were omitted' })
     }
     return { ...identity, completed: true, warnings }
   } finally {
@@ -201,7 +243,13 @@ export async function writePluginClipboard(pluginId: string, owner: AbortSignal,
     if (!navigator.clipboard) throw new PluginError('UnavailableOnPlatform', 'Clipboard is unavailable')
     if (html === undefined) await navigator.clipboard.writeText(resolved.text)
     else if (typeof ClipboardItem !== 'undefined') await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([resolved.text], { type: 'text/plain' }) })])
-    else throw new PluginError('UnavailableOnPlatform', 'Rich-text clipboard is unavailable')
+    else {
+      // Graceful degradation (F8 seksi 4.1): fall back to plain text.
+      // clipboard.write returns void, so the degradation is reported
+      // through a host console warning, the only channel available.
+      await navigator.clipboard.writeText(resolved.text)
+      console.warn('NoteGen plugin clipboard: rich-text clipboard is not supported in this browser; plain text was copied instead')
+    }
   }
 }
 
@@ -237,5 +285,8 @@ export async function exportPluginFile(pluginId: string, owner: AbortSignal, opt
     await platform.fs.writeFile(path, bytes)
     return { saved: true }
   }
-  throw new PluginError('UnavailableOnPlatform', 'File export requires a native save dialog')
+  // Web adapter (F8 seksi 4.1): browser download (Blob + anchor).
+  // saved means the download was triggered.
+  triggerBrowserDownload(bytes, options.fileName, 'mimeType' in options ? options.mimeType : 'text/html')
+  return { saved: true }
 }

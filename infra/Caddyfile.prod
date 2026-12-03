@@ -46,15 +46,14 @@
 # mempertahankannya untuk saat K-12 diputus. Jangan mengambil bukti
 # K-12 dari deployment http:// publik (desain-h4-csp seksi 2.3).
 #
-# Nilai pendamping yang MASIH BUTUH KONFIRMASI gelombang 5
-# (desain-h4-csp seksi 2.4): nilai Strict-Transport-Security di
-# bawah adalah USULAN (max-age 1 tahun, tanpa includeSubDomains
-# dan tanpa preload), dan daftar Permissions-Policy di bawah
-# adalah USULAN (kamera, mikrofon, geolokasi mati). Keduanya
-# ditandai USULAN sampai gelombang 5 mengonfirmasinya bersama
-# keputusan deployment. HSTS hanya efektif lewat HTTPS; Caddy
-# ini mendengarkan :80 di balik perimeter TLS dan header ini
-# diteruskan perimeter ke browser.
+# Nilai pendamping DITERIMA per AD-140 butir 4 (G45; DA-25-04,
+# DA-30-U-03): Strict-Transport-Security max-age=31536000 tanpa
+# includeSubDomains dan tanpa preload, dan Permissions-Policy kamera,
+# mikrofon, geolokasi mati. Nilai header di bawah TIDAK diubah oleh
+# perbaikan ini. Verifikasi efek runtime lewat origin HTTPS tetap
+# terutang sebagai tindak lanjut live, bukan pekerjaan meja ini.
+# HSTS hanya efektif lewat HTTPS; Caddy ini mendengarkan :80 di
+# balik perimeter TLS dan header ini diteruskan perimeter ke browser.
 #
 # Routing, bind, alias, dan larangan (tanpa respond/rewrite/
 # handle_errors/filter metode) mengikuti DEP-14 apa adanya; lihat
@@ -65,6 +64,10 @@
 
 	header /api/health Cache-Control "no-store"
 	header /api/health/* Cache-Control "no-store"
+
+	# DA14-N15: bundle worker plugin (/plugin-runtime.js) wajib selalu
+	# segar; no-cache memaksa revalidasi tiap muat (ETag tetap dikirim).
+	header /plugin-runtime.js Cache-Control "no-cache"
 
 	handle /api/health {
 		reverse_proxy api:3001
