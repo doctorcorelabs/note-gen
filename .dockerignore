@@ -121,6 +121,14 @@ playwright-report/
 **/*.log
 
 # 5. Data runtime dan database lokal (tidak ada di tree saat audit)
+# DA-17-14: pola generik data/ ditambahkan karena server/data/ dan
+# infra/data/ saja tidak menutup data/ di root atau di kedalaman lain;
+# tidak ada direktori bernama data di tree saat perbaikan ini, dan
+# tidak ada yang dibutuhkan build.
+data
+data/
+**/data
+**/data/
 server/data/
 infra/data/
 pgdata/

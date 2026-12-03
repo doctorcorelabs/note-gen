@@ -178,6 +178,24 @@ berjalan ulang (tidak ada hot reload pada kerangka dev ini):
 docker compose -f docker-compose.dev.yml restart api
 ```
 
+### 5.1 Kepemilikan hasil build api (DA-17-11)
+
+Service api berjalan sebagai root di dalam container dan `server/`
+di-mount RW ke host. Tanpa tindakan, hasil `pnpm build` (`server/dist/`)
+mendarat di host sebagai berkas milik root dan mengganggu edit, hapus,
+atau git di host. Command api karena itu menjalankan
+`chown -R "${DEV_UID:-1000}:${DEV_GID:-1000}" /app/dist` setelah build,
+sebelum server dijalankan. Bila UID/GID host Anda bukan 1000:1000,
+tetapkan di `infra/.env` (atau di environment shell sebelum `up`):
+
+```sh
+DEV_UID=1001
+DEV_GID=1001
+```
+
+Bila `server/dist/` lama sudah terlanjur milik root di host, perbaiki
+sekali secara manual dari host: `sudo chown -R "$(id -u):$(id -g)" server/dist`.
+
 URL yang dihadapi pengguna dev: `http://127.0.0.1:3200`.
 
 ## 6. Cek health live/ready

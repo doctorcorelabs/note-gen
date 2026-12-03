@@ -38,7 +38,7 @@
 #
 # CARA BUILD PERSIS (dari root repo):
 #
-#   docker build --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen -t <nama-image>:<tag> ./server
+#   docker build --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen --build-arg IMAGE_VERSION=0.39.2-fork.1 --build-arg UPSTREAM_BASE_COMMIT=<sha-upstream> -t <nama-image>:<tag> ./server
 #
 # Konteks build adalah direktori server/ saja; Dockerfile dibaca dari
 # dalam konteks (nama default), sehingga tidak perlu flag -f. Bentuk
@@ -193,12 +193,21 @@ FROM node:24.22-bookworm-slim AS runtime
 # Provenans image (VRF-10, AD-84): nilai diteruskan compose smoke
 # lewat args IMAGE_REVISION/IMAGE_SOURCE. Bukan secret; default
 # kosong aman bila arg tidak diteruskan (label terisi string kosong).
+# DA-17-16 (F10 bagian 7.3): ditambah IMAGE_VERSION (versi fork,
+# server/package.json: 0.39.2-fork.1) dan UPSTREAM_BASE_COMMIT
+# (commit upstream tempat fork dipotong; tidak ada nilai yang
+# tercatat di repo saat perbaikan ini, sehingga default kosong
+# seperti arg lainnya).
 ARG IMAGE_REVISION=""
 ARG IMAGE_SOURCE=""
+ARG IMAGE_VERSION=""
+ARG UPSTREAM_BASE_COMMIT=""
 
 LABEL org.opencontainers.image.title="notegen-api" \
       org.opencontainers.image.source="${IMAGE_SOURCE}" \
-      org.opencontainers.image.revision="${IMAGE_REVISION}"
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      upstream.base.commit="${UPSTREAM_BASE_COMMIT}"
 
 # Direktori kerja dan workspace disiapkan sebagai root, dimiliki user
 # non-root sebelum USER dialihkan. /workspace adalah titik mount

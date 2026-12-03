@@ -204,8 +204,8 @@ checks = data.get("checks")
 failed = []
 warnings = []
 # Keputusan sehat ditentukan oleh CHECKS, bukan oleh veto mentah ok/status/
-# kode: API melipat check non-blokir (pgvector seksi 3.5, worker saat
-# belum di-deploy) ke dalam ok/status/kode, sehingga veto mentah membuat
+# kode: rumus API MENGECUALIKAN check non-blokir (pgvector seksi 3.5,
+# worker saat belum di-deploy) dari ok, sehingga veto mentah membuat
 # aturan non-blokir mustahil. Kode 200/503 berarti endpoint menjawab
 # dengan amplop; kode lain berarti tidak ada jawaban yang dapat dinilai.
 # ok/status yang bertentangan dengan checks dicatat sebagai peringatan
@@ -364,39 +364,38 @@ sys.exit(1)
 PYEOF
 )"
 
-# Klasifikasi keadaan mesin dari output ib.py get: cari kunci state/status
-# secara toleran. Nilai tidak dikenal berarti unknown (fail closed ke
-# pelaporan "VM tidak terjangkau" oleh pemanggil).
+# Klasifikasi keadaan mesin dari output ib.py get: baca field state
+# top-level secara eksplisit (DA-18-N09). Nilai tidak dikenal atau
+# field tidak ada berarti unknown; pemanggil membedakan unknown
+# (tanpa episode resume) dari not_running (VM tidak terjangkau).
 PY_MACHINE_STATE="$(cat <<'PYEOF'
 import json, sys
 text = sys.stdin.read()
 running = {"running", "online", "active"}
 stopped = {"suspended", "paused", "stopped", "stopping", "starting",
            "creating", "terminated", "deleted", "offline", "error", "failed"}
-found = []
+state = None
 try:
     data = json.loads(text)
-    def walk(x):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                if str(k).lower() in ("state", "status", "phase") and isinstance(v, str):
-                    found.append(v.strip().lower())
-                walk(v)
-        elif isinstance(x, list):
-            for v in x:
-                walk(v)
-    walk(data)
+    if isinstance(data, dict):
+        # Hanya field top-level yang menentukan keadaan kini, dengan
+        # prioritas state, lalu status, lalu phase. Field bersarang
+        # dan desiredState/desired_state TIDAK PERNAH dibaca:
+        # desiredState selalu "running" pada output get yang diamati
+        # dan akan menutupi state: stopped (DA-18-N09).
+        for key in ("state", "status", "phase"):
+            v = data.get(key)
+            if isinstance(v, str) and v.strip():
+                state = v.strip().lower()
+                break
 except Exception:
     pass
-for v in found:
-    if v in running:
-        print("STATE=running")
-        sys.exit(0)
-for v in found:
-    if v in stopped:
-        print("STATE=not_running")
-        sys.exit(0)
-print("STATE=unknown")
+if state in running:
+    print("STATE=running")
+elif state in stopped:
+    print("STATE=not_running")
+else:
+    print("STATE=unknown")
 PYEOF
 )"
 
@@ -434,7 +433,11 @@ rm -f "$STATE_DIR"/.curlcfg.* 2>/dev/null || true
 MAINTENANCE=0
 if [ -e "$MAINTENANCE_FILE" ]; then MAINTENANCE=1; fi
 
-log "INFO run_start utc=$RUN_START_UTC wib=$RUN_START_WIB dry_run=$DRY_RUN maintenance=$MAINTENANCE local_mode=$LOCAL_MODE public_url=$PUBLIC_URL"
+# DA-18-N14: run_start mencatat konfigurasi efektif non-secret agar
+# log dapat menjawab "konfigurasi apa yang dipakai run ini" (AD-184
+# verifikasi identitas). TOKEN_FILE hanya jalurnya, bukan isinya.
+# Tanpa nilai secret apa pun.
+log "INFO run_start utc=$RUN_START_UTC wib=$RUN_START_WIB dry_run=$DRY_RUN maintenance=$MAINTENANCE local_mode=$LOCAL_MODE muse2=$MUSE2_ID public_url=$PUBLIC_URL token_file=$TOKEN_FILE tunnel_launcher=$TUNNEL_LAUNCHER caddy_port=$CADDY_PORT api_port=$API_PORT project_dir=$PROJECT_DIR compose_file=$COMPOSE_FILE override_file=$COMPOSE_OVERRIDE_FILE allow_single=$ALLOW_SINGLE_FILE probe_timeout=$PROBE_TIMEOUT internal_timeout=$INTERNAL_TIMEOUT reprobe_wait=$REPROBE_WAIT probeonly_after=$PROBEONLY_AFTER migrations_required=$MIGRATIONS_REQUIRED worker_deployed=$WORKER_DEPLOYED log_dir=$LOG_DIR"
 
 # Flag --reset-probe-only (S-P0-10): keluar dari mode probe-saja secara
 # eksplisit tanpa probe apa pun. Dijalankan SEBELUM validasi konfigurasi
@@ -572,19 +575,11 @@ EXEC_EXIT=1
 classify_exec_failure() {
   # Masukan: REMOTE_STDERR. Keluaran: EXEC_CLASS + EXEC_EXIT.
   local lower="" get_out="" get_rc=0 state=""
-  lower="$(printf '%s' "$REMOTE_STDERR" | tr 'A-Z' 'a-z')"
-  case "$lower" in
-    *"http error 401"*|*"http error 403"*|*unauthorized*|*forbidden*|*"invalid api key"*|*authentication*)
-      EXEC_CLASS="credential"
-      EXEC_EXIT=2
-      return 0
-      ;;
-  esac
-  # Bukan kredensial: tanyakan keadaan mesin sekali (seksi 5.2) untuk
-  # membedakan VM tidak terjangkau dari kegagalan eksekusi. Keadaan mesin
-  # didahulukan atas kata kunci error, karena kode yang sama (mis. 409)
-  # dapat berarti konflik operasi ATAU mesin tidak jalan.
   local get_err_tmp="" get_err_lower=""
+  # DA-18-N09: ib.py get DIDAHULUKAN atas klasifikasi kata kunci.
+  # Keadaan VM dari get adalah otoritas; kata kunci stderr tidak boleh
+  # menutupi VM yang berhenti, dan gangguan API tidak boleh dilaporkan
+  # sebagai VM tidak terjangkau (tanpa episode resume, tanpa tenggang).
   get_err_tmp="$STATE_DIR/.last-get-stderr.$$"
   get_out="$(python3 "$IB_PY" get --id "$MUSE2_ID" 2>"$get_err_tmp")"
   get_rc=$?
@@ -592,38 +587,60 @@ classify_exec_failure() {
     get_err_lower="$(cat "$get_err_tmp" 2>/dev/null | head -c 500 | tr 'A-Z' 'a-z')"
     rm -f "$get_err_tmp" 2>/dev/null || true
   fi
+  if [ "$get_rc" -eq 0 ]; then
+    state="$(printf '%s' "$get_out" | python3 -c "$PY_MACHINE_STATE" 2>/dev/null | sed 's/^STATE=//')"
+    if [ "$state" = "not_running" ]; then
+      EXEC_CLASS="unreachable"
+      EXEC_EXIT=3
+      return 0
+    fi
+    # VM berjalan (atau keadaannya tidak dikenal): baru sekarang kata
+    # kunci stderr exec dibaca, untuk menangkap penolakan kredensial
+    # yang spesifik pada panggilan exec. Tanpa kata kunci kredensial,
+    # kegagalan adalah transient: tanpa tindakan, tanpa episode.
+    lower="$(printf '%s' "$REMOTE_STDERR" | tr 'A-Z' 'a-z')"
+    case "$lower" in
+      *"http error 401"*|*"http error 403"*|*unauthorized*|*forbidden*|*"invalid api key"*|*authentication*)
+        EXEC_CLASS="credential"
+        EXEC_EXIT=2
+        return 0
+        ;;
+    esac
+    EXEC_CLASS="transient"
+    EXEC_EXIT=1
+    return 0
+  fi
+  # Get gagal: API tidak menjawab atau kredensial ditolak pada get.
+  # Kredensial didahulukan (bukti langsung dari stderr get), lalu
+  # batas/konflik operasi sebagai transient; sisanya verdict unknown
+  # (exit 1): tanpa episode resume, tanpa tenggang (DA-18-N09 butir 3).
   case "$get_err_lower" in
     *"http error 401"*|*"http error 403"*|*unauthorized*|*forbidden*|*"invalid api key"*|*authentication*)
       EXEC_CLASS="credential"
       EXEC_EXIT=2
       return 0
       ;;
-  esac
-  if [ "$get_rc" -eq 0 ]; then
-    state="$(printf '%s' "$get_out" | python3 -c "$PY_MACHINE_STATE" 2>/dev/null | sed 's/^STATE=//')"
-    if [ "$state" = "running" ]; then
-      EXEC_CLASS="transient"
-      EXEC_EXIT=1
-      return 0
-    fi
-    if [ "$state" = "not_running" ]; then
-      EXEC_CLASS="unreachable"
-      EXEC_EXIT=3
-      return 0
-    fi
-  fi
-  # Get gagal atau keadaannya tidak dikenal: pakai kata kunci error sebagai
-  # cadangan. Batas API/konflik operasi berarti transient; sisanya
-  # dilaporkan sebagai VM tidak terjangkau (seksi 5.2).
-  case "$lower" in
     *quota_exceeded*|*"http error 429"*|*"too many requests"*|*operation_conflict*)
       EXEC_CLASS="transient"
       EXEC_EXIT=1
       return 0
       ;;
   esac
-  EXEC_CLASS="unreachable"
-  EXEC_EXIT=3
+  lower="$(printf '%s' "$REMOTE_STDERR" | tr 'A-Z' 'a-z')"
+  case "$lower" in
+    *"http error 401"*|*"http error 403"*|*unauthorized*|*forbidden*|*"invalid api key"*|*authentication*)
+      EXEC_CLASS="credential"
+      EXEC_EXIT=2
+      return 0
+      ;;
+    *quota_exceeded*|*"http error 429"*|*"too many requests"*|*operation_conflict*)
+      EXEC_CLASS="transient"
+      EXEC_EXIT=1
+      return 0
+      ;;
+  esac
+  EXEC_CLASS="unknown"
+  EXEC_EXIT=1
   return 0
 }
 

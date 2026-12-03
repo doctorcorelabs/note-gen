@@ -99,10 +99,17 @@ services:
     # dalam container; environment menang atas env_file. DATABASE_URL
     # (memuat password) HANYA berasal dari env_file, tidak pernah
     # ditulis atau dirakit di berkas ini.
+    # DA-17-11: command berjalan sebagai root di dalam container dan
+    # /app adalah bind mount RW, sehingga hasil pnpm build (server/dist)
+    # mendarat di host sebagai berkas milik root. chown setelah build
+    # mengembalikan kepemilikan ke UID/GID pengembang host (default
+    # 1000:1000, dapat diubah lewat DEV_UID/DEV_GID di infra/.env).
+    # Hanya dist yang di-chown: node_modules berada di volume anonim
+    # (/app/node_modules) dan tidak mendarat di host.
     image: node:24-bookworm-slim
     restart: unless-stopped
     working_dir: /app
-    command: ["sh", "-c", "corepack enable && corepack prepare pnpm@9.15.9 --activate && pnpm install --frozen-lockfile && pnpm build && exec pnpm start"]
+    command: ["sh", "-c", "corepack enable && corepack prepare pnpm@9.15.9 --activate && pnpm install --frozen-lockfile && pnpm build && chown -R \"${DEV_UID:-1000}:${DEV_GID:-1000}\" /app/dist && exec pnpm start"]
     expose:
       - "3001"
     env_file:

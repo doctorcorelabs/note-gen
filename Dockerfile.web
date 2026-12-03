@@ -63,7 +63,7 @@
 #   trunk adopsi, sehingga pin hidup di berkas ini dan di CI.
 #
 # CARA BUILD PERSIS (dari root repo):
-#   docker build -f Dockerfile.web --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen -t <nama-image>:<tag> .
+#   docker build -f Dockerfile.web --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen --build-arg IMAGE_VERSION=0.1.0 --build-arg UPSTREAM_BASE_COMMIT=<sha-upstream> -t <nama-image>:<tag> .
 # - Konteks build (argumen `.`) WAJIB root repo, karena Dockerfile
 #   menyalin package.json, pnpm-lock.yaml, dan seluruh sumber dari
 #   konteks. Perintah di atas dijalankan dari root repo.
@@ -71,7 +71,7 @@
 #   corepack dan pnpm install gagal verifikasi TLS tanpa CA itu
 #   (bukti: build penuh 1 Des 2026, rc 1, langkah 2/7, sebelum
 #   install apa pun). Teruskan CA ke build lewat BuildKit secret:
-#   docker build -f Dockerfile.web --secret id=proxy-ca,src=/usr/local/share/ca-certificates/instabox-proxy.crt --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen -t <nama-image>:<tag> .
+#   docker build -f Dockerfile.web --secret id=proxy-ca,src=/usr/local/share/ca-certificates/instabox-proxy.crt --build-arg IMAGE_REVISION=<sha> --build-arg IMAGE_SOURCE=https://github.com/doctorcorelabs/note-gen --build-arg IMAGE_VERSION=0.1.0 --build-arg UPSTREAM_BASE_COMMIT=<sha-upstream> -t <nama-image>:<tag> .
 #   Secret hanya dipakai di stage build (lihat blok PROXY CA di bawah),
 #   tidak pernah masuk ke image hasil, dan tidak pernah menjadi ENV.
 # - Di luar muse-2 (tanpa proxy MITM), perintah build pertama di atas
@@ -214,12 +214,20 @@ FROM nginx:alpine
 # Provenans image (VRF-10, AD-84): nilai diteruskan compose smoke
 # lewat args IMAGE_REVISION/IMAGE_SOURCE. Bukan secret; default
 # kosong aman bila arg tidak diteruskan (label terisi string kosong).
+# DA-17-16 (F10 bagian 7.3): ditambah IMAGE_VERSION (versi fork,
+# package.json: 0.1.0) dan UPSTREAM_BASE_COMMIT (commit upstream
+# tempat fork dipotong; tidak ada nilai yang tercatat di repo saat
+# perbaikan ini, sehingga default kosong seperti arg lainnya).
 ARG IMAGE_REVISION=""
 ARG IMAGE_SOURCE=""
+ARG IMAGE_VERSION=""
+ARG UPSTREAM_BASE_COMMIT=""
 
 LABEL org.opencontainers.image.title="notegen-web" \
       org.opencontainers.image.source="${IMAGE_SOURCE}" \
-      org.opencontainers.image.revision="${IMAGE_REVISION}"
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      upstream.base.commit="${UPSTREAM_BASE_COMMIT}"
 
 # Static export dibakar ke dalam image (DEP-13: tanpa volume).
 COPY --from=build /app/out /usr/share/nginx/html
