@@ -154,6 +154,5 @@ export const conversationCompactions = pgTable(
       t.conversationId,
       t.revision,
     ),
-    ),
   ],
 );
