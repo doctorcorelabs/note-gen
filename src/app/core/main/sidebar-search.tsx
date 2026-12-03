@@ -53,10 +53,12 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
   // DA-6 F-15-08: highlight per term, matching the server AND
   // semantics; a whole-phrase search missed titles where the
   // terms are spread apart.
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  // DA-11-15: normalize with toLowerCase, like the server and the
+  // search dialog, not toLocaleLowerCase.
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (terms.length === 0 || !text) return <>{text}</>
 
-  const normalizedText = text.toLocaleLowerCase()
+  const normalizedText = text.toLowerCase()
   const ranges: Array<{ start: number; end: number }> = []
   for (const term of terms) {
     let from = 0

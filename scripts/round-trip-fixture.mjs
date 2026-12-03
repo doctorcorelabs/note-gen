@@ -229,4 +229,9 @@ console.log(`baseline: ${baselineLost}/${Object.keys(fixtures).length} fixtures 
 console.log(`fixed:    ${fixedLost}/${Object.keys(fixtures).length} lost, ${fixedNonIdempotent} non-idempotent, ${fixedChangedNormalFiles} previously-identical files changed`)
 if (fixedLost === 0 && fixedNonIdempotent === 0 && fixedChangedNormalFiles === 0) {
   console.log('RESULT: fixed handlers are lossless, idempotent, and byte-compatible with upstream on normal files.')
+} else {
+  // DA-10-F23: the fixture is a CI gate (test:round-trip), so a
+  // failing run must exit non-zero instead of passing vacuously.
+  console.log('RESULT: FAIL: fixed handlers lost content, broke idempotence, or changed previously-identical files.')
+  process.exitCode = 1
 }

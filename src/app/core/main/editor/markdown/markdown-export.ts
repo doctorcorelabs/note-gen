@@ -524,6 +524,12 @@ async function resolveMarkdownImageSources(html: string, sourcePath?: string, si
       let url = entry.src
       if (sourcePath && shouldTransformImageSrcToWorkspaceAsset(entry.src)) {
         const fullRelativePath = resolveImagePathFromMarkdown(sourcePath, entry.src)
+        if (fullRelativePath === null) {
+          // DA-10-F16: the reference escapes the workspace root;
+          // fail this image like any other fetch failure instead of
+          // embedding a different file from the root.
+          throw new Error('Image path escapes the workspace root')
+        }
         url = await withTimeout(
           convertImageByWorkspace(fullRelativePath),
           EXPORT_ASSET_FETCH_TIMEOUT_MS,

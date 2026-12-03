@@ -1139,9 +1139,14 @@ describe('keyword search', () => {
     }
     const titleOnly = body.data.results.find((r) => r.kind === 'record' && r.id === 44);
     expect(titleOnly).toBeDefined();
-    expect(titleOnly?.snippet).toBe('');
-    expect(titleOnly?.snippetMatches).toEqual([]);
-    expect(titleOnly?.snippetField).toBe('content');
+    // DA-11-15: only the title matched, so the snippet IS the title
+    // with match ranges, not an empty unhighlighted content start.
+    expect(titleOnly?.snippet).toBe('gagal jantung saja');
+    expect(titleOnly?.snippetField).toBe('title');
+    expect(titleOnly?.snippetMatches).toEqual([
+      { start: 0, end: 5 },
+      { start: 6, end: 13 },
+    ]);
     await app.close();
   });
 

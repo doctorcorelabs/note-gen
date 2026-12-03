@@ -231,14 +231,18 @@ export function collectLocalMarkdownImagePaths(
       return source
     }
 
-    const resolvedPath = normalizeWorkspacePath(
-      resolveImagePathFromMarkdown(normalizedMarkdownPath, decodedPathname),
-    )
+    const resolvedPath = resolveImagePathFromMarkdown(normalizedMarkdownPath, decodedPathname)
+    // DA-10-F16: a reference that escapes the root resolves to
+    // null and is not collected as a local image.
+    if (resolvedPath === null) {
+      return source
+    }
+    const normalizedResolvedPath = normalizeWorkspacePath(resolvedPath)
     if (
-      resolvedPath
-      && !resolvedPath.split('/').some(segment => segment.startsWith('.'))
+      normalizedResolvedPath
+      && !normalizedResolvedPath.split('/').some(segment => segment.startsWith('.'))
     ) {
-      paths.add(resolvedPath)
+      paths.add(normalizedResolvedPath)
     }
 
     return source
@@ -277,6 +281,11 @@ function rewriteMediaSource(
   }
 
   const previousMediaPath = resolveImagePathFromMarkdown(previousMarkdownPath, decodedPathname)
+  // DA-10-F16: a reference that escapes the root is left
+  // unrewritten instead of being mapped anywhere.
+  if (previousMediaPath === null) {
+    return source
+  }
   const currentMediaPath = mapPathForward(previousMediaPath, moves)
   const markdownMoved = previousMarkdownPath !== currentMarkdownPath
   const mediaMoved = previousMediaPath !== currentMediaPath

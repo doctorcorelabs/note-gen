@@ -760,7 +760,7 @@ describe("KindRecordsApi guards", () => {
     expect(forced.content).toBe("forced");
   });
 
-  it("guards tag sets and converts a version-only guard", async () => {
+  it("guards tag sets and rejects a version-only guard", async () => {
     const { api } = makeApi();
     const record = await api.createRecord(buildTextCreateBody("x", { tagIds: [1] }));
     const moved = await api.updateRecordTags(record.id, {
@@ -774,11 +774,15 @@ describe("KindRecordsApi guards", () => {
         expectedTagIds: [1],
       }),
     ).rejects.toMatchObject({ wireCode: "record_tags_changed", status: 409 });
-    const viaVersion = await api.updateRecordTags(record.id, {
-      tagIds: [1],
-      expectedTagVersion: 99,
-    });
-    expect(viaVersion.tagIds).toEqual([1]);
+    // DA-11-09: a version-only guard must fail closed instead
+    // of converting a fresh read into a vacuum set guard.
+    await expect(
+      api.updateRecordTags(record.id, {
+        tagIds: [1],
+        expectedTagVersion: 99,
+      }),
+    ).rejects.toThrow(/expectedTagVersion/);
+    expect((await api.getRecord(record.id)).tagIds).toEqual([1, 2]);
     await expect(
       api.updateRecordTags(record.id, { tagIds: [2] }),
     ).rejects.toThrow(/expectedTagIds/);

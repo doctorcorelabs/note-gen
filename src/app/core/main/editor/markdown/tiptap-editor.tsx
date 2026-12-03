@@ -2835,6 +2835,8 @@ export function TipTapEditor({
           if (!filePath) throw new Error('Image context unavailable')
           if (isRecordTabPath(filePath)) return convertImage(source.replace(/^\.?\//, ''))
           const relativePath = resolveImagePathFromMarkdown(filePath, source)
+          // DA-10-F16: the reference escapes the workspace root.
+          if (relativePath === null) throw new Error('Image path escapes the workspace root')
           if (await ensureLocalLibraryFile(relativePath)) useArticleStore.getState().markFileLocal(relativePath)
           return convertImageByWorkspace(relativePath)
         },
@@ -2989,6 +2991,8 @@ export function TipTapEditor({
                   currentFilePath,
                   relativeSource
                 )
+                // DA-10-F16: the reference escapes the workspace root.
+                if (fullRelativePath === null) throw new Error('Image path escapes the workspace root')
                 if (await ensureLocalLibraryFile(fullRelativePath)) {
                   useArticleStore.getState().markFileLocal(fullRelativePath)
                 }

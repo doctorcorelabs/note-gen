@@ -280,12 +280,17 @@ export function buildLinkCreateBody(
  * Image flow: the asset must already be uploaded (POST /api/assets);
  * the record stores the opaque asset key as url and an empty
  * content, because image recognition does not exist in the MVP.
+ * DA-11-05: desc defaults to the uploaded file name when the
+ * caption is blank, so the record always carries searchable text
+ * (an empty desc left the record unfindable: empty content and an
+ * opaque asset key in url).
  */
 export function buildImageCreateBody(
   assetKey: string,
   caption: string,
   selection: CreateTagSelection,
   sourceId?: string,
+  fileName?: string,
 ): CreateRecordBody {
   if (assetKey.trim() === "") {
     throw new Error("Image asset key must not be empty.");
@@ -293,7 +298,7 @@ export function buildImageCreateBody(
   return {
     type: "image",
     content: "",
-    desc: caption,
+    desc: caption.trim() === "" ? (fileName ?? "") : caption,
     url: assetKey,
     ...resolveCreateTags(selection),
     ...(sourceId ? { sourceId } : {}),
@@ -314,7 +319,10 @@ export function buildFileCreateBody(
   return {
     type: "file",
     content: "",
-    desc: caption ?? fileName,
+    // DA-11-05: a blank caption ("" as well as undefined) falls
+    // back to the file name, so the record always carries
+    // searchable text.
+    desc: caption === undefined || caption.trim() === "" ? fileName : caption,
     url: assetKey,
     ...resolveCreateTags(selection),
     ...(sourceId ? { sourceId } : {}),

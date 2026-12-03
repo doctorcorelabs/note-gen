@@ -151,6 +151,22 @@ describe("create bodies", () => {
     expect(() => buildFileCreateBody("", "f", undefined, {})).toThrow();
   });
 
+  it("DA-11-05: a blank caption falls back to the file name", () => {
+    expect(buildImageCreateBody("assets/k1", "", {}, undefined, "photo.png").desc).toBe(
+      "photo.png",
+    );
+    expect(buildImageCreateBody("assets/k1", "   ", {}, undefined, "photo.png").desc).toBe(
+      "photo.png",
+    );
+    expect(buildImageCreateBody("assets/k1", "sunset", {}, undefined, "photo.png").desc).toBe(
+      "sunset",
+    );
+    expect(buildFileCreateBody("assets/k2", "report.pdf", "", {}).desc).toBe("report.pdf");
+    expect(buildFileCreateBody("assets/k2", "report.pdf", "   ", {}).desc).toBe(
+      "report.pdf",
+    );
+  });
+
   it("builds a todo record with desc equal to the title", () => {
     const body = buildTodoCreateBody(
       { title: "Ship it", description: "d", priority: "low" },
