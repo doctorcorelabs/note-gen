@@ -340,6 +340,53 @@ export async function checkAndCountAgentRequest(input: {
   };
 }
 
+export const FUZZY_ACCOUNT_SCOPE = 'fuzzy:account';
+export const FUZZY_IP_SCOPE = 'fuzzy:ip';
+
+// Fuzzy endpoint limits (G-F2-4, desain-auth.md section 6.5,
+// general API limits): 240 requests per minute per account and
+// 60 per minute per IP. Counting is one atomic increment per
+// bucket (the checkAndCountAgentRequest discipline), so
+// concurrent requests cannot overshoot by more than the increment
+// race the store already accepts. A null store fails closed with
+// 503; the search registration wires this only when an auth
+// context exists, and the route handler answers 429 through
+// sendRateLimited when the decision denies.
+export async function checkAndCountFuzzyRequest(input: {
+  store: AuthStore | null;
+  userId: string;
+  ip: string | undefined;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  if (input.store === null) {
+    throw ApiError.serviceUnavailable('The database is not available.');
+  }
+  const windowMs = 60 * 1000;
+  const accountHits = await recordFailureBucket({
+    store: input.store,
+    scope: FUZZY_ACCOUNT_SCOPE,
+    rawKey: input.userId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  const ipHits = await recordFailureBucket({
+    store: input.store,
+    scope: FUZZY_IP_SCOPE,
+    rawKey: input.ip ?? 'unknown',
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed:
+      accountHits <= API_GENERAL_ACCOUNT_LIMIT_PER_MINUTE &&
+      ipHits <= API_GENERAL_IP_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
 // Lockout ladder (section 6.3, mechanism C): level 1 is 15 minutes,
 // 2 is 1 hour, 3 is 4 hours, 4 and above cap at 24 hours.
 export function lockoutDurationMs(level: number): number {

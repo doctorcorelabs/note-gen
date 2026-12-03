@@ -3,14 +3,17 @@
 // See LICENSE and FORK.md.
 
 // Tests for the search routes (V3-27 skeleton, Fase 1 wave 3B
-// overlap): GET /api/search keyword search through the fake index
-// port, and the POST /api/search/fuzzy explicit 501 stub.
+// overlap; fuzzy endpoint implemented in Fase 2, G-F2-4): GET
+// /api/search keyword search through the fake index port, and
+// POST /api/search/fuzzy fuzzy scoring.
 //
 // What is pinned here:
-// - The fuzzy stub answers 501 fuzzy_search_unavailable only after
+// - The fuzzy endpoint answers 200 with scored results only after
 //   session, Origin, and CSRF checks pass; malformed bodies answer
-//   400 validation_failed before the rejection; the stub never
-//   calls the search port and has no side effects.
+//   400 validation_failed before scoring; the endpoint never
+//   calls the search port and has no side effects. A principal
+//   with no workspace answers 404, a denied rate limit answers
+//   429 with Retry-After, and a failing scorer answers 503.
 // - Keyword search answers the kontrak 3.9 shape (query, scope,
 //   results, nextCursor, hasMore, fuzzy block, degraded false)
 //   through the port interface; q is required and 1-200 chars,
@@ -48,6 +51,7 @@ import {
   registerSearchRoutes,
   SEARCH_PATH,
   validateFuzzyRequestBody,
+  type SearchRouteDeps,
 } from '../src/routes/search.js';
 import {
   createFakeKeywordSearchPort,
@@ -161,7 +165,9 @@ function countingPort(items: readonly FakeSearchItem[]): CountingPort {
   };
 }
 
-async function searchApp(counter: CountingPort): Promise<FastifyInstance> {
+type FuzzyTestDeps = Pick<SearchRouteDeps, 'resolveWorkspaceId' | 'checkFuzzyRateLimit' | 'scoreFuzzy'>;
+
+async function searchApp(counter: CountingPort, fuzzy?: FuzzyTestDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -176,7 +182,7 @@ async function searchApp(counter: CountingPort): Promise<FastifyInstance> {
     verifyOrigin: defaultVerifyOrigin,
     canonicalOrigin: TEST_ORIGIN,
   });
-  await registerSearchRoutes(app, { search: counter.port });
+  await registerSearchRoutes(app, { search: counter.port, ...fuzzy });
   return app;
 }
 
@@ -258,42 +264,88 @@ function thrownApiError(fn: () => unknown): ApiError {
   throw new Error('Expected the function to throw an ApiError.');
 }
 
-describe('fuzzy stub', () => {
-  it('answers 501 fuzzy_search_unavailable for a well-formed body', async () => {
+describe('fuzzy endpoint', () => {
+  it('answers 200 with scored results for a well-formed body', async () => {
     const counter = countingPort(fixtureItems());
     const app = await searchApp(counter);
     const res = await postFuzzy(app, validFuzzyBody());
-    expect(res.statusCode).toBe(501);
+    expect(res.statusCode).toBe(200);
     const body = res.json();
-    assertErrorBody(body, 'fuzzy_search_unavailable');
-    expect(body.error.details).toEqual({});
-    expect(body.error.message).toMatch(/keyword search/i);
-    expect(res.headers['x-request-id']).toBe(body.error.requestId);
+    expect(body.ok).toBe(true);
+    expect(body.data.query).toBe('ggl jnt');
+    expect(body.data.degraded).toBe(false);
+    expect(body.data.results).toHaveLength(1);
+    expect(body.data.results[0].id).toBe('record:42');
+    expect(body.data.results[0].score).toBeGreaterThan(0);
+    expect(body.data.results[0].ranges.length).toBeGreaterThan(0);
+    expect(body.data.results[0].ranges[0].key).toBe('title');
     expect(counter.calls).toEqual([]);
     await app.close();
   });
 
-  it('answers the same 501 on repeat calls without touching the search port', async () => {
+  it('answers the same 200 on repeat calls without touching the search port', async () => {
     const counter = countingPort(fixtureItems());
     const app = await searchApp(counter);
     const first = await postFuzzy(app, validFuzzyBody());
     const second = await postFuzzy(app, validFuzzyBody());
-    expect(first.statusCode).toBe(501);
-    expect(second.statusCode).toBe(501);
-    expect(first.json().error.code).toBe(second.json().error.code);
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(first.json()).toEqual(second.json());
     expect(counter.calls).toEqual([]);
     await app.close();
   });
 
-  it('answers 501 without the optional threshold and limit fields', async () => {
+  it('answers 200 without the optional threshold and limit fields', async () => {
     const counter = countingPort(fixtureItems());
     const app = await searchApp(counter);
     const body = validFuzzyBody();
     delete body['threshold'];
     delete body['limit'];
     const res = await postFuzzy(app, body);
-    expect(res.statusCode).toBe(501);
-    assertErrorBody(res.json(), 'fuzzy_search_unavailable');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.results).toHaveLength(1);
+    await app.close();
+  });
+
+  it('answers 404 when the principal owns no workspace', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: async () => null });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(404);
+    assertErrorBody(res.json(), 'not_found');
+    await app.close();
+  });
+
+  it('answers 429 with Retry-After when the rate limit denies', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, {
+      checkFuzzyRateLimit: async () => ({ allowed: false, retryAfterSeconds: 37 }),
+    });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['retry-after']).toBe('37');
+    const body = res.json();
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryable).toBe(true);
+    expect(typeof body.error.requestId).toBe('string');
+    await app.close();
+  });
+
+  it('answers 503 when the scorer throws', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, {
+      scoreFuzzy: () => {
+        throw new Error('scorer down');
+      },
+    });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(503);
+    const body = res.json();
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('service_unavailable');
+    expect(body.error.retryable).toBe(true);
+    expect(typeof body.error.requestId).toBe('string');
     await app.close();
   });
 
@@ -493,9 +545,9 @@ describe('keyword search', () => {
     expect(body.data.query).toBe('gagal jantung');
     expect(body.data.scope).toBe('all');
     expect(body.data.fuzzy).toEqual({
-      available: false,
-      reason: 'not_in_mvp',
-      message: 'Fuzzy matching is not available in this version. Results below are keyword matches only.',
+      available: true,
+      reason: 'ready',
+      message: 'Fuzzy matching is available.',
     });
     expect(body.data.degraded).toBe(false);
     expect(body.data.hasMore).toBe(false);
