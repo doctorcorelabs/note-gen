@@ -55,8 +55,9 @@
 //   is a boot-time refusal (already enforced by loadConfig); this
 //   module re-checks at verifier construction and throws, so a
 //   verifier can never be built half-configured.
-// - The raw JWT value is never logged. Logs carry only the kid, aud,
-//   iss, exp, and a categorical failure reason.
+// - The raw JWT value is never logged, and no JWT claim is logged
+//   either. A rejection log carries only the layer and a categorical
+//   failure reason (AD-168 butir 9b; utang redaksi DA-30 U-08).
 // - Raw identity headers (Cf-Access-Authenticated-User-Email) are
 //   never trusted: the preHandler deletes that header from the
 //   request before the handler runs, so no handler can read it.

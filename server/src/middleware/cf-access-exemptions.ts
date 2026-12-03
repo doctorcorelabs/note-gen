@@ -18,7 +18,7 @@
 //    public path still passes through the Access policy at the edge;
 //    origin verification is what is skipped here, by design.
 // 2. GET /api/health/ready is NOT exempt on the public path: a
-//    watchdog probe through the public URL must carry a valid service
+//    probe through the public URL must carry a valid service
 //    token (section 7.6 item (g)). It is exempt ONLY when the request
 //    arrives from the loopback interface, which is the conservative
 //    reading of the section 7.5 internal-network rule: the design
@@ -30,17 +30,22 @@
 //    127.0.0.1 directly (design 10, section 9.4). A probe that
 //    arrives from any other peer address, including another compose
 //    container or Caddy forwarding a public request, must carry a
-//    valid JWT. AD-133(1) confirms the watchdog call path: direct
-//    loopback to the API, or via Caddy with a valid service token.
+//    valid JWT. AD-133(1) names both call paths (direct loopback to
+//    the API, or via Caddy with a valid service token), but AD-170
+//    items 1 and 3 declare the public-token path UNSUPPORTED for
+//    Fase 1: the watchdog's valid path is loopback-only. The
+//    public-token path is therefore not a watchdog path in Fase 1;
+//    it remains only as the section 7.6 item (g) test expectation.
 //    Loopback-only is the confirmed reading, and no separate
 //    internal listener is adopted in Fase 1. This predicate
 //    never inspects headers: a forged X-Forwarded-For cannot
 //    manufacture an exemption.
 // 3. GET /api/health, the alias that runs the exact same ready
 //    handler (routes/health.ts), is treated exactly like ready.
-//    Section 7.5 does not name the alias; treating it as live-exempt
-//    would open the ready check without a token, so the conservative
-//    reading applies, confirmed by AD-133(2).
+//    Section 7.5 names the alias (AD-133 item 2; amendment note
+//    AD-133/AD-148): alias and ready are exempt ONLY for loopback
+//    peers, exactly like ready. Treating the alias as live-exempt
+//    would open the ready check without a token.
 //
 // What is NOT exempt: every other method and path, including POST to
 // a health path (the exemptions are GET-only), every session-public

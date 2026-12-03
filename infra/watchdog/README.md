@@ -274,9 +274,11 @@ jalan manual sehat per skrip dari path itu.
   watchdog tidak pernah me-restart service yang tidak ada; kegagalan
   worker tanpa service worker berarti eskalasi. Set
   `NOTEGEN_WORKER_DEPLOYED=1` hanya sesudah worker nyata di-deploy.
-- Bentuk healthcheck container API dan probe liveness web (D-W4/D-W5)
-  belum diputus; watchdog menilai web lewat status container + healthcheck
-  apa pun bentuknya, dan Caddy lewat perbandingan probe, bukan healthcheck.
+- Bentuk healthcheck container API dan probe liveness web DIPUTUS
+  AD-146 butir 2-3 (D-W4: healthcheck api tetap ke /api/health/live;
+  D-W5: probe web tetap `wget --spider` ke `/`); watchdog menilai web
+  lewat status container + healthcheck apa pun bentuknya, dan Caddy
+  lewat perbandingan probe, bukan healthcheck.
 - Perilaku bentuk JSON `ib.py` atas perintah remote yang gagal tidak
   pernah diamati langsung oleh slot ini (muse-2 tidak disentuh); desain
   payload + ekstraktor toleran dibuat untuk itu dan wajib dikonfirmasi
