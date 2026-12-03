@@ -1,6 +1,6 @@
 {
-  "id": "77541284-b684-4b8e-9bca-e999957260c4",
-  "prevId": "a9c1f95b-5737-4179-936f-525fe80301e8",
+  "id": "1ec1e389-fe21-4583-8118-359f163495b5",
+  "prevId": "24644874-4d26-4f87-8b59-e2f82d5e9e4a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -306,7 +306,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "idempotency_keys_response_status_check": {
+          "name": "idempotency_keys_response_status_check",
+          "value": "\"idempotency_keys\".\"response_status\" BETWEEN 100 AND 599"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.secrets": {
@@ -410,7 +415,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "secrets_kind_check": {
+          "name": "secrets_kind_check",
+          "value": "\"secrets\".\"kind\" = 'ai_provider'"
+        },
+        "secrets_key_version_check": {
+          "name": "secrets_key_version_check",
+          "value": "\"secrets\".\"key_version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.sessions": {
@@ -493,12 +507,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "step_up_at": {
           "name": "step_up_at",
           "type": "timestamp with time zone",
@@ -518,21 +526,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "sessions_user_id_idx": {
-          "name": "sessions_user_id_idx",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -613,7 +606,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "sessions_credential_epoch_check": {
+          "name": "sessions_credential_epoch_check",
+          "value": "\"sessions\".\"credential_epoch\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.setting_revisions": {
@@ -653,7 +651,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "setting_revisions_revision_check": {
+          "name": "setting_revisions_revision_check",
+          "value": "\"setting_revisions\".\"revision\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.settings": {
@@ -851,6 +854,22 @@
         "users_status_check": {
           "name": "users_status_check",
           "value": "\"users\".\"status\" IN ('active', 'disabled')"
+        },
+        "users_email_format_check": {
+          "name": "users_email_format_check",
+          "value": "\"users\".\"email\" ~ '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'"
+        },
+        "users_email_lower_check": {
+          "name": "users_email_lower_check",
+          "value": "\"users\".\"email\" = lower(\"users\".\"email\")"
+        },
+        "users_email_length_check": {
+          "name": "users_email_length_check",
+          "value": "char_length(\"users\".\"email\") BETWEEN 3 AND 254"
+        },
+        "users_credential_epoch_check": {
+          "name": "users_credential_epoch_check",
+          "value": "\"users\".\"credential_epoch\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -1035,7 +1054,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "workspaces_storage_quota_bytes_check": {
+          "name": "workspaces_storage_quota_bytes_check",
+          "value": "\"workspaces\".\"storage_quota_bytes\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.account_action_tokens": {
@@ -1260,7 +1284,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "account_lockouts_failures_check": {
+          "name": "account_lockouts_failures_check",
+          "value": "\"account_lockouts\".\"consecutive_failures\" >= 0"
+        },
+        "account_lockouts_level_check": {
+          "name": "account_lockouts_level_check",
+          "value": "\"account_lockouts\".\"lockout_level\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.agent_tokens": {
@@ -1433,7 +1466,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "agent_tokens_credential_epoch_check": {
+          "name": "agent_tokens_credential_epoch_check",
+          "value": "\"agent_tokens\".\"credential_epoch\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.installation_state": {
@@ -1599,7 +1637,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "login_challenges_attempts_check": {
+          "name": "login_challenges_attempts_check",
+          "value": "\"login_challenges\".\"attempts\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.rate_limit_buckets": {
@@ -1667,7 +1710,12 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "rate_limit_buckets_hits_check": {
+          "name": "rate_limit_buckets_hits_check",
+          "value": "\"rate_limit_buckets\".\"hits\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.recovery_codes": {
@@ -1714,6 +1762,27 @@
         }
       },
       "indexes": {
+        "recovery_codes_user_code_hash_key": {
+          "name": "recovery_codes_user_code_hash_key",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "code_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "recovery_codes_user_used_idx": {
           "name": "recovery_codes_user_used_idx",
           "columns": [
@@ -1832,7 +1901,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "totp_credentials_key_version_check": {
+          "name": "totp_credentials_key_version_check",
+          "value": "\"totp_credentials\".\"key_version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.totp_enrollment_stages": {
@@ -1883,7 +1957,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "totp_enrollment_stages_key_version_check": {
+          "name": "totp_enrollment_stages_key_version_check",
+          "value": "\"totp_enrollment_stages\".\"key_version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.activity_events": {
@@ -2033,7 +2112,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "activity_events_source_check": {
+          "name": "activity_events_source_check",
+          "value": "\"activity_events\".\"source\" IN ('record', 'chat', 'writing', 'canvas')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.mark_tags": {
@@ -2368,6 +2452,10 @@
         "marks_type_check": {
           "name": "marks_type_check",
           "value": "\"marks\".\"type\" IN ('scan', 'text', 'image', 'link', 'file', 'recording', 'todo')"
+        },
+        "marks_version_check": {
+          "name": "marks_version_check",
+          "value": "\"marks\".\"version\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -2575,21 +2663,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "tags_workspace_idx": {
-          "name": "tags_workspace_idx",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2872,7 +2945,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chat_messages_original_token_count_check": {
+          "name": "chat_messages_original_token_count_check",
+          "value": "\"chat_messages\".\"original_token_count\" >= 0"
+        },
+        "chat_messages_original_message_count_check": {
+          "name": "chat_messages_original_message_count_check",
+          "value": "\"chat_messages\".\"original_message_count\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.conversation_compactions": {
@@ -3045,7 +3127,36 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "conversation_compactions_source_token_count_check": {
+          "name": "conversation_compactions_source_token_count_check",
+          "value": "\"conversation_compactions\".\"source_token_count\" >= 0"
+        },
+        "conversation_compactions_summary_token_count_check": {
+          "name": "conversation_compactions_summary_token_count_check",
+          "value": "\"conversation_compactions\".\"summary_token_count\" >= 0"
+        },
+        "conversation_compactions_prompt_version_check": {
+          "name": "conversation_compactions_prompt_version_check",
+          "value": "\"conversation_compactions\".\"prompt_version\" >= 0"
+        },
+        "conversation_compactions_revision_check": {
+          "name": "conversation_compactions_revision_check",
+          "value": "\"conversation_compactions\".\"revision\" >= 0"
+        },
+        "conversation_compactions_retained_turn_count_check": {
+          "name": "conversation_compactions_retained_turn_count_check",
+          "value": "\"conversation_compactions\".\"retained_turn_count\" >= 0"
+        },
+        "conversation_compactions_pruned_tool_result_count_check": {
+          "name": "conversation_compactions_pruned_tool_result_count_check",
+          "value": "\"conversation_compactions\".\"pruned_tool_result_count\" >= 0"
+        },
+        "conversation_compactions_pruned_tool_token_count_check": {
+          "name": "conversation_compactions_pruned_tool_token_count_check",
+          "value": "\"conversation_compactions\".\"pruned_tool_token_count\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.conversations": {
@@ -3158,7 +3269,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "conversations_message_count_check": {
+          "name": "conversations_message_count_check",
+          "value": "\"conversations\".\"message_count\" >= 0"
+        },
+        "conversations_version_check": {
+          "name": "conversations_version_check",
+          "value": "\"conversations\".\"version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.canvases": {
@@ -3305,7 +3425,20 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "canvases_type_check": {
+          "name": "canvases_type_check",
+          "value": "\"canvases\".\"canvas_type\" IN ('blank', 'flowchart', 'mindmap', 'timeline', 'quadrant', 'kanban', 'swot')"
+        },
+        "canvases_version_check": {
+          "name": "canvases_version_check",
+          "value": "\"canvases\".\"version\" >= 0"
+        },
+        "canvases_schema_version_check": {
+          "name": "canvases_schema_version_check",
+          "value": "\"canvases\".\"schema_version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.file_events": {
@@ -3541,7 +3674,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "files_size_bytes_check": {
+          "name": "files_size_bytes_check",
+          "value": "\"files\".\"size_bytes\" >= 0"
+        },
+        "files_version_check": {
+          "name": "files_version_check",
+          "value": "\"files\".\"version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.image_analysis_cache": {
@@ -3671,7 +3813,16 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "image_analysis_cache_width_check": {
+          "name": "image_analysis_cache_width_check",
+          "value": "\"image_analysis_cache\".\"width\" >= 0"
+        },
+        "image_analysis_cache_height_check": {
+          "name": "image_analysis_cache_height_check",
+          "value": "\"image_analysis_cache\".\"height\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.knowledge_sources": {
@@ -3979,33 +4130,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "vector_chunks_workspace_source_idx": {
-          "name": "vector_chunks_workspace_source_idx",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source_type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -4030,6 +4154,14 @@
         "vector_chunks_source_type_check": {
           "name": "vector_chunks_source_type_check",
           "value": "\"vector_chunks\".\"source_type\" IN ('article', 'record', 'canvas')"
+        },
+        "vector_chunks_chunk_id_check": {
+          "name": "vector_chunks_chunk_id_check",
+          "value": "\"vector_chunks\".\"chunk_id\" >= 0"
+        },
+        "vector_chunks_embedding_dimensions_check": {
+          "name": "vector_chunks_embedding_dimensions_check",
+          "value": "\"vector_chunks\".\"embedding_dimensions\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -4137,7 +4269,12 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "wiki_jobs_status_check": {
+          "name": "wiki_jobs_status_check",
+          "value": "\"wiki_jobs\".\"status\" IN ('pending', 'running', 'failed', 'paused')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.wiki_meta": {
@@ -4269,7 +4406,16 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "wiki_pages_kind_check": {
+          "name": "wiki_pages_kind_check",
+          "value": "\"wiki_pages\".\"kind\" IN ('source', 'topic')"
+        },
+        "wiki_pages_status_check": {
+          "name": "wiki_pages_status_check",
+          "value": "\"wiki_pages\".\"status\" IN ('ready', 'stale', 'archived')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.wiki_revisions": {
@@ -4532,7 +4678,16 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "wiki_sources_status_check": {
+          "name": "wiki_sources_status_check",
+          "value": "\"wiki_sources\".\"status\" IN ('pending', 'processing', 'ready', 'failed', 'deleted', 'excluded', 'unavailable')"
+        },
+        "wiki_sources_version_check": {
+          "name": "wiki_sources_version_check",
+          "value": "\"wiki_sources\".\"version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.memories": {
@@ -4869,6 +5024,46 @@
         "memories_category_check": {
           "name": "memories_category_check",
           "value": "\"memories\".\"category\" IN ('preference', 'memory')"
+        },
+        "memories_kind_check": {
+          "name": "memories_kind_check",
+          "value": "\"memories\".\"kind\" IN ('preference', 'fact', 'experience', 'decision')"
+        },
+        "memories_scope_type_check": {
+          "name": "memories_scope_type_check",
+          "value": "\"memories\".\"scope_type\" IN ('global', 'workspace')"
+        },
+        "memories_apply_mode_check": {
+          "name": "memories_apply_mode_check",
+          "value": "\"memories\".\"apply_mode\" IN ('always', 'relevant')"
+        },
+        "memories_status_check": {
+          "name": "memories_status_check",
+          "value": "\"memories\".\"status\" IN ('active', 'pending', 'archived')"
+        },
+        "memories_origin_check": {
+          "name": "memories_origin_check",
+          "value": "\"memories\".\"origin\" IN ('manual', 'explicit_chat', 'auto_chat')"
+        },
+        "memories_sensitivity_check": {
+          "name": "memories_sensitivity_check",
+          "value": "\"memories\".\"sensitivity\" IN ('normal', 'suspected_sensitive')"
+        },
+        "memories_confidence_check": {
+          "name": "memories_confidence_check",
+          "value": "\"memories\".\"confidence\" >= 0 AND \"memories\".\"confidence\" <= 1"
+        },
+        "memories_embedding_dimensions_check": {
+          "name": "memories_embedding_dimensions_check",
+          "value": "\"memories\".\"embedding_dimensions\" > 0"
+        },
+        "memories_access_count_check": {
+          "name": "memories_access_count_check",
+          "value": "\"memories\".\"access_count\" >= 0"
+        },
+        "memories_indexing_status_check": {
+          "name": "memories_indexing_status_check",
+          "value": "\"memories\".\"indexing_status\" IN ('ready', 'pending', 'failed')"
         }
       },
       "isRLSEnabled": false
@@ -5033,7 +5228,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "memory_jobs_revision_check": {
+          "name": "memory_jobs_revision_check",
+          "value": "\"memory_jobs\".\"revision\" >= 0"
+        },
+        "memory_jobs_attempt_count_check": {
+          "name": "memory_jobs_attempt_count_check",
+          "value": "\"memory_jobs\".\"attempt_count\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.memory_policies": {
@@ -5107,7 +5311,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "memory_policies_defaults_version_check": {
+          "name": "memory_policies_defaults_version_check",
+          "value": "\"memory_policies\".\"defaults_version\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.references": {

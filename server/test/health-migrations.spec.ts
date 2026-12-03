@@ -258,7 +258,7 @@ describe('checkMigrations with a fake pool', () => {
 });
 
 describe('real manifest and drift comparison', () => {
-  it('reads the nine journal entries M1-M10 plus the TOTP stage table from disk with SHA-256 digests', async () => {
+  it('reads the eleven journal entries M1-M10 plus the TOTP stage table from disk with SHA-256 digests', async () => {
     const manifest = await readMigrationManifest();
     expect(manifest.entries.map((entry) => entry.tag)).toEqual([
       '0000_initial-schema-m1-m7',
@@ -269,7 +269,9 @@ describe('real manifest and drift comparison', () => {
       '0005_totp-enrollment-stages',
       '0006_f2-citations',
       '0007_f2-deep-search',
-      '0008_gf26-w3a-indexes',
+      '0008_schema-checks-indexes',
+      '0009_gf26-w3a-indexes',
+      '0010_compaction-revision-unique',
     ]);
     for (const entry of manifest.entries) {
       expect(entry.hash).toMatch(/^[0-9a-f]{64}$/);
