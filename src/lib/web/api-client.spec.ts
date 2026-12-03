@@ -490,6 +490,44 @@ describe("error envelope through the client", () => {
   });
 });
 
+describe("Retry-After header is surfaced on ApiError details (G-F2-4)", () => {
+  it("carries Retry-After seconds from an error envelope", async () => {
+    const { fetchFn } = makeFetch(() =>
+      fakeResponse({
+        status: 503,
+        headers: { "Retry-After": "120" },
+        body: errorBody("service_unavailable", { retryable: true }),
+      }),
+    );
+    const error = await expectApiError(
+      createApiClient({ fetchFn }).requestJson("/api/search/fuzzy", { method: "POST", jsonBody: {} }),
+    );
+    assert.equal(error.status, 503);
+    assert.equal(error.details.retryAfterSeconds, 120);
+  });
+
+  it("carries Retry-After seconds without an envelope", async () => {
+    const { fetchFn } = makeFetch(() =>
+      fakeResponse({ status: 429, headers: { "Retry-After": "5" }, body: "slow down" }),
+    );
+    const error = await expectApiError(createApiClient({ fetchFn }).requestJson("/api/marks"));
+    assert.equal(error.status, 429);
+    assert.equal(error.details.retryAfterSeconds, 5);
+  });
+
+  it("ignores a non-numeric Retry-After value", async () => {
+    const { fetchFn } = makeFetch(() =>
+      fakeResponse({
+        status: 503,
+        headers: { "Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT" },
+        body: errorBody("service_unavailable", { retryable: true }),
+      }),
+    );
+    const error = await expectApiError(createApiClient({ fetchFn }).requestJson("/api/marks"));
+    assert.equal("retryAfterSeconds" in error.details, false);
+  });
+});
+
 describe("every wire code through the client, one case per code", () => {
   const table: ReadonlyArray<{ code: string; status: number; local: LocalApiErrorCode }> = [
     { code: "validation_failed", status: 400, local: "VALIDATION_ERROR" },

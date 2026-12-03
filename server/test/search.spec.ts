@@ -48,6 +48,7 @@ import {
   registerSearchRoutes,
   SEARCH_PATH,
   validateFuzzyRequestBody,
+  type FuzzyScorerPort,
 } from '../src/routes/search.js';
 import {
   createFakeKeywordSearchPort,
@@ -474,6 +475,102 @@ describe('fuzzy stub', () => {
     });
     expect(trailing.statusCode).toBe(404);
     assertErrorBody(trailing.json(), 'not_found');
+    await app.close();
+  });
+});
+
+describe('fuzzy scorer seam (G-F2-4)', () => {
+  async function searchAppWithScorer(
+    scorer: FuzzyScorerPort | undefined,
+    logs: string[],
+  ): Promise<FastifyInstance> {
+    const counter = countingPort(fixtureItems());
+    const app = Fastify({
+      logger: {
+        level: 'info',
+        stream: {
+          write(msg: string): void {
+            logs.push(msg);
+          },
+        },
+      },
+      logController: new LogController({ disableRequestLogging: true }),
+      bodyLimit: 1024 * 1024,
+      genReqId: (request) => requestIdFromHeaders(request.headers),
+    });
+    registerRequestId(app);
+    registerErrorHandling(app, { version: 'test' });
+    registerAuthHooks(app, {
+      verifySession: async ({ sessionId }) => (sessionId === 'good-session' ? PRINCIPAL : null),
+      verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
+      verifyOrigin: defaultVerifyOrigin,
+      canonicalOrigin: TEST_ORIGIN,
+    });
+    await registerSearchRoutes(app, { search: counter.port, fuzzyScorer: scorer });
+    return app;
+  }
+
+  it('answers 200 with scored results when a scorer is registered', async () => {
+    const logs: string[] = [];
+    const app = await searchAppWithScorer(
+      {
+        async score(request) {
+          expect(request.query).toBe('ggl jnt');
+          expect(request.items).toHaveLength(2);
+          return {
+            query: request.query,
+            results: [
+              { id: 'record:42', score: 87, ranges: [{ key: 'title', start: 8, end: 21 }] },
+            ],
+            degraded: false,
+          };
+        },
+      },
+      logs,
+    );
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      ok: true;
+      data: {
+        query: string;
+        results: Array<{ id: string; score: number; ranges: Array<{ key: string; start: number; end: number }> }>;
+        degraded: boolean;
+      };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.data.query).toBe('ggl jnt');
+    expect(body.data.results).toEqual([
+      { id: 'record:42', score: 87, ranges: [{ key: 'title', start: 8, end: 21 }] },
+    ]);
+    expect(body.data.degraded).toBe(false);
+    expect(logs.join('\n')).not.toContain('fuzzy scorer failed');
+    await app.close();
+  });
+
+  it('answers 503 service_unavailable and logs the request id when the scorer fails', async () => {
+    const logs: string[] = [];
+    const app = await searchAppWithScorer(
+      {
+        async score() {
+          throw new Error('scorer exploded');
+        },
+      },
+      logs,
+    );
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(503);
+    const body = res.json() as ErrorEnvelopeBody;
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('service_unavailable');
+    expect(body.error.retryable).toBe(true);
+    expect(typeof body.error.requestId).toBe('string');
+    expect(body.error.requestId).not.toBe('');
+    expect(res.headers['x-request-id']).toBe(body.error.requestId);
+    const joined = logs.join('\n');
+    expect(joined).toContain('fuzzy scorer failed');
+    expect(joined).toContain('fuzzy-scorer');
+    expect(joined).toContain(body.error.requestId);
     await app.close();
   });
 });

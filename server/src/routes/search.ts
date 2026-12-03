@@ -93,6 +93,55 @@ export interface KeywordSearchResponseData {
 
 export interface SearchRouteDeps {
   search: KeywordSearchPort;
+  /**
+   * Optional fuzzy scorer (Fase 2, G-F2-4; AD-1115). The scorer
+   * implementation is a later G-F2-4 step (D.4 choice); this port
+   * is the seam it fills. While no scorer is registered, the
+   * fuzzy route keeps its explicit 501 (AD-1115 item 4(d)).
+   */
+  fuzzyScorer?: FuzzyScorerPort;
+}
+
+/** One item the fuzzy scorer scores (V1-14 9.3). */
+export interface FuzzyScoringItemInput {
+  id: string;
+  keys: Record<string, string>;
+}
+
+/** Validated fuzzy scoring request, built from the wire body. */
+export interface FuzzyScoreRequest {
+  query: string;
+  items: FuzzyScoringItemInput[];
+  keys: string[];
+  threshold?: number;
+  limit?: number;
+}
+
+/** One scored range inside a fuzzy result item. */
+export interface FuzzyScoreRange {
+  key: string;
+  start: number;
+  end: number;
+}
+
+/** One fuzzy result item, scored descending with ranges. */
+export interface FuzzyScoreResultItem {
+  id: string;
+  score: number;
+  ranges: FuzzyScoreRange[];
+}
+
+/** Scorer output: scored items plus the degradation flag. */
+export interface FuzzyScoreResponse {
+  query: string;
+  results: FuzzyScoreResultItem[];
+  degraded: boolean;
+  reason?: string;
+}
+
+/** Scoring port for POST /api/search/fuzzy. */
+export interface FuzzyScorerPort {
+  score(request: FuzzyScoreRequest): Promise<FuzzyScoreResponse>;
 }
 
 export interface ValidationFieldIssue {
@@ -249,14 +298,15 @@ const FUZZY_ITEM_ALLOWED_FIELDS = new Set(['id', 'keys']);
 // Validate the POST /api/search/fuzzy request SHAPE only, against
 // the reserved Fase 2 body (kontrak 3.9 and 7.2, V1-14 9.3):
 // { query, items[{ id, keys }], keys, threshold?, limit? }.
-// A well-formed request is answered 501 by the handler; a
+// A well-formed request is answered 501 by the handler while no
+// scorer is registered, and scored once one is (G-F2-4); a
 // malformed one is answered 400 validation_failed here, before
-// the rejection, following the stubs.ts pattern. No scoring runs,
-// no item content is interpreted beyond its framing, and unknown
-// fields are rejected with details.fields naming each one
-// (kontrak 1.5.1). Item keys that a given item lacks are treated
-// as empty strings in Fase 2, not as errors, so a keys object may
-// omit keys; it must still be an object of strings.
+// the rejection, following the stubs.ts pattern. No scoring runs
+// in this function; no item content is interpreted beyond its
+// framing, and unknown fields are rejected with details.fields
+// naming each one (kontrak 1.5.1). Item keys that a given item
+// lacks are treated as empty strings in Fase 2, not as errors,
+// so a keys object may omit keys; it must still be an object of strings.
 export function validateFuzzyRequestBody(body: unknown): void {
   const issues: ValidationFieldIssue[] = [];
   if (body === undefined) {
@@ -388,7 +438,62 @@ export async function registerSearchRoutes(app: FastifyInstance, deps: SearchRou
     async (request: FastifyRequest) => {
       requirePrincipal(request);
       validateFuzzyRequestBody(request.body);
-      throw ApiError.fuzzySearchUnavailable();
+      const scorer = deps.fuzzyScorer;
+      if (scorer === undefined) {
+        throw ApiError.fuzzySearchUnavailable();
+      }
+      try {
+        const scored = await scorer.score(toFuzzyScoreRequest(request.body));
+        return successEnvelope({
+          query: scored.query,
+          results: scored.results,
+          degraded: scored.degraded,
+          ...(scored.reason !== undefined ? { reason: scored.reason } : {}),
+        });
+      } catch (error) {
+        logScorerFailure(request, error);
+        if (error instanceof ApiError) {
+          throw error;
+        }
+        throw ApiError.serviceUnavailable('Fuzzy scoring is temporarily unavailable.');
+      }
     },
+  );
+}
+
+/**
+ * Build the typed scorer request from a body that
+ * validateFuzzyRequestBody already accepted, so the casts below
+ * cannot fail on a shape the validator rejected.
+ */
+function toFuzzyScoreRequest(body: unknown): FuzzyScoreRequest {
+  const record = body as Record<string, unknown>;
+  return {
+    query: (record['query'] as string).trim(),
+    items: (record['items'] as Array<Record<string, unknown>>).map((item) => ({
+      id: item['id'] as string,
+      keys: item['keys'] as Record<string, string>,
+    })),
+    keys: record['keys'] as string[],
+    ...(record['threshold'] !== undefined
+      ? { threshold: record['threshold'] as number }
+      : {}),
+    ...(record['limit'] !== undefined ? { limit: record['limit'] as number } : {}),
+  };
+}
+
+/**
+ * Log a scorer failure with the request id (D.3, G-F2-4). The 501
+ * path never reaches this: unavailability without a scorer is the
+ * declared MVP state, not a scorer failure. The child logger
+ * already carries the request id, and the explicit requestId field
+ * keeps the line joinable to the error envelope the client
+ * received. Only the stable code is logged, never scorer internals.
+ */
+function logScorerFailure(request: FastifyRequest, error: unknown): void {
+  const code = error instanceof ApiError ? error.code : 'fuzzy_scorer_failed';
+  request.log.error(
+    { requestId: String(request.id), layer: 'fuzzy-scorer', code },
+    'fuzzy scorer failed',
   );
 }
