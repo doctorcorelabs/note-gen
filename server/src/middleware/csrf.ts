@@ -8,20 +8,21 @@
 // compared in constant time against the csrf_token_hash stored on
 // the session row (desain-auth.md section 5.2). A missing header, an
 // unknown session row, an ownership mismatch, an epoch mismatch, or
-// a database failure all answer false: the hook turns false into the
+// an expired session all answer false: the hook turns false into the
 // generic 403 csrf_invalid, and the session check that ran first
 // already separates "cannot verify" (503) from "invalid token".
 //
-// The raw token is derived deterministically from the session hash
-// and AUTH_SECRET (see crypto.ts: a random token could not be
-// recovered from its stored hash for GET /api/auth/csrf without
-// mutating state in a GET). csrfTokenForSession is the single place
-// that derivation is exposed to handlers; it returns null when no
-// secret is configured, and handlers fail closed with 503.
+// DA-02-F09: a missing store or a database failure THROWS 503
+// service_unavailable instead of answering false. "Cannot verify"
+// is not "invalid token": the session verifier already throws 503
+// for the same condition, and a 403 csrf_invalid during a database
+// outage misreports the failure as a token problem.
 
 import type { FastifyRequest } from 'fastify';
+import { ApiError } from '../plugins/envelope.js';
 import type { AuthContext } from '../auth/context.js';
 import { deriveCsrfToken, hashToken, safeEqual } from '../auth/crypto.js';
+import { SESSION_IDLE_MS } from '../auth/values.js';
 import { readCsrfTokenHeader, type SessionPrincipal, type VerifyCsrfTokenFn } from './auth-hook.js';
 
 export function createCsrfVerifier(context: AuthContext): VerifyCsrfTokenFn {
@@ -32,18 +33,28 @@ export function createCsrfVerifier(context: AuthContext): VerifyCsrfTokenFn {
     }
     const store = context.store;
     if (store === null) {
-      return false;
+      throw ApiError.serviceUnavailable('The database is not available.');
     }
     let row;
     try {
       row = await store.findSessionById(principal.sessionId);
     } catch {
-      return false;
+      throw ApiError.serviceUnavailable('The database is not available.');
     }
     if (row === null || row.userId !== principal.userId) {
       return false;
     }
     if (principal.credentialEpoch !== undefined && row.credentialEpoch !== principal.credentialEpoch) {
+      return false;
+    }
+    // DA-02-F09: re-check expiry, like loadSessionAndUser. The row
+    // is already loaded; a session that expired between the hook
+    // and this check must not authorize the mutation.
+    const nowMs = context.clock();
+    if (nowMs > row.absoluteExpiresAt.getTime()) {
+      return false;
+    }
+    if (nowMs - row.lastSeenAt.getTime() > SESSION_IDLE_MS) {
       return false;
     }
     return safeEqual(hashToken(token), row.csrfTokenHash);

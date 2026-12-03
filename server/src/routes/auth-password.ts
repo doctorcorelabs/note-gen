@@ -122,6 +122,19 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
         newPassword: newPassword as string,
         request,
         now: new Date(nowMs),
+        // DA-02-K08: the password_changed audit event rides
+        // inside the replaceUserPassword transaction, so a failed
+        // audit write fails the credential change instead of
+        // standing beside it best-effort. Katalog 12.1 metadata
+        // for password_changed is the account id.
+        audit: {
+          userId: loaded.user.id,
+          actorUserId: loaded.user.id,
+          eventType: 'password_changed',
+          ip,
+          userAgent,
+          metadata: { userId: loaded.user.id },
+        },
       });
 
       if (result.outcome === 'invalid_current') {
@@ -153,20 +166,11 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
         throw validationFailed([{ field: 'newPassword', issue: result.issue }]);
       }
 
-      await recordAudit(
-        store,
-        {
-          userId: loaded.user.id,
-          actorUserId: loaded.user.id,
-          eventType: 'password_changed',
-          ip,
-          userAgent,
-          metadata: {},
-        },
-        () => {
-          request.log.warn({ event: 'password_changed' }, 'audit write failed');
-        },
-      );
+      // DA-02-K08: the password_changed audit event was written
+      // inside the replaceUserPassword transaction by
+      // changePassword (see the audit input above); a failed audit
+      // write fails the change itself, so there is no post-hoc
+      // best-effort write here anymore.
       reply.header(
         'Set-Cookie',
         buildSessionCookie(

@@ -131,6 +131,19 @@ export function clearSessionCookie(options: CookieOptions): string {
   return buildSessionCookie('', 0, options);
 }
 
+// DA-02-F07: clear BOTH session cookie names. A browser that holds
+// both (for example after a mode change) must not keep a stale one
+// after logout: the row is already dead server-side, but a
+// leftover cookie confuses diagnosis and can be re-presented.
+// Logout paths use this; set paths still use buildSessionCookie
+// with the single configured name.
+export function clearAllSessionCookies(): string[] {
+  return [
+    buildSessionCookie('', 0, { cookieSecure: true }),
+    buildSessionCookie('', 0, { cookieSecure: false }),
+  ];
+}
+
 const BROWSER_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Edge', pattern: /Edg\//i },
   { label: 'Chrome', pattern: /Chrome\//i },

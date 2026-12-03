@@ -86,7 +86,15 @@ export function createAuthContext(overrides: AuthContextOverrides = {}): AuthCon
     clock: overrides.clock ?? (() => Date.now()),
     dummyPasswordHash: () => {
       dummyPassword ??= randomBytes(32).toString('base64url');
-      dummyHashPromise ??= hasher.hash(dummyPassword);
+      // DA-02-F20: a rejected first hash must not poison the cache
+      // forever. On rejection the cached promise is cleared before
+      // the error propagates, so the next unknown-email login
+      // retries the hash instead of replaying the same rejection
+      // (500) for the life of the context.
+      dummyHashPromise ??= hasher.hash(dummyPassword).catch((error: unknown) => {
+        dummyHashPromise = null;
+        throw error;
+      });
       return dummyHashPromise;
     },
     close: async () => {},

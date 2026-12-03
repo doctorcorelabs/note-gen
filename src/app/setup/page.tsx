@@ -25,7 +25,7 @@
 // the i18n owner, not a behavior change.
 'use client'
 
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -84,6 +84,13 @@ export default function SetupPage() {
   const [fieldError, setFieldError] = useState<string | null>(null)
   const tokenRef = useRef<HTMLInputElement>(null)
 
+  // DA-01-F16: the setup token is the first thing the operator
+  // types, so it gets focus on mount. The ref was attached but
+  // never focused before.
+  useEffect(() => {
+    tokenRef.current?.focus()
+  }, [])
+
   function validate(): string | null {
     if (setupToken.trim() === '') {
       return 'Enter the setup token from the deployment.'
@@ -128,6 +135,13 @@ export default function SetupPage() {
     } catch (error) {
       if (error instanceof AuthClientError) {
         if (error.code === 'SETUP_CLOSED') {
+          // DA-01-F16: the form no longer renders on this phase,
+          // so the secret fields are cleared instead of lingering
+          // in component state (same minimisation as the success
+          // path above).
+          setSetupToken('')
+          setPassword('')
+          setConfirmPassword('')
           setPhase('closed')
         } else {
           setErrorCode(error.code)

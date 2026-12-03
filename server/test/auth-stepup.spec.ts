@@ -55,7 +55,8 @@ const WRONG_PASSWORD = 'fixture-wrong-password-1';
 const TOTP_EMAIL = 'stepup-totp@example.invalid';
 const TOTP_PASSWORD = 'fixture-stepup-totp-password-1';
 // RFC 6238 test-vector style Base32 secret, fixture only.
-const TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+// DA-02-F18: 32-char canonical Base32 for a 20-byte secret, matching production. The previous 16-char value decoded to 10 bytes and is now rejected by the 16-byte minimum.
+const TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const MINUTE_MS = 60_000;
 // Recovery codes for the step-up tests. Alphabet-valid per
 // desain-auth.md section 1.4 (no l, o, 0, or 1); the server only

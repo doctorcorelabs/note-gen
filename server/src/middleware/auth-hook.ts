@@ -151,6 +151,11 @@ export interface AuthHookDeps {
   verifyAgentToken?: VerifyAgentTokenFn;
   agentGuard?: AgentGuardFn;
   canonicalOrigin?: string | undefined;
+  // DA-02-F07: the cookie name the running configuration expects
+  // (__Host- prefix exactly when Secure is on). When set, the hook
+  // accepts only that name; the development name is ignored in
+  // production instead of being honored as a fallback.
+  cookieSecure?: boolean;
 }
 
 // Stub verifiers. These are the ONLY defaults: both deny. They exist so
@@ -196,11 +201,19 @@ function isMutationMethod(method: string): boolean {
   return MUTATION_METHODS.has(method.toUpperCase());
 }
 
-// Parse the session id from the Cookie header. The production name
-// (__Host- prefix) is tried first, then the development name. Cookie
-// values are percent-decoded when possible; an undecodable value is
-// used as-is and will simply fail verification server-side.
-export function parseSessionCookieId(request: FastifyRequest): string | undefined {
+// Parse the session id from the Cookie header.
+// DA-02-F07: when expectedName is given, only that cookie name is
+// read (the name the running configuration sets). Without it the
+// legacy fall-through applies (production name first, then the
+// development name); callers that know the configuration must pass
+// the expected name so a plain development cookie is never honored
+// in production. Cookie values are percent-decoded when possible;
+// an undecodable value is used as-is and will simply fail
+// verification server-side.
+export function parseSessionCookieId(
+  request: FastifyRequest,
+  expectedName?: string,
+): string | undefined {
   const header = request.headers.cookie;
   if (typeof header !== 'string' || header === '') {
     return undefined;
@@ -221,6 +234,13 @@ export function parseSessionCookieId(request: FastifyRequest): string | undefine
     } catch {
       values.set(name, raw);
     }
+  }
+  if (expectedName !== undefined) {
+    const value = values.get(expectedName);
+    if (value !== undefined && value !== '') {
+      return value;
+    }
+    return undefined;
   }
   for (const name of SESSION_COOKIE_NAMES) {
     const value = values.get(name);
@@ -365,6 +385,15 @@ export function createAuthPreHandler(deps: AuthHookDeps = {}) {
   const verifyAgentToken = deps.verifyAgentToken ?? denyByDefaultVerifyAgentToken;
   const agentGuard = deps.agentGuard;
   const canonicalOrigin = deps.canonicalOrigin;
+  // DA-02-F07: the single cookie name this configuration sets.
+  // Undefined when the caller does not know the configuration, in
+  // which case the parser keeps its legacy fall-through.
+  const expectedCookieName =
+    deps.cookieSecure === undefined
+      ? undefined
+      : deps.cookieSecure
+        ? '__Host-notegen_session'
+        : 'notegen_session';
 
   return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     const info = routeInfo(request);
@@ -409,7 +438,7 @@ export function createAuthPreHandler(deps: AuthHookDeps = {}) {
       return;
     }
 
-    const principal = await verifySession({ request, sessionId: parseSessionCookieId(request) });
+    const principal = await verifySession({ request, sessionId: parseSessionCookieId(request, expectedCookieName) });
     if (principal === null) {
       throw ApiError.unauthenticated();
     }

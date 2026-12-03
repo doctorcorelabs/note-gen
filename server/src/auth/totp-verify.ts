@@ -36,6 +36,14 @@ export function decodeBase32(value: string): Buffer {
       bytes.push((valueBits >> bits) & 0xff);
     }
   }
+  // DA-02-F18: leftover bits must be zero. A non-zero remainder
+  // means the string is not a canonical encoding (for example
+  // "JBSWY3DPEHPK3PX", 15 chars, whose trailing bits encode
+  // phantom data), so the secret is rejected instead of being
+  // silently truncated to its first 9 bytes.
+  if (bits > 0 && (valueBits & ((1 << bits) - 1)) !== 0) {
+    throw new Error('invalid base32: non-zero trailing bits');
+  }
   return Buffer.from(bytes);
 }
 
@@ -83,6 +91,14 @@ export function verifyTotpCode(input: {
   try {
     secretBytes = decodeBase32(input.secretBase32);
   } catch {
+    return { valid: false, reason: 'invalid' };
+  }
+  // DA-02-F18: production secrets are always server-generated
+  // 20-byte CSPRNG values (TOTP_SECRET_BYTES), so a shorter
+  // decoded secret is a data-integrity fault, not a supported
+  // short secret. Rejecting it keeps the TOTP key space at the
+  // 128-bit minimum in desain-auth section 3.3.
+  if (secretBytes.length < 16) {
     return { valid: false, reason: 'invalid' };
   }
   const current = currentTotpCounter(input.nowMs);

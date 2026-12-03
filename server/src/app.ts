@@ -156,6 +156,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     verifyAgentToken,
     agentGuard,
     canonicalOrigin: deps.config.publicBaseUrl,
+    // DA-02-F07: the hook accepts only the cookie name this
+    // configuration sets.
+    cookieSecure: deps.auth?.cookieSecure,
   });
   // General API limits (desain-auth.md section 6.5; G-F2-6 W1 G01).
   // The IP hook runs BEFORE the session hook so unauthenticated

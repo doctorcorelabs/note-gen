@@ -67,6 +67,7 @@ import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { requireStore, type AuthContext } from '../auth/context.js';
 import { buildSessionCookie, clientIp, hashToken, truncateUserAgent } from '../auth/crypto.js';
 import {
+  assertSessionMintingAvailable,
   isStepUpFresh,
   recordAudit,
   rotateSessionForRow,
@@ -329,6 +330,11 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
       if (credential !== null) {
         const proof = verifyTotpProof({ credential, sealKeys: keys, code, nowMs });
         if (proof.valid) {
+          // DA-02-F10: preflight BEFORE the claim. The disable
+          // below rotates the session (rotateAndRevokeOthers);
+          // without AUTH_SECRET that mint throws 503 after the
+          // code is burned, so fail closed first.
+          assertSessionMintingAvailable(auth.authSecret);
           proven = await unavailableOnDbError(() => store.claimTotpStep(loaded.user.id, proof.step, now));
         }
       }

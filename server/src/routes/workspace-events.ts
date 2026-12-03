@@ -104,6 +104,10 @@ const CLOSE_FLUSH_TIMEOUT_MS = 5000;
 export interface WorkspaceEventsRouteDeps {
   verifySession: VerifySessionFn;
   canonicalOrigin: string | undefined;
+  // DA-02-F07: the cookie name the running configuration sets.
+  // Threaded from the auth context by the registration adapter;
+  // when absent the parser keeps its legacy fall-through.
+  cookieSecure?: boolean;
   hub?: WorkspaceEventsHub;
   clock?: () => number;
 }
@@ -369,7 +373,15 @@ export async function registerWorkspaceEventsRoutes(
       return;
     }
     const stub = { headers, ip: socket.remoteAddress ?? '' } as unknown as FastifyRequest;
-    const sessionId = parseSessionCookieId(stub);
+    // DA-02-F07: accept only the configured cookie name, like the
+    // HTTP hook.
+    const expectedCookieName =
+      deps.cookieSecure === undefined
+        ? undefined
+        : deps.cookieSecure
+          ? '__Host-notegen_session'
+          : 'notegen_session';
+    const sessionId = parseSessionCookieId(stub, expectedCookieName);
     let principal;
     try {
       principal = await deps.verifySession({ request: stub, sessionId });

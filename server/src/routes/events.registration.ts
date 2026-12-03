@@ -35,6 +35,9 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
   const handle = await registerWorkspaceEventsRoutes(ctx.app, {
     verifySession,
     canonicalOrigin: auth?.canonicalOrigin,
+    // DA-02-F07: the handshake accepts only the configured cookie
+    // name, like the HTTP hook.
+    cookieSecure: auth?.cookieSecure,
   });
   ctx.close.append(async () => {
     await handle.close();

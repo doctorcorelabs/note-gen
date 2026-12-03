@@ -56,6 +56,7 @@ import { loadSessionAndUser } from '../middleware/session.js';
 import { requireStore, type AuthContext } from '../auth/context.js';
 import { buildSessionCookie, clientIp, hashToken, truncateUserAgent } from '../auth/crypto.js';
 import {
+  assertSessionMintingAvailable,
   recordAudit,
   rotateSessionForRow,
   sessionCookieMaxAgeSeconds,
@@ -150,7 +151,9 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
             eventType: 'step_up_failed',
             ip,
             userAgent,
-            metadata: {},
+            // DA-02-F11: katalog 12.1 metadata for
+            // step_up_failed is the session id.
+            metadata: { sessionId: loaded.row.id },
           },
           () => {
             request.log.warn({ event: 'step_up_failed' }, 'audit write failed');
@@ -198,6 +201,11 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
           if (!passwordOk || totpStep === null) {
             await failStepUp();
           }
+          // DA-02-F10: preflight BEFORE the claim. Without
+          // AUTH_SECRET the rotation below cannot mint the new
+          // session, and a claim first would burn the code for
+          // nothing (the user waits for the next step).
+          assertSessionMintingAvailable(auth.authSecret);
           const claimed = await unavailableOnDbError(() =>
             store.claimTotpStep(loaded.user.id, totpStep as number, now),
           );
@@ -218,6 +226,13 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
           // The mark runs only when the code exists and the password
           // verified; any other outcome funnels into the same
           // generic failure below without consuming the code.
+          // DA-02-F10: preflight BEFORE the mark, for the same
+          // reason as the TOTP claim above: a consumed recovery
+          // code must not be burned when the rotation below
+          // cannot mint the new session.
+          if (row !== null && passwordOk) {
+            assertSessionMintingAvailable(auth.authSecret);
+          }
           const marked =
             row !== null && passwordOk
               ? await unavailableOnDbError(() => store.markRecoveryCodeUsed(row.id, now))
@@ -240,7 +255,10 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
           eventType: 'step_up_succeeded',
           ip,
           userAgent,
-          metadata: { recoveryCodeUsed: usedRecovery },
+          // DA-02-F11: katalog 12.1 metadata for
+          // step_up_succeeded is the session id (the rotated
+          // row, which is the session in force after step-up).
+          metadata: { sessionId: created.row.id, recoveryCodeUsed: usedRecovery },
         },
         () => {
           request.log.warn({ event: 'step_up_succeeded' }, 'audit write failed');
@@ -249,7 +267,7 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
       if (usedRecovery) {
         // The code was already marked used above, so this is the
         // remaining balance after this step-up (G47).
-        const remaining = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(loaded.user.id));
+        const remainingCodes = await unavailableOnDbError(() => store.countUnusedRecoveryCodes(loaded.user.id));
         await recordAudit(
           store,
           {
@@ -258,7 +276,12 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
             eventType: 'recovery_code_used',
             ip,
             userAgent,
-            metadata: { remainingRecoveryCodes: remaining },
+            // DA-02-F11: katalog 12.1 metadata for
+            // recovery_code_used is the account id plus the
+            // remaining-code count. Both keys are kept so the
+            // G47 name (remainingRecoveryCodes) and the F11 name
+            // (remainingCodes) stay valid.
+            metadata: { remainingCodes, remainingRecoveryCodes: remainingCodes },
           },
           () => {
             request.log.warn({ event: 'recovery_code_used' }, 'audit write failed');

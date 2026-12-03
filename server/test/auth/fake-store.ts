@@ -39,6 +39,13 @@ export class FakeAuthStore implements AuthStore {
   members: Array<{ workspaceId: string; userId: string; role: string }> = [];
   challenges = new Map<string, LoginChallengeRow>();
   challengesByHash = new Map<string, LoginChallengeRow>();
+  // DA-02-F19: reset-purpose action tokens, mirrored from the
+  // account_action_tokens table so epoch-bump tests can observe
+  // their deletion. The reset store owns these rows in production
+  // (PasswordResetStore); this map exists only so the fake can
+  // prove the bump deletes them in the same step. Seed with
+  // seedActionToken in tests.
+  actionTokens = new Map<string, { id: string; userId: string | null; purpose: string }>();
   totp = new Map<string, TotpCredentialRow>();
   // Pending enrollment stages, mirroring totp_enrollment_stages.
   // The enrollment fake owns stage writes; the credential map above
@@ -143,7 +150,11 @@ export class FakeAuthStore implements AuthStore {
     }
   }
 
-  async replaceUserPassword(userId: string, input: { passwordHash: string; passwordChangedAt: Date }): Promise<number> {
+  async replaceUserPassword(
+    userId: string,
+    input: { passwordHash: string; passwordChangedAt: Date },
+    audit?: AuditEventInput,
+  ): Promise<number> {
     const user = this.users.get(userId);
     if (user === undefined) {
       throw new Error('Password change found no user row.');
@@ -153,21 +164,55 @@ export class FakeAuthStore implements AuthStore {
     user.credentialEpoch += 1;
     user.updatedAt = input.passwordChangedAt;
     await this.deleteSessionsByUser(userId);
+    // DA-02-F19: see DrizzleAuthStore.replaceUserPassword.
+    this.deletePreSessionCredentials(userId);
+    // DA-02-K08: the audit event rides inside the same step.
+    if (audit !== undefined) {
+      this.auditEvents.push(audit);
+    }
     return user.credentialEpoch;
   }
 
-  async bumpEpochAndRevokeAllSessions(userId: string, audit?: AuditEventInput): Promise<number> {
+  async bumpEpochAndRevokeAllSessions(
+    userId: string,
+    audit?: (revokedSessions: number) => AuditEventInput,
+  ): Promise<{ epoch: number; revokedSessions: number }> {
     const user = this.users.get(userId);
     if (user === undefined) {
       throw new Error('Epoch bump found no user row.');
     }
     user.credentialEpoch += 1;
     user.updatedAt = new Date();
-    await this.deleteSessionsByUser(userId);
+    const revokedSessions = await this.deleteSessionsByUser(userId);
+    // DA-02-F19: see DrizzleAuthStore.bumpEpochAndRevokeAllSessions.
+    this.deletePreSessionCredentials(userId);
     if (audit !== undefined) {
-      this.auditEvents.push(audit);
+      this.auditEvents.push(audit(revokedSessions));
     }
-    return user.credentialEpoch;
+    return { epoch: user.credentialEpoch, revokedSessions };
+  }
+
+  // DA-02-F19: delete the account's live login challenges and
+  // reset-purpose action tokens. Test-only seeding for the action
+  // tokens lives in seedActionToken below.
+  deletePreSessionCredentials(userId: string): void {
+    for (const row of [...this.challenges.values()]) {
+      if (row.userId === userId) {
+        this.challenges.delete(row.id);
+        this.challengesByHash.delete(row.challengeHash);
+      }
+    }
+    for (const token of [...this.actionTokens.values()]) {
+      if (token.userId === userId && token.purpose === 'reset_password') {
+        this.actionTokens.delete(token.id);
+      }
+    }
+  }
+
+  seedActionToken(userId: string | null, purpose: string): string {
+    const id = randomUUID();
+    this.actionTokens.set(id, { id, userId, purpose });
+    return id;
   }
 
   async createSession(input: CreateSessionInput): Promise<AuthSessionRow> {

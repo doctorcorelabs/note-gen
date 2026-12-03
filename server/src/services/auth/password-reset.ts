@@ -71,7 +71,7 @@ import { accountActionTokens, type Database } from '../../db/index.js';
 import { hashToken, newOpaqueToken } from '../../auth/crypto.js';
 import { passwordShapeIssue, type PasswordHasher } from '../../auth/passwords.js';
 import { unavailableOnDbError } from '../../auth/service.js';
-import type { AuthStore, AuthUserRow } from '../../auth/store.js';
+import type { AuditEventInput, AuthStore, AuthUserRow } from '../../auth/store.js';
 import { validationFailed } from '../../auth/validation.js';
 
 export const RESET_TOKEN_MS = 60 * 60 * 1000;
@@ -276,6 +276,17 @@ export async function validateResetToken(input: {
 // changing the password; the account keeps its old password and
 // the owner requests a fresh token. No session is created: a
 // reset is not a login.
+//
+// DA-02-K08 limitation (documented, not silently fixed): the claim
+// and the replacement still run in two transactions. The claim
+// lives in PasswordResetStore (built on the process-wide getDb
+// singleton) and the replacement in AuthStore (built on the
+// per-app createDb handle), so no shared transaction seam exists
+// today. Combining them needs one store method that takes both
+// handles, or one shared handle for both stores; that refactor is
+// a design decision, not a one-line fix. The audit half of K08
+// (password_reset_completed inside the replacement transaction)
+// is done via the audit input below.
 export async function completePasswordReset(input: {
   store: AuthStore;
   resetStore: PasswordResetStore;
@@ -284,6 +295,16 @@ export async function completePasswordReset(input: {
   user: AuthUserRow;
   newPassword: string;
   now: Date;
+  // DA-02-K08: when supplied, the password_reset_completed audit
+  // event is written inside the replaceUserPassword transaction
+  // (fail-action discipline), instead of best-effort after it.
+  // The caller builds the event with the request's ip and user
+  // agent. The claim and the replacement still run in separate
+  // transactions (see the limitation note in the module header):
+  // the claim lives in PasswordResetStore and the replacement in
+  // AuthStore, and the two stores hold different database handles,
+  // so no shared transaction seam exists today.
+  audit?: AuditEventInput;
 }): Promise<AuthUserRow> {
   const shapeIssue = passwordShapeIssue(input.newPassword);
   if (shapeIssue !== null) {
@@ -295,7 +316,7 @@ export async function completePasswordReset(input: {
   }
   const passwordHash = await input.hasher.hash(input.newPassword);
   await unavailableOnDbError(() =>
-    input.store.replaceUserPassword(input.user.id, { passwordHash, passwordChangedAt: input.now }),
+    input.store.replaceUserPassword(input.user.id, { passwordHash, passwordChangedAt: input.now }, input.audit),
   );
   return input.user;
 }
