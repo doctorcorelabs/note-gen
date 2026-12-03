@@ -20,6 +20,7 @@ import { describe, it } from "node:test";
 
 import { ApiClient } from "./api-client";
 import { ApiError, FuzzySearchUnavailableError } from "./errors";
+import { FUZZY_DEGRADED_MESSAGE } from "../fuzzy-degradation";
 import {
   buildKeywordSearchQuery,
   highlightSnippetSegments,
@@ -31,6 +32,7 @@ import {
   scopeForSearchFilter,
   searchKeyword,
   searchResultKey,
+  withFuzzyDegradation,
   type FuzzyScoringRequest,
   type KeywordSearchFileResult,
   type KeywordSearchRecordResult,
@@ -44,12 +46,16 @@ interface CapturedCall {
 
 type Responder = (call: CapturedCall) => Response | Promise<Response>;
 
-function fakeResponse(status: number, body: string): Response {
+function fakeResponse(status: number, body: string, headers: Record<string, string> = {}): Response {
+  const headerMap = new Map<string, string>();
+  for (const [name, value] of Object.entries(headers)) {
+    headerMap.set(name.toLowerCase(), value);
+  }
   const response = {
     status,
     headers: {
-      get(): string | null {
-        return null;
+      get(name: string): string | null {
+        return headerMap.get(name.toLowerCase()) ?? null;
       },
     },
     text: async (): Promise<string> => body,
@@ -452,6 +458,94 @@ describe("requestFuzzyScoring", () => {
       assert.equal(error.localCode, "SERVER_ERROR");
       return true;
     });
+  });
+
+  it("retries a 503 once and returns the degraded signal when the retry also fails", async () => {
+    const { fetchFn, calls } = makeFetch(() =>
+      fakeResponse(503, errorBody("service_unavailable", { retryable: true }), { "Retry-After": "0" }),
+    );
+    const client = new ApiClient({ fetchFn });
+    const response = await requestFuzzyScoring(client, request);
+    assert.equal(calls.length, 2);
+    assert.equal(response.degraded, true);
+    assert.equal(response.reason, "service_unavailable");
+    assert.deepEqual(response.results, []);
+    assert.equal(response.query, "ggl jnt");
+  });
+
+  it("retries a 503 once and returns success when the retry succeeds", async () => {
+    let attempts = 0;
+    const { fetchFn, calls } = makeFetch(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return fakeResponse(503, errorBody("service_unavailable", { retryable: true }), { "Retry-After": "0" });
+      }
+      return fakeResponse(200, successBody({ query: "ggl jnt", results: [{ id: "record:42", score: 87, ranges: [] }], degraded: false }));
+    });
+    const client = new ApiClient({ fetchFn });
+    const response = await requestFuzzyScoring(client, request);
+    assert.equal(calls.length, 2);
+    assert.equal(response.degraded, false);
+    assert.equal(response.results[0]?.id, "record:42");
+    assert.equal(response.reason, undefined);
+  });
+
+  it("retries a 429 once and degrades with rate_limited", async () => {
+    const { fetchFn, calls } = makeFetch(() =>
+      fakeResponse(429, errorBody("rate_limited", { retryable: true }), { "Retry-After": "0" }),
+    );
+    const client = new ApiClient({ fetchFn });
+    const response = await requestFuzzyScoring(client, request);
+    assert.equal(calls.length, 2);
+    assert.equal(response.degraded, true);
+    assert.equal(response.reason, "rate_limited");
+    assert.deepEqual(response.results, []);
+  });
+
+  it("degrades at once on a network failure without retrying", async () => {
+    const { fetchFn, calls } = makeFetch(() => {
+      throw new Error("fetch failed");
+    });
+    const client = new ApiClient({ fetchFn });
+    const response = await requestFuzzyScoring(client, request);
+    assert.equal(calls.length, 1);
+    assert.equal(response.degraded, true);
+    assert.equal(response.reason, "unknown");
+    assert.deepEqual(response.results, []);
+  });
+
+  it("still throws on a 400 without retrying", async () => {
+    const { fetchFn, calls } = makeFetch(() => fakeResponse(400, errorBody("validation_failed")));
+    const client = new ApiClient({ fetchFn });
+    await assert.rejects(requestFuzzyScoring(client, request), (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 400);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  });
+});
+
+describe("withFuzzyDegradation", () => {
+  it("marks the combined response degraded with the banner message", () => {
+    const base = parseKeywordSearchResponse(keywordData());
+    const degraded = withFuzzyDegradation(base, "service_unavailable");
+    assert.equal(degraded.degraded, true);
+    assert.equal(degraded.fuzzy.available, false);
+    assert.equal(degraded.fuzzy.reason, "service_unavailable");
+    assert.equal(degraded.fuzzy.message, FUZZY_DEGRADED_MESSAGE);
+    assert.deepEqual(degraded.results, base.results);
+    assert.equal(degraded.query, base.query);
+    assert.equal(degraded.scope, base.scope);
+    assert.equal(base.degraded, false);
+    assert.equal(base.fuzzy.reason, "not_in_mvp");
+  });
+
+  it("never produces the static not_in_mvp reason", () => {
+    const base = parseKeywordSearchResponse(keywordData());
+    for (const reason of ["service_unavailable", "rate_limited", "timeout", "unknown"] as const) {
+      assert.notEqual(withFuzzyDegradation(base, reason).fuzzy.reason, "not_in_mvp");
+    }
   });
 });
 

@@ -636,6 +636,7 @@ export function createApiErrorFromWire(input: WireErrorInput): ApiError {
 export function createApiErrorWithoutEnvelope(input: {
   status: number;
   requestId?: string | null;
+  details?: Record<string, unknown>;
 }): ApiError {
   return new ApiError({
     localCode: mapStatusToLocalCode(input.status),
@@ -643,7 +644,7 @@ export function createApiErrorWithoutEnvelope(input: {
     status: input.status,
     retryable: deriveRetryable(null, input.status),
     requestId: input.requestId ?? null,
-    details: {},
+    details: input.details ?? {},
     wireMessage: null,
   });
 }

@@ -29,6 +29,8 @@ import { createHash } from 'crypto';
 import { getIdentifierTerms, getLexicalTerms, replaceLexicalTerm } from './lexical-tokenizer';
 import { isSkillsFolder } from './skills/utils';
 import { getVectorDocumentKey } from './vector-document-key';
+import type { FuzzyDegradationReason } from './fuzzy-degradation';
+import { invokeFuzzySearch } from './fuzzy-search';
 import {
   createRetrievalStrategy,
   DEFAULT_EXCLUDED_RAG_PATHS,
@@ -1067,6 +1069,16 @@ export interface RagSearchResponse {
   sources: string[];
   sourceDetails: RagSource[];
   diagnostics: RagDiagnosticResult[];
+  /**
+   * Fuzzy degradation signal (Fase 2, G-F2-4; D.3). Set when the
+   * fuzzy step failed at runtime (503, timeout, network) after its
+   * one retry: the returned context then rests on vector and
+   * keyword retrieval only. Absent (or false) means fuzzy ran or
+   * was never attempted (empty query). The 501 MVP state is not a
+   * degradation and leaves these fields unset.
+   */
+  fuzzyDegraded?: boolean;
+  fuzzyReason?: FuzzyDegradationReason;
 }
 
 /**
@@ -1078,6 +1090,10 @@ export async function getContextForQuery(
   query: string,
   scope: RetrievalScope = {}
 ): Promise<RagSearchResponse> {
+  // D.3: sinyal degradasi fuzzy untuk respons gabungan ini.
+  // Dideklarasi di luar try agar catch luar juga dapat membawanya.
+  let fuzzyDegraded = false;
+  let fuzzyReason: FuzzyDegradationReason | undefined;
   try {
     const store = await platform.store.load('store.json');
     const resultCount = await store.get<number>('ragResultCount') ?? 5;
@@ -1102,7 +1118,7 @@ export async function getContextForQuery(
 
     // 完整查询为空时无法执行语义检索
     if (!query.trim()) {
-      return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+      return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded: false };
     }
 
     // 读取查询扩展配置
@@ -1122,7 +1138,7 @@ export async function getContextForQuery(
         // 限制补充查询数量，避免对长问题逐词扫描全文
         for (const keyword of fuzzyQueries) {
           // 短查询或标识符单独补充召回。
-          const fuzzyResults: FuzzySearchResult[] = await platform.invoke.invoke('fuzzy_search', {
+          const fuzzyOutcome = await invokeFuzzySearch('fuzzy_search', {
             items,
             query: keyword.text,
             keys: ['title', 'article'],
@@ -1130,9 +1146,17 @@ export async function getContextForQuery(
             includeScore: true,
             includeMatches: true
           });
+          if (fuzzyOutcome.fuzzyDegraded) {
+            fuzzyDegraded = true;
+            const outcomeReason = fuzzyOutcome.reason;
+            if (outcomeReason !== undefined && outcomeReason !== 'unavailable') {
+              fuzzyReason = outcomeReason;
+            }
+            continue;
+          }
 
           // 处理模糊搜索结果
-          for (const [resultIndex, result] of fuzzyResults.entries()) {
+          for (const [resultIndex, result] of fuzzyOutcome.results.entries()) {
             if (result.score > 0) {
               const item = result.item;
               // 提取匹配的文本片段作为上下文
@@ -1170,6 +1194,12 @@ export async function getContextForQuery(
         }
       }
     } catch (error) {
+      // D.3: kegagalan tak terduga pada langkah fuzzy juga
+      // dicatat sebagai degradasi, bukan ditelan diam-diam.
+      fuzzyDegraded = true;
+      if (fuzzyReason === undefined) {
+        fuzzyReason = 'unknown';
+      }
       handleRAGError(error, 'Fuzzy search failed', false);
     }
 
@@ -1236,14 +1266,15 @@ export async function getContextForQuery(
 
     // 如果没有找到任何相关上下文，返回空结果
     if (allResults.length === 0) {
-      return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+      return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
     }
 
     const windowSize = await store.get<number>('ragWindowSize') ?? 2;
-    return await finalizeSearchResults(query, allResults, strategy, resultCount, windowSize);
+    const finalized = await finalizeSearchResults(query, allResults, strategy, resultCount, windowSize);
+    return { ...finalized, fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
   } catch (error) {
     handleRAGError(error, 'Failed to get query context', false);
-    return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+    return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
   }
 }
 
@@ -1657,6 +1688,10 @@ export async function getContextForQueryInFolder(
   query: string,
   folderPath: string
 ): Promise<RagSearchResponse> {
+  // D.3: sinyal degradasi fuzzy untuk respons gabungan ini.
+  // Dideklarasi di luar try agar catch luar juga dapat membawanya.
+  let fuzzyDegraded = false;
+  let fuzzyReason: FuzzyDegradationReason | undefined;
   try {
     const store = await platform.store.load('store.json');
     const resultCount = await store.get<number>('ragResultCount') ?? 5;
@@ -1678,7 +1713,7 @@ export async function getContextForQueryInFolder(
     const allResults: SearchResult[] = [];
 
     if (!query.trim()) {
-      return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+      return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded: false };
     }
 
     // 读取查询扩展配置
@@ -1698,7 +1733,7 @@ export async function getContextForQueryInFolder(
     try {
       if (items.length > 0) {
         for (const keyword of fuzzyQueries) {
-          const fuzzyResults: FuzzySearchResult[] = await platform.invoke.invoke('fuzzy_search', {
+          const fuzzyOutcome = await invokeFuzzySearch('fuzzy_search', {
             items,
             query: keyword.text,
             keys: ['title', 'article'],
@@ -1706,8 +1741,16 @@ export async function getContextForQueryInFolder(
             includeScore: true,
             includeMatches: true
           });
+          if (fuzzyOutcome.fuzzyDegraded) {
+            fuzzyDegraded = true;
+            const outcomeReason = fuzzyOutcome.reason;
+            if (outcomeReason !== undefined && outcomeReason !== 'unavailable') {
+              fuzzyReason = outcomeReason;
+            }
+            continue;
+          }
 
-          for (const [resultIndex, result] of fuzzyResults.entries()) {
+          for (const [resultIndex, result] of fuzzyOutcome.results.entries()) {
             if (result.score > 0) {
               const item = result.item;
               const match = result.matches.find(m => m.key === 'article');
@@ -1743,6 +1786,12 @@ export async function getContextForQueryInFolder(
         }
       }
     } catch (error) {
+      // D.3: kegagalan tak terduga pada langkah fuzzy juga
+      // dicatat sebagai degradasi, bukan ditelan diam-diam.
+      fuzzyDegraded = true;
+      if (fuzzyReason === undefined) {
+        fuzzyReason = 'unknown';
+      }
       handleRAGError(error, 'Fuzzy search failed', false);
     }
 
@@ -1808,13 +1857,14 @@ export async function getContextForQueryInFolder(
 
     // 如果没有找到任何相关上下文，返回空结果
     if (allResults.length === 0) {
-      return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+      return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
     }
 
     const windowSize = await store.get<number>('ragWindowSize') ?? 2;
-    return await finalizeSearchResults(query, allResults, strategy, resultCount, windowSize);
+    const finalized = await finalizeSearchResults(query, allResults, strategy, resultCount, windowSize);
+    return { ...finalized, fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
   } catch (error) {
     handleRAGError(error, 'Failed to get folder query context', false);
-    return { context: '', sources: [], sourceDetails: [], diagnostics: [] };
+    return { context: '', sources: [], sourceDetails: [], diagnostics: [], fuzzyDegraded, ...(fuzzyReason !== undefined ? { fuzzyReason } : {}) };
   }
 }

@@ -117,7 +117,8 @@ export interface KeywordSearchResponseData {
 export interface FuzzySearchResponseData {
   query: string;
   results: FuzzyScoreResult[];
-  degraded: false;
+  degraded: boolean;
+  reason?: string;
 }
 
 export interface SearchRouteDeps {
@@ -156,6 +157,24 @@ export interface SearchRouteDeps {
   // to prove degradation behavior. Used only when scoreFuzzy is
   // absent.
   fuzzy?: FuzzySearchPort;
+  // Async scorer seam (adapter branch, G-F2-4; AD-1115): an async
+  // port whose score may report degraded with a reason. Used only
+  // when neither scoreFuzzy nor fuzzy is provided. The seam tests
+  // inject a fake async scorer; production wires the shared skim
+  // port instead, so this stays a seam, not a second code path.
+  fuzzyScorer?: FuzzyScorerPort;
+}
+
+export interface FuzzyScorerResponse {
+  query: string;
+  results: FuzzyScoreResult[];
+  degraded: boolean;
+  reason?: string;
+}
+
+/** Async scoring port for POST /api/search/fuzzy (adapter seam, G-F2-4). */
+export interface FuzzyScorerPort {
+  score(request: FuzzyScoreRequest): Promise<FuzzyScorerResponse>;
 }
 
 const defaultFuzzySearchPort = createSkimFuzzySearchPort();
@@ -507,28 +526,53 @@ export async function registerSearchRoutes(app: FastifyInstance, deps: SearchRou
           return;
         }
       }
-      let scored: FuzzySearchOutput;
+      let scored: { query: string; results: FuzzyScoreResult[]; degraded: boolean };
+      let degradedReason: string | undefined;
       try {
         if (deps.scoreFuzzy !== undefined) {
           scored = deps.scoreFuzzy(input);
+        } else if (deps.fuzzy !== undefined) {
+          scored = deps.fuzzy.score(input);
+        } else if (deps.fuzzyScorer !== undefined) {
+          const asyncScored = await deps.fuzzyScorer.score(input);
+          scored = {
+            query: asyncScored.query,
+            results: asyncScored.results,
+            degraded: asyncScored.degraded,
+          };
+          degradedReason = asyncScored.reason;
         } else {
-          const port = deps.fuzzy ?? defaultFuzzySearchPort;
-          scored = port.score(input);
+          scored = defaultFuzzySearchPort.score(input);
         }
-      } catch {
-        // The request id travels with the child logger, so the
-        // failure is traceable to this request (desain 9.4: the
-        // server logs scorer failures with the request id). The
-        // client sees a 503, never an empty list.
-        request.log.error({ event: 'fuzzy_scorer_failed' }, 'Fuzzy scorer failed');
+      } catch (error) {
+        logScorerFailure(request, error);
+        if (error instanceof ApiError) {
+          throw error;
+        }
         throw ApiError.serviceUnavailable('Fuzzy scoring is temporarily unavailable.');
       }
       const data: FuzzySearchResponseData = {
         query: scored.query,
         results: scored.results,
-        degraded: false,
+        degraded: scored.degraded,
+        ...(degradedReason !== undefined ? { reason: degradedReason } : {}),
       };
       return successEnvelope(data);
     },
+  );
+}
+
+/**
+ * Log a scorer failure with the request id (D.3, G-F2-4). The
+ * child logger already carries the request id, and the explicit
+ * requestId field keeps the line joinable to the error envelope
+ * the client received. Only the stable code is logged, never
+ * scorer internals.
+ */
+function logScorerFailure(request: FastifyRequest, error: unknown): void {
+  const code = error instanceof ApiError ? error.code : 'fuzzy_scorer_failed';
+  request.log.error(
+    { requestId: String(request.id), layer: 'fuzzy-scorer', code },
+    'fuzzy scorer failed',
   );
 }

@@ -27,10 +27,12 @@
 //   function exists as the Fase 2 preparation adapter: in MVP the
 //   wire answers 501 and callers must surface the typed error.
 // - No ad hoc fetch: every request goes through ApiClient (V3-30),
-//   same-origin, cookie credentials, envelope parsing, no retries,
-//   no logging. Query validation here is a pre-flight guard so the
-//   UI never sends an invalid `q`; the server remains the authority
-//   and answers 400 validation_failed for invalid requests.
+//   same-origin, cookie credentials, envelope parsing, no logging.
+//   Keyword search never retries; the fuzzy scoring call retries
+//   exactly once for 503/429 per D.3 (see requestFuzzyScoring).
+//   Query validation here is a pre-flight guard so the UI never
+//   sends an invalid `q`; the server remains the authority and
+//   answers 400 validation_failed for invalid requests.
 // - The snippet highlight helper only renders server-provided
 //   offsets inside the snippet. It is display code, not a matching
 //   function, and it is deliberately not shared with the inbox list
@@ -38,6 +40,13 @@
 
 import type { ApiClient } from "./api-client";
 import { ApiError, createLocalApiError } from "./errors";
+import {
+  FUZZY_DEGRADED_MESSAGE,
+  fuzzyReasonForStatus,
+  fuzzyRetryDelayMs,
+  sleep,
+  type FuzzyDegradationReason,
+} from "../fuzzy-degradation";
 
 export const SEARCH_PATH = "/api/search";
 export const FUZZY_SEARCH_PATH = "/api/search/fuzzy";
@@ -173,6 +182,8 @@ export interface FuzzyScoringResponse {
   query: string;
   results: FuzzyScoringResultItem[];
   degraded: boolean;
+  /** Runtime degradation reason, present only when degraded is true. */
+  reason?: FuzzyDegradationReason;
 }
 
 export interface SearchRequestOptions {
@@ -231,6 +242,28 @@ export function buildKeywordSearchQuery(params: {
     query.cursor = params.cursor;
   }
   return query;
+}
+
+/**
+ * Apply a runtime fuzzy degradation to a keyword search response
+ * (D.3, G-F2-4). The result is the combined response the UI
+ * renders: keyword results stay untouched, degraded is true, and
+ * the fuzzy block carries the runtime reason with the degradation
+ * banner message. The search UI already renders this block
+ * verbatim (search-dialog.tsx, sidebar-search.tsx), so no UI
+ * change is needed for the banner to show. This function never
+ * produces reason 'not_in_mvp': that stays the static MVP state
+ * served by the server block, not a runtime degradation.
+ */
+export function withFuzzyDegradation(
+  response: KeywordSearchResponse,
+  reason: FuzzyDegradationReason,
+): KeywordSearchResponse {
+  return {
+    ...response,
+    fuzzy: { available: false, reason, message: FUZZY_DEGRADED_MESSAGE },
+    degraded: true,
+  };
 }
 
 /** Stable React key and identity for one search result. */
@@ -548,19 +581,73 @@ function parseFuzzyScoringResponse(data: unknown): FuzzyScoringResponse {
     }
     results.push({ id: entry.id, score: entry.score, ranges });
   }
-  return { query: data.query, results, degraded: data.degraded };
+  const reason = parseFuzzyDegradationReason(data.reason);
+  return reason === undefined
+    ? { query: data.query, results, degraded: data.degraded }
+    : { query: data.query, results, degraded: data.degraded, reason };
+}
+
+/** Accept only the known runtime degradation reasons from the wire. */
+function parseFuzzyDegradationReason(
+  value: unknown,
+): FuzzyDegradationReason | undefined {
+  if (
+    value === "service_unavailable" ||
+    value === "rate_limited" ||
+    value === "timeout" ||
+    value === "unknown"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+/**
+ * Classify a requestFuzzyScoring failure that may degrade: 503 and
+ * 429 are retryable once (D.3); a timeout or a network failure
+ * degrades at once without a retry. Anything else (501, 400, 401,
+ * 403, 404, 500, malformed responses) returns null and the error
+ * keeps its existing contract: 501 stays the typed
+ * FuzzySearchUnavailableError, caller errors stay errors.
+ */
+function fuzzyScoringDegradationReason(
+  error: unknown,
+): FuzzyDegradationReason | null {
+  if (!(error instanceof ApiError)) {
+    return null;
+  }
+  const byStatus = fuzzyReasonForStatus(error.status);
+  if (byStatus !== null) {
+    return byStatus;
+  }
+  if (error.localCode === "TIMEOUT") {
+    return "timeout";
+  }
+  if (error.localCode === "NETWORK_ERROR") {
+    return "unknown";
+  }
+  return null;
 }
 
 /**
  * Fase 2 preparation adapter for fuzzy scoring (V1-14 9.4). In MVP
  * the endpoint answers 501 `fuzzy_search_unavailable` after auth,
  * and the ApiClient mapping turns that envelope into
- * FuzzySearchUnavailableError. This function deliberately does not
- * catch that error: callers must surface it as an explicit
- * unavailable status, never as an empty list. The keyword search
- * UI never calls this function; it exists for the Fase 2 callers
- * (RAG retrieval and the invoke router alias) that will share the
- * one server implementation.
+ * FuzzySearchUnavailableError. That error is deliberately not
+ * caught: callers must surface it as an explicit unavailable
+ * status, never as an empty list.
+ *
+ * Runtime failures follow D.3 instead: a 503 or 429 is retried
+ * exactly once, honoring Retry-After when the error carries it,
+ * and a failure that survives the retry (or a timeout or network
+ * failure, which are not retried) returns the degradation signal
+ * { query, results: [], degraded: true, reason } instead of
+ * throwing. A caller that already holds keyword results merges
+ * that signal into the combined response with
+ * withFuzzyDegradation, so the UI shows the banner and the
+ * keyword results, never an empty list presented as no results.
+ * An aborted request is never retried and never degraded: the
+ * abort error is rethrown.
  */
 export async function requestFuzzyScoring(
   client: ApiClient,
@@ -579,10 +666,40 @@ export async function requestFuzzyScoring(
   if (request.limit !== undefined) {
     body.limit = request.limit;
   }
-  const data = await client.postJson<unknown>(FUZZY_SEARCH_PATH, body, {
-    signal: options.signal,
-  });
-  return parseFuzzyScoringResponse(data);
+  const query = request.query.trim();
+  try {
+    const data = await client.postJson<unknown>(FUZZY_SEARCH_PATH, body, {
+      signal: options.signal,
+    });
+    return parseFuzzyScoringResponse(data);
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw error;
+    }
+    const reason = fuzzyScoringDegradationReason(error);
+    if (reason === null) {
+      throw error;
+    }
+    if (reason === "service_unavailable" || reason === "rate_limited") {
+      await sleep(fuzzyRetryDelayMs(error));
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      try {
+        const data = await client.postJson<unknown>(FUZZY_SEARCH_PATH, body, {
+          signal: options.signal,
+        });
+        return parseFuzzyScoringResponse(data);
+      } catch (retryError) {
+        const retryReason = fuzzyScoringDegradationReason(retryError);
+        if (retryReason === null) {
+          throw retryError;
+        }
+        return { query, results: [], degraded: true, reason: retryReason };
+      }
+    }
+    return { query, results: [], degraded: true, reason };
+  }
 }
 
 export interface SnippetSegment {
