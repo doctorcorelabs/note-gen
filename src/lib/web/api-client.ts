@@ -527,6 +527,31 @@ function headerRequestId(response: Response): string | null {
   }
 }
 
+/**
+ * Read the Retry-After response header as whole seconds, defensively.
+ * The server sends seconds (rate-limit 429); an HTTP-date value is
+ * not parsed and yields null, so the caller falls back to its
+ * default wait. The value is capped so a retry never sleeps longer
+ * than the fuzzy adapter allows. Shared with the fuzzy degradation
+ * adapter (G-F2-4, D.3): ApiClient is the only place that sees the
+ * raw response, so it is the only place that can surface the header.
+ */
+function headerRetryAfterSeconds(response: Response): number | null {
+  try {
+    const value = response.headers?.get("Retry-After");
+    if (typeof value !== "string") {
+      return null;
+    }
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    return Math.min(Number(trimmed), 300);
+  } catch {
+    return null;
+  }
+}
+
 /** Read a response body as text without ever throwing for the caller. */
 async function readBodyTextLenient(response: Response): Promise<string | null> {
   try {
@@ -783,6 +808,9 @@ export class ApiClient {
   private async errorFromResponse(response: Response): Promise<ApiError> {
     const bodyText = await readBodyTextLenient(response);
     const parsed = parseJsonLenient(bodyText);
+    const retryAfterSeconds = headerRetryAfterSeconds(response);
+    const retryAfterDetails =
+      retryAfterSeconds === null ? {} : { retryAfterSeconds };
     const failure = parseErrorEnvelope(parsed);
     if (failure !== null) {
       return createApiErrorFromWire({
@@ -791,12 +819,13 @@ export class ApiClient {
         wireMessage: failure.wireMessage,
         requestId: failure.requestId ?? headerRequestId(response),
         retryable: failure.retryable,
-        details: failure.details,
+        details: { ...failure.details, ...retryAfterDetails },
       });
     }
     return createApiErrorWithoutEnvelope({
       status: response.status,
       requestId: headerRequestId(response),
+      details: retryAfterDetails,
     });
   }
 

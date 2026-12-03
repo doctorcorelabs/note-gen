@@ -2,10 +2,11 @@
 // This file is part of the NoteGen web fork, licensed under the GNU General Public License v3.
 // See LICENSE and FORK.md.
 
-// Search routes (V3-27 skeleton, Fase 1 wave 3B overlap).
+// Search routes (V3-27 skeleton, Fase 1 wave 3B overlap; fuzzy
+// endpoint implemented in Fase 2, G-F2-4).
 //
 //   GET  /api/search        keyword search over records and files
-//   POST /api/search/fuzzy  explicit 501 stub (Fase 2 capability)
+//   POST /api/search/fuzzy  fuzzy scoring (AD-1115 canonical path, G-F2-4)
 //
 // Keyword search (kontrak-api-kanonis.md section 3.9, V1-14
 // section 8) is a pure read: session auth only, no CSRF or Origin
@@ -17,16 +18,19 @@
 // tests, and the integrator swaps in the real port in the app.ts
 // search block without touching this file.
 //
-// The fuzzy stub follows the stubs.ts pattern (kontrak section 7):
-// auth first, shape validation before rejection, its own stable
-// error code, no side effects. The 501 code is
-// fuzzy_search_unavailable, from the contract catalog (section 6),
-// with the shared ApiError factory message naming keyword search
-// as the working MVP path. Shape validation checks framing only
-// against the reserved Fase 2 body (kontrak 3.9 and 7.2, V1-14
-// 9.3); it never scores anything and never reads the database.
-// POST /api/search does NOT exist: advanced search is a Fase 2
-// reservation (kontrak section 8) and answers the generic 404.
+// The fuzzy endpoint (desain-record-search.md section 9.3 as
+// amended by AD-1115, canonical path POST /api/search/fuzzy)
+// scores the caller-supplied item list with the shared skim
+// module (services/search/fuzzy.ts). It reads no database: the
+// workspace is resolved from the authenticated principal only
+// for authorization and rate-limit scoping, and a principal
+// with no accessible workspace answers 404. The handler runs
+// auth first, shape validation second, workspace resolution
+// third, the per-account rate limit fourth, and scoring last;
+// the 501 fuzzy_search_unavailable stub is gone (it was MVP
+// only, section 9.4). POST /api/search does NOT exist: advanced
+// search is a Fase 2 reservation (kontrak section 8) and answers
+// the generic 404.
 //
 // Authentication comes from the frozen global auth hook
 // (middleware/auth-hook.ts): both routes set requiresAuth true.
@@ -36,9 +40,26 @@
 // parameters are ignored (kontrak 1.5.2); unknown JSON body
 // fields are rejected (kontrak 1.5.1).
 
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { getPrincipal, type SessionPrincipal } from '../middleware/auth-hook.js';
+import {
+  sendRateLimited,
+  type RateLimitDecision,
+} from '../middleware/rate-limit.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
+import {
+  type FuzzyScoreRequest,
+  type FuzzyScoreResponse,
+  type FuzzyScoreResult,
+} from '../services/fuzzy/scorer.js';
+import {
+  createSkimFuzzySearchPort,
+  FUZZY_DEFAULT_LIMIT,
+  FUZZY_DEFAULT_THRESHOLD,
+  type FuzzySearchInput,
+  type FuzzySearchOutput,
+  type FuzzySearchPort,
+} from '../services/search/fuzzy.js';
 import type {
   KeywordSearchInput,
   KeywordSearchPort,
@@ -66,15 +87,17 @@ export const FUZZY_MAX_KEYS = 10;
 export const FUZZY_MAX_LIMIT = 200;
 
 // The fuzzy status block of every keyword response (V1-14 8.2).
-// In MVP, fuzzy matching is declared unavailable; that is a
-// stated status, not a degradation. The separate degraded flag
-// (DA-2 F-15-03) reports loader partiality from the search port:
-// true when files were skipped because of read errors or the
-// version map failed, so results may be incomplete.
+// In Fase 2 the endpoint exists, so keyword responses report
+// fuzzy as available with reason 'ready', the value the web
+// search client already passes through for a future available
+// block (src/lib/web/search-client.spec.ts). The separate degraded
+// flag (DA-2 F-15-03) reports loader partiality from the search
+// port: true when files were skipped because of read errors or
+// the version map failed, so results may be incomplete.
 export const SEARCH_FUZZY_STATUS = {
-  available: false,
-  reason: 'not_in_mvp',
-  message: 'Fuzzy matching is not available in this version. Results below are keyword matches only.',
+  available: true,
+  reason: 'ready',
+  message: 'Fuzzy matching is available.',
 } as const;
 
 export interface KeywordSearchResponseData {
@@ -84,16 +107,77 @@ export interface KeywordSearchResponseData {
   nextCursor: string | null;
   hasMore: boolean;
   fuzzy: {
-    available: false;
-    reason: 'not_in_mvp';
+    available: true;
+    reason: 'ready';
     message: string;
   };
   degraded: boolean;
 }
 
+export interface FuzzySearchResponseData {
+  query: string;
+  results: FuzzyScoreResult[];
+  degraded: boolean;
+  reason?: string;
+}
+
 export interface SearchRouteDeps {
   search: KeywordSearchPort;
+  // Resolves the workspace id owned by the principal, or null
+  // when the principal owns none. When provided and it resolves
+  // to null, the fuzzy endpoint answers the generic 404 (AD-1115
+  // item 3(a): a workspace that is not the principal's is a 404).
+  // When absent, the endpoint fails closed with 503: the workspace
+  // cannot be verified. The production registration always wires
+  // a resolver; route-level tests that need a 200 pass one.
+  resolveWorkspaceId?: (principal: SessionPrincipal) => Promise<string | null>;
+  // Counts one fuzzy request against the per-account and per-IP
+  // buckets (desain-auth.md section 6.5). When provided and the
+  // decision denies, the handler answers 429 with Retry-After.
+  // This is the spelling the production registration wires; it
+  // takes precedence when both rate-limit spellings are provided.
+  // Absent in route-level tests, where no limiting applies.
+  checkFuzzyRateLimit?: (input: {
+    principal: SessionPrincipal;
+    ip: string | undefined;
+  }) => Promise<RateLimitDecision>;
+  // Per-account fuzzy rate limit (one atomic increment per
+  // request, 429 with Retry-After when exhausted). Used only when
+  // checkFuzzyRateLimit is absent; tests inject a stub.
+  rateLimit?: (input: { principal: SessionPrincipal; nowMs: number }) => Promise<RateLimitDecision>;
+  // The scorer as a plain function (scoring-branch spelling).
+  // Defaults to the shared skim port through the fuzzy port below;
+  // tests inject a throwing scorer to prove the 503 degradation
+  // path. Its ranges use the scorer's [start, end) span
+  // convention, unlike the port's inclusive ends; the wire shape
+  // is the same.
+  scoreFuzzy?: (request: FuzzyScoreRequest) => FuzzyScoreResponse;
+  // Fuzzy scoring port (Fase 2, G-F2-4). Defaults to the shared
+  // skim port when absent; tests inject a fake or a throwing port
+  // to prove degradation behavior. Used only when scoreFuzzy is
+  // absent.
+  fuzzy?: FuzzySearchPort;
+  // Async scorer seam (adapter branch, G-F2-4; AD-1115): an async
+  // port whose score may report degraded with a reason. Used only
+  // when neither scoreFuzzy nor fuzzy is provided. The seam tests
+  // inject a fake async scorer; production wires the shared skim
+  // port instead, so this stays a seam, not a second code path.
+  fuzzyScorer?: FuzzyScorerPort;
 }
+
+export interface FuzzyScorerResponse {
+  query: string;
+  results: FuzzyScoreResult[];
+  degraded: boolean;
+  reason?: string;
+}
+
+/** Async scoring port for POST /api/search/fuzzy (adapter seam, G-F2-4). */
+export interface FuzzyScorerPort {
+  score(request: FuzzyScoreRequest): Promise<FuzzyScorerResponse>;
+}
+
+const defaultFuzzySearchPort = createSkimFuzzySearchPort();
 
 export interface ValidationFieldIssue {
   field: string;
@@ -247,16 +331,17 @@ const FUZZY_ALLOWED_FIELDS = new Set(['query', 'items', 'keys', 'threshold', 'li
 const FUZZY_ITEM_ALLOWED_FIELDS = new Set(['id', 'keys']);
 
 // Validate the POST /api/search/fuzzy request SHAPE only, against
-// the reserved Fase 2 body (kontrak 3.9 and 7.2, V1-14 9.3):
+// the Fase 2 body (kontrak 3.9 and 7.2, V1-14 9.3 as amended by
+// AD-1115):
 // { query, items[{ id, keys }], keys, threshold?, limit? }.
-// A well-formed request is answered 501 by the handler; a
-// malformed one is answered 400 validation_failed here, before
-// the rejection, following the stubs.ts pattern. No scoring runs,
-// no item content is interpreted beyond its framing, and unknown
-// fields are rejected with details.fields naming each one
-// (kontrak 1.5.1). Item keys that a given item lacks are treated
-// as empty strings in Fase 2, not as errors, so a keys object may
-// omit keys; it must still be an object of strings.
+// A well-formed request is scored by the handler; a malformed
+// one is answered 400 validation_failed here, before scoring,
+// following the stubs.ts pattern. No scoring runs, no item
+// content is interpreted beyond its framing, and unknown fields
+// are rejected with details.fields naming each one (kontrak
+// 1.5.1). Item keys that a given item lacks are treated as empty
+// strings in scoring, not as errors, so a keys object may omit
+// keys; it must still be an object of strings.
 export function validateFuzzyRequestBody(body: unknown): void {
   const issues: ValidationFieldIssue[] = [];
   if (body === undefined) {
@@ -361,6 +446,45 @@ export function validateFuzzyRequestBody(body: unknown): void {
   }
 }
 
+// Validate and normalize the fuzzy request body into the scoring
+// input: the query is trimmed, threshold defaults to 0, limit
+// defaults to 50. Item ids are returned exactly as sent (opaque).
+export function parseFuzzyRequestBody(body: unknown): FuzzySearchInput {
+  validateFuzzyRequestBody(body);
+  const record = body as Record<string, unknown>;
+  const items = (record['items'] as Array<Record<string, unknown>>).map((rawItem) => ({
+    id: rawItem['id'] as string,
+    keys: { ...(rawItem['keys'] as Record<string, string>) },
+  }));
+  return {
+    query: (record['query'] as string).trim(),
+    items,
+    keys: [...(record['keys'] as string[])],
+    threshold: record['threshold'] === undefined ? FUZZY_DEFAULT_THRESHOLD : (record['threshold'] as number),
+    limit: record['limit'] === undefined ? FUZZY_DEFAULT_LIMIT : (record['limit'] as number),
+  };
+}
+
+// Resolve the principal's workspace for authorization and rate
+// limit scoping (AD-1115 item 3(a)). The scorer never reads the
+// database and never uses the id; the resolution itself is the
+// gate: no resolver means the workspace cannot be verified (503),
+// and a null resolution means no accessible workspace (404,
+// workspace asing).
+async function resolveFuzzyWorkspaceId(
+  principal: SessionPrincipal,
+  deps: SearchRouteDeps,
+): Promise<string> {
+  if (deps.resolveWorkspaceId === undefined) {
+    throw ApiError.serviceUnavailable('The workspace is not available.');
+  }
+  const workspaceId = await deps.resolveWorkspaceId(principal);
+  if (workspaceId === null) {
+    throw ApiError.notFound();
+  }
+  return workspaceId;
+}
+
 export async function registerSearchRoutes(app: FastifyInstance, deps: SearchRouteDeps): Promise<void> {
   app.get(
     SEARCH_PATH,
@@ -385,10 +509,70 @@ export async function registerSearchRoutes(app: FastifyInstance, deps: SearchRou
   app.post(
     FUZZY_SEARCH_PATH,
     { config: { requiresAuth: true } },
-    async (request: FastifyRequest) => {
-      requirePrincipal(request);
-      validateFuzzyRequestBody(request.body);
-      throw ApiError.fuzzySearchUnavailable();
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const principal = requirePrincipal(request);
+      const input = parseFuzzyRequestBody(request.body);
+      await resolveFuzzyWorkspaceId(principal, deps);
+      const rateLimitDecision =
+        deps.checkFuzzyRateLimit !== undefined
+          ? await deps.checkFuzzyRateLimit({ principal, ip: request.ip })
+          : deps.rateLimit !== undefined
+            ? await deps.rateLimit({ principal, nowMs: Date.now() })
+            : undefined;
+      if (rateLimitDecision !== undefined) {
+        const decision = rateLimitDecision;
+        if (!decision.allowed) {
+          sendRateLimited(reply, request.id, decision.retryAfterSeconds);
+          return;
+        }
+      }
+      let scored: { query: string; results: FuzzyScoreResult[]; degraded: boolean };
+      let degradedReason: string | undefined;
+      try {
+        if (deps.scoreFuzzy !== undefined) {
+          scored = deps.scoreFuzzy(input);
+        } else if (deps.fuzzy !== undefined) {
+          scored = deps.fuzzy.score(input);
+        } else if (deps.fuzzyScorer !== undefined) {
+          const asyncScored = await deps.fuzzyScorer.score(input);
+          scored = {
+            query: asyncScored.query,
+            results: asyncScored.results,
+            degraded: asyncScored.degraded,
+          };
+          degradedReason = asyncScored.reason;
+        } else {
+          scored = defaultFuzzySearchPort.score(input);
+        }
+      } catch (error) {
+        logScorerFailure(request, error);
+        if (error instanceof ApiError) {
+          throw error;
+        }
+        throw ApiError.serviceUnavailable('Fuzzy scoring is temporarily unavailable.');
+      }
+      const data: FuzzySearchResponseData = {
+        query: scored.query,
+        results: scored.results,
+        degraded: scored.degraded,
+        ...(degradedReason !== undefined ? { reason: degradedReason } : {}),
+      };
+      return successEnvelope(data);
     },
+  );
+}
+
+/**
+ * Log a scorer failure with the request id (D.3, G-F2-4). The
+ * child logger already carries the request id, and the explicit
+ * requestId field keeps the line joinable to the error envelope
+ * the client received. Only the stable code is logged, never
+ * scorer internals.
+ */
+function logScorerFailure(request: FastifyRequest, error: unknown): void {
+  const code = error instanceof ApiError ? error.code : 'fuzzy_scorer_failed';
+  request.log.error(
+    { requestId: String(request.id), layer: 'fuzzy-scorer', code },
+    'fuzzy scorer failed',
   );
 }

@@ -8,7 +8,7 @@
 // search.spec.ts against the fake; this file pins the loader:
 // the files walk (dot segments, symlinks, non-Markdown files),
 // fail-closed behavior without a database or root, todo text
-// extraction, and the fuzzy stub riding along through buildApp.
+// extraction, and the fuzzy endpoint riding along through buildApp.
 // The live section runs only when SEARCH_DIRECT_DATABASE_URL is
 // set, against a scratch database carrying the canonical M8
 // schema.
@@ -198,7 +198,7 @@ describe('search wiring through buildApp', () => {
     expect((res.json() as { error: { code: string } }).error.code).toBe('service_unavailable');
   });
 
-  it('answers the 501 fuzzy stub through buildApp after auth and shape validation', async () => {
+  it('answers 503 for the fuzzy endpoint through buildApp without a database', async () => {
     const built = await wiringApp();
     const res = await built.inject({
       method: 'POST',
@@ -215,8 +215,11 @@ describe('search wiring through buildApp', () => {
         keys: ['title'],
       }),
     });
-    expect(res.statusCode).toBe(501);
-    expect((res.json() as { error: { code: string } }).error.code).toBe('fuzzy_search_unavailable');
+    // Without a database the workspace cannot be resolved, so the
+    // endpoint fails closed before scoring, the same rule as the
+    // keyword search test above.
+    expect(res.statusCode).toBe(503);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('service_unavailable');
   });
 });
 
