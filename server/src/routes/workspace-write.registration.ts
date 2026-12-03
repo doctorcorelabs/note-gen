@@ -14,12 +14,17 @@
 //   PUT  /api/workspace/media
 //
 // Deps: the V3-04a path/revision modules are wired through the
-// write-adapter ports (same workspace key default as the read
-// side); the index, event, and idempotency ports stay unwired
-// until their workers land, so writes succeed with null versions
-// and no key replay, exactly as the port contract documents. No
-// resolveIdentity yet: the session-to-workspace mapping is future
-// work.
+// write-adapter ports; the index, event, and idempotency ports stay
+// unwired until their workers land, so writes succeed with null
+// versions and no key replay, exactly as the port contract
+// documents. Fase 2, S-P0-13 (AD-1112 D2): the session-to-workspace
+// identity resolver is wired from a dedicated Drizzle handle when
+// DATABASE_URL is configured (the records/reconcile pattern), and
+// its close step is appended to the shared close registry. When no
+// URL is configured the resolver stays absent and every write
+// answers 503 (fail-closed: no write may fall back to the parent
+// root). The parent workspace root (AD-1112 D1) is passed through
+// so the service derives the per-workspace directory per request.
 //
 // G8-D1 / FIX-06 (AD-71) - how the no-Content-Type cap is carried:
 // the cap lives inside the registrar, not in app.ts and not in
@@ -39,14 +44,30 @@
 // registration order before stubs (140); see desain seksi 4.3.
 
 import type { RegistrationContext } from '../registration/context.js';
+import { createDb } from '../db/index.js';
 import { registerWorkspaceWriteRoutes } from './workspace-write.js';
 import { createV304aWritePorts } from '../services/workspace/write-adapter.js';
+import { createDrizzleWorkspaceIdentityResolver } from '../services/workspace/reconcile-index-pg.js';
 
 export const REGISTRATION_ID = 'workspace-write' as const;
 export const REGISTRATION_ORDER = 50;
 
 export async function registerGroup(ctx: RegistrationContext): Promise<void> {
-  await registerWorkspaceWriteRoutes(ctx.app, {
-    ports: createV304aWritePorts(ctx.config.workspaceRoot),
-  });
+  const databaseUrl = ctx.config.databaseUrl;
+  if (databaseUrl !== undefined && databaseUrl.trim() !== '') {
+    const handle = createDb(databaseUrl);
+    ctx.close.append(async () => {
+      await handle.close();
+    });
+    await registerWorkspaceWriteRoutes(ctx.app, {
+      ports: createV304aWritePorts(),
+      workspaceRoot: ctx.config.workspaceRoot,
+      resolveIdentity: createDrizzleWorkspaceIdentityResolver(handle.db),
+    });
+  } else {
+    await registerWorkspaceWriteRoutes(ctx.app, {
+      ports: createV304aWritePorts(),
+      workspaceRoot: ctx.config.workspaceRoot,
+    });
+  }
 }

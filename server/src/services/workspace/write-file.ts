@@ -6,14 +6,17 @@
 // patch, and media upload over one atomic write path.
 //
 // Order of operations per write (desain-workspace-api.md section
-// 3.7): validate the path and the body, take the per-path queue
-// slot, re-read current state from disk, evaluate the guard against
-// the freshly read revision, write to a temp file in the same
-// directory, fsync, rename atomically over the target, fsync the
-// parent directory (best effort), then update the index and the
-// file_events journal in one transaction. Disk first, index second,
-// exactly as specified: when the index transaction fails after the
-// rename, the answer is 500 index_update_failed with
+// 3.7): resolve the workspace identity first (Fase 2, S-P0-13,
+// AD-1112 D2; a null identity answers the generic 404 before any
+// path validation or disk access), validate the path and the body
+// inside the per-workspace directory, take the per-workspace
+// per-path queue slot, re-read current state from disk, evaluate
+// the guard against the freshly read revision, write to a temp file
+// in the same directory, fsync, rename atomically over the target,
+// fsync the parent directory (best effort), then update the index
+// and the file_events journal in one transaction. Disk first, index
+// second, exactly as specified: when the index transaction fails
+// after the rename, the answer is 500 index_update_failed with
 // details.diskWritten true and the new revision, and the rename is
 // never rolled back. Event publication is coalesced and best effort
 // (see write-queue.ts) and never fails a write.
@@ -62,12 +65,19 @@ import type {
   WorkspaceWritePorts,
 } from './write-ports.js';
 import { CoalescingEventSink, WriteQueue } from './write-queue.js';
+import { ensureWorkspaceRoot, requireWorkspaceIdentity } from './roots.js';
 
 export const TEXT_LIMIT_BYTES = 2 * 1024 * 1024;
 export const MEDIA_LIMIT_BYTES = 20 * 1024 * 1024;
 
 export interface WriteServiceDeps {
   ports: WorkspaceWritePorts;
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // per-workspace directory is derived per request with
+  // workspaceRootFor(parentRoot, identity); the service never
+  // operates on the parent itself. When unset, every write answers
+  // 503 (the path port refuses an empty root).
+  workspaceRoot: string | undefined;
   resolveIdentity?: WorkspaceIdentityResolver;
   queue?: WriteQueue;
   eventSink?: CoalescingEventSink;
@@ -166,6 +176,7 @@ function textMimeType(normalizedPath: string): string | null {
 
 export class WorkspaceWriteService {
   private readonly ports: WorkspaceWritePorts;
+  private readonly workspaceRoot: string | undefined;
   private readonly resolveIdentity: WorkspaceIdentityResolver | undefined;
   private readonly queue: WriteQueue;
   private readonly eventSink: CoalescingEventSink;
@@ -174,12 +185,42 @@ export class WorkspaceWriteService {
 
   constructor(deps: WriteServiceDeps) {
     this.ports = deps.ports;
+    this.workspaceRoot = deps.workspaceRoot;
     this.resolveIdentity = deps.resolveIdentity;
     this.queue = deps.queue ?? new WriteQueue();
     this.eventSink =
       deps.eventSink ?? new CoalescingEventSink(deps.ports.events);
     this.textLimitBytes = deps.textLimitBytes ?? TEXT_LIMIT_BYTES;
     this.mediaLimitBytes = deps.mediaLimitBytes ?? MEDIA_LIMIT_BYTES;
+  }
+
+  // Fase 2, S-P0-13 (AD-1112 D2): the single identity resolution
+  // for a write request, before any path validation or disk
+  // operation. The resolved identity is passed down to the queue
+  // key, the revision key, commitWrite, and the PG guards, so a
+  // write resolves its identity exactly once per request. A null
+  // identity answers the generic 404 (AD-08); an unwired resolver
+  // answers 503 (fail-closed: no write may fall back to the parent
+  // root). Replaces identityForPg: the old conditional resolution
+  // only resolved when a PG port was wired, which left writes
+  // un-attributed to any workspace.
+  private async requireIdentity(
+    principal: SessionPrincipal | undefined,
+  ): Promise<WorkspaceIdentity> {
+    return requireWorkspaceIdentity(principal, this.resolveIdentity);
+  }
+
+  // The per-workspace directory for one resolved identity,
+  // created lazily when it does not exist yet (the first write to
+  // a fresh workspace). Returns '' when no parent root is
+  // configured; the path port answers 503 on an empty root, so an
+  // unset WORKSPACE_ROOT still fails closed and never yields a
+  // relative path under the process cwd.
+  private async rootFor(identity: WorkspaceIdentity): Promise<string> {
+    if (this.workspaceRoot === undefined) {
+      return '';
+    }
+    return ensureWorkspaceRoot(this.workspaceRoot, identity);
   }
 
   // Flushes coalesced events immediately. Used by tests and by
@@ -195,6 +236,9 @@ export class WorkspaceWriteService {
     body: Buffer;
     idempotencyKey: string | undefined;
     principal: SessionPrincipal | undefined;
+    // Pre-resolved identity, for callers whose principal is not a
+    // session (agent-token routes). When set, no resolution runs.
+    identity?: WorkspaceIdentity;
   }): Promise<WriteOutcome<FileWriteData>> {
     if (input.guard.kind === 'none') {
       throw ApiError.preconditionRequired();
@@ -205,10 +249,11 @@ export class WorkspaceWriteService {
     if (!isValidUtf8(input.body)) {
       throw new ApiError(422, 'invalid_text_encoding', 'The content is not valid UTF-8 text.');
     }
-    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath);
-    return this.queue.run(preResolved.normalized, async () => {
-      const resolved = await this.ports.paths.resolveWritePath(input.rawPath);
-      const identity = await this.identityForPg(input.principal);
+    const identity = input.identity ?? (await this.requireIdentity(input.principal));
+    const root = await this.rootFor(identity);
+    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
+    return this.queue.run(`${identity.workspaceId}:${preResolved.normalized}`, async () => {
+      const resolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
       const replay = await this.checkIdempotency<FileWriteData>(identity, input.idempotencyKey, {
         method: 'PUT',
         path: resolved.normalized,
@@ -227,7 +272,7 @@ export class WorkspaceWriteService {
       }
       const currentRevision =
         current.exists && current.content !== null
-          ? this.ports.revisions.compute(resolved.normalized, current.content)
+          ? this.ports.revisions.compute(resolved.normalized, current.content, identity.workspaceId)
           : null;
       const { created, forced } = await this.evaluateHeaderGuard({
         guard: input.guard,
@@ -273,7 +318,7 @@ export class WorkspaceWriteService {
         path: resolved.normalized,
         revision: written.revision,
         version: written.version,
-        actorId: identity?.actorId,
+        actorId: identity.actorId,
       });
       return outcome;
     });
@@ -285,12 +330,16 @@ export class WorkspaceWriteService {
     content: string;
     idempotencyKey: string | undefined;
     principal: SessionPrincipal | undefined;
+    // Pre-resolved identity, for callers whose principal is not a
+    // session (agent-token routes). When set, no resolution runs.
+    identity?: WorkspaceIdentity;
   }): Promise<WriteOutcome<AppendWriteData>> {
     const contentBytes = Buffer.from(input.content, 'utf8');
-    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath);
-    return this.queue.run(preResolved.normalized, async () => {
-      const resolved = await this.ports.paths.resolveWritePath(input.rawPath);
-      const identity = await this.identityForPg(input.principal);
+    const identity = input.identity ?? (await this.requireIdentity(input.principal));
+    const root = await this.rootFor(identity);
+    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
+    return this.queue.run(`${identity.workspaceId}:${preResolved.normalized}`, async () => {
+      const resolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
       const replay = await this.checkIdempotency<AppendWriteData>(identity, input.idempotencyKey, {
         method: 'POST',
         path: resolved.normalized,
@@ -307,7 +356,7 @@ export class WorkspaceWriteService {
       if (current.isSymlink) {
         throw new ApiError(400, 'symlink_not_allowed', 'Symlinks are not allowed.');
       }
-      const currentRevision = this.ports.revisions.compute(resolved.normalized, current.content);
+      const currentRevision = this.ports.revisions.compute(resolved.normalized, current.content, identity.workspaceId);
       const forced = await this.evaluateBodyGuard({
         guard: input.guard,
         resolved,
@@ -323,7 +372,7 @@ export class WorkspaceWriteService {
         // Empty append is a no-op: no disk write, no version bump,
         // no event. The current revision is returned unchanged.
         const version =
-          identity !== null && this.ports.index !== undefined
+          this.ports.index !== undefined
             ? await this.ports.index.currentVersion(identity.workspaceId, resolved.normalized)
             : null;
         const modifiedAt = current.modifiedAt ?? new Date(0);
@@ -392,7 +441,7 @@ export class WorkspaceWriteService {
         path: resolved.normalized,
         revision: written.revision,
         version: written.version,
-        actorId: identity?.actorId,
+        actorId: identity.actorId,
       });
       return outcome;
     });
@@ -406,11 +455,15 @@ export class WorkspaceWriteService {
     replacement: string;
     idempotencyKey: string | undefined;
     principal: SessionPrincipal | undefined;
+    // Pre-resolved identity, for callers whose principal is not a
+    // session (agent-token routes). When set, no resolution runs.
+    identity?: WorkspaceIdentity;
   }): Promise<WriteOutcome<PatchWriteData>> {
-    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath);
-    return this.queue.run(preResolved.normalized, async () => {
-      const resolved = await this.ports.paths.resolveWritePath(input.rawPath);
-      const identity = await this.identityForPg(input.principal);
+    const identity = input.identity ?? (await this.requireIdentity(input.principal));
+    const root = await this.rootFor(identity);
+    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
+    return this.queue.run(`${identity.workspaceId}:${preResolved.normalized}`, async () => {
+      const resolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
       const bodyHash = hashBytes(
         Buffer.from(
           stableStringify({
@@ -437,7 +490,7 @@ export class WorkspaceWriteService {
       if (current.isSymlink) {
         throw new ApiError(400, 'symlink_not_allowed', 'Symlinks are not allowed.');
       }
-      const currentRevision = this.ports.revisions.compute(resolved.normalized, current.content);
+      const currentRevision = this.ports.revisions.compute(resolved.normalized, current.content, identity.workspaceId);
       const forced = await this.evaluateBodyGuard({
         guard: input.guard,
         resolved,
@@ -494,7 +547,7 @@ export class WorkspaceWriteService {
         path: resolved.normalized,
         revision: written.revision,
         version: written.version,
-        actorId: identity?.actorId,
+        actorId: identity.actorId,
       });
       return outcome;
     });
@@ -506,6 +559,9 @@ export class WorkspaceWriteService {
     body: Buffer;
     idempotencyKey: string | undefined;
     principal: SessionPrincipal | undefined;
+    // Pre-resolved identity, for callers whose principal is not a
+    // session (agent-token routes). When set, no resolution runs.
+    identity?: WorkspaceIdentity;
   }): Promise<WriteOutcome<MediaWriteData>> {
     if (input.guard.kind === 'none') {
       throw ApiError.preconditionRequired();
@@ -513,11 +569,12 @@ export class WorkspaceWriteService {
     if (input.body.length > this.mediaLimitBytes) {
       throw ApiError.mediaTooLarge();
     }
-    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath);
+    const identity = input.identity ?? (await this.requireIdentity(input.principal));
+    const root = await this.rootFor(identity);
+    const preResolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
     const validation = validateMedia(preResolved.normalized, input.body);
-    return this.queue.run(preResolved.normalized, async () => {
-      const resolved = await this.ports.paths.resolveWritePath(input.rawPath);
-      const identity = await this.identityForPg(input.principal);
+    return this.queue.run(`${identity.workspaceId}:${preResolved.normalized}`, async () => {
+      const resolved = await this.ports.paths.resolveWritePath(input.rawPath, root);
       const replay = await this.checkIdempotency<MediaWriteData>(identity, input.idempotencyKey, {
         method: 'MEDIA',
         path: resolved.normalized,
@@ -536,7 +593,7 @@ export class WorkspaceWriteService {
       }
       const currentRevision =
         current.exists && current.content !== null
-          ? this.ports.revisions.compute(resolved.normalized, current.content)
+          ? this.ports.revisions.compute(resolved.normalized, current.content, identity.workspaceId)
           : null;
       const { created, forced } = await this.evaluateHeaderGuard({
         guard: input.guard,
@@ -585,37 +642,18 @@ export class WorkspaceWriteService {
         path: resolved.normalized,
         revision: written.revision,
         version: written.version,
-        actorId: identity?.actorId,
+        actorId: identity.actorId,
       });
       return outcome;
     });
   }
 
-  // Resolves the identity needed by Postgres-backed ports, or null
-  // when no such port is wired. Fails closed (503) when a Postgres
-  // port is wired but no identity can be attributed: writing without
-  // attribution would corrupt the index and the idempotency store.
-  private async identityForPg(principal: SessionPrincipal | undefined): Promise<WorkspaceIdentity | null> {
-    const needsPg = this.ports.index !== undefined || this.ports.idempotency !== undefined;
-    if (!needsPg) {
-      return null;
-    }
-    if (principal === undefined || this.resolveIdentity === undefined) {
-      throw ApiError.serviceUnavailable();
-    }
-    const identity = await this.resolveIdentity(principal);
-    if (identity === null) {
-      throw ApiError.serviceUnavailable();
-    }
-    return identity;
-  }
-
   private async checkIdempotency<TData>(
-    identity: WorkspaceIdentity | null,
+    identity: WorkspaceIdentity,
     key: string | undefined,
     request: { method: string; path: string; guard: string; bodyHash: string },
   ): Promise<WriteOutcome<TData> | null> {
-    if (this.ports.idempotency === undefined || key === undefined || identity === null) {
+    if (this.ports.idempotency === undefined || key === undefined) {
       return null;
     }
     const requestHash = hashIdempotencyRequest(request);
@@ -643,12 +681,12 @@ export class WorkspaceWriteService {
   }
 
   private async storeIdempotency<TData>(
-    identity: WorkspaceIdentity | null,
+    identity: WorkspaceIdentity,
     key: string | undefined,
     request: { method: string; path: string; guard: string; bodyHash: string },
     outcome: WriteOutcome<TData>,
   ): Promise<void> {
-    if (this.ports.idempotency === undefined || key === undefined || identity === null) {
+    if (this.ports.idempotency === undefined || key === undefined) {
       return;
     }
     try {
@@ -675,7 +713,7 @@ export class WorkspaceWriteService {
     resolved: ResolvedWorkspacePath;
     current: CurrentState;
     currentRevision: string | null;
-    identity: WorkspaceIdentity | null;
+    identity: WorkspaceIdentity;
     status: 409 | 412;
     isText: boolean;
   }): Promise<{ created: boolean; forced: boolean }> {
@@ -709,7 +747,7 @@ export class WorkspaceWriteService {
     resolved: ResolvedWorkspacePath;
     current: CurrentState;
     currentRevision: string;
-    identity: WorkspaceIdentity | null;
+    identity: WorkspaceIdentity;
     failedOperation: 'append' | 'patch';
   }): Promise<boolean> {
     if (input.guard.kind === 'force') {
@@ -729,11 +767,11 @@ export class WorkspaceWriteService {
     resolved: ResolvedWorkspacePath,
     current: CurrentState,
     currentRevision: string,
-    identity: WorkspaceIdentity | null,
+    identity: WorkspaceIdentity,
     isText: boolean,
   ): Promise<ConflictState> {
     const version =
-      identity !== null && this.ports.index !== undefined
+      this.ports.index !== undefined
         ? await this.ports.index.currentVersion(identity.workspaceId, resolved.normalized)
         : null;
     const preview = buildPreview(current.content ?? Buffer.alloc(0), isText);
@@ -823,7 +861,7 @@ export class WorkspaceWriteService {
   private async commitWrite(input: {
     resolved: ResolvedWorkspacePath;
     content: Buffer;
-    identity: WorkspaceIdentity | null;
+    identity: WorkspaceIdentity;
     created: boolean;
     mimeType: string | null;
     eventType: 'created' | 'changed';
@@ -865,10 +903,14 @@ export class WorkspaceWriteService {
     } catch {
       // Best effort: not every filesystem supports directory fsync.
     }
-    const revision = this.ports.revisions.compute(resolved.normalized, content);
+    const revision = this.ports.revisions.compute(
+      resolved.normalized,
+      content,
+      input.identity.workspaceId,
+    );
     const after = await stat(resolved.absolute);
     let version: number | null = null;
-    if (this.ports.index !== undefined && input.identity !== null) {
+    if (this.ports.index !== undefined) {
       try {
         const recorded = await this.ports.index.recordWrite({
           workspaceId: input.identity.workspaceId,

@@ -13,7 +13,7 @@
 // exercises the frozen deny-by-default hook.
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +31,8 @@ import {
   registerWorkspaceMediaReadRoutes,
   type WorkspaceMediaReadRouteDeps,
 } from '../src/routes/workspace-media-read.js';
+import type { WorkspaceIdentityResolver } from '../src/services/workspace/write-ports.js';
+import { TEST_USER_ID, TEST_WORKSPACE_ID } from './helpers/workspace-test-ports.js';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
 const VALID_COOKIE = 'notegen_session=good-session';
@@ -55,6 +57,14 @@ const TEXT_BYTES = Buffer.from('hello text', 'utf8');
 const HTML_BYTES = Buffer.from('<html><body>x</body></html>', 'utf8');
 const RANGE_BYTES = Buffer.from('0123456789abcdef', 'utf8');
 const EMPTY_BYTES = Buffer.alloc(0);
+
+// Fase 2, S-P0-13 (AD-1112 D2): the media-read routes resolve the
+// identity per request and serve from that identity's directory.
+const resolveIdentity: WorkspaceIdentityResolver = async () => ({
+  workspaceId: TEST_WORKSPACE_ID,
+  userId: TEST_USER_ID,
+  actorId: TEST_USER_ID,
+});
 
 async function buildMediaTestApp(
   deps: WorkspaceMediaReadRouteDeps,
@@ -105,33 +115,33 @@ function expectError(
 
 describe('workspace media read routes', () => {
   let dir: string;
-  let rootReal: string;
+  let wsDir: string;
   let app: FastifyInstance;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'v3b-07a-media-'));
-    rootReal = await realpath(dir);
-    await mkdir(join(dir, 'assets', 'nested'), { recursive: true });
-    await writeFile(join(dir, 'assets', 'pic.png'), PNG_BYTES);
-    await writeFile(join(dir, 'assets', 'photo.jpg'), JPEG_BYTES);
-    await writeFile(join(dir, 'assets', 'doc.pdf'), PDF_BYTES);
-    await writeFile(join(dir, 'assets', 'arch.zip'), ZIP_BYTES);
-    await writeFile(join(dir, 'assets', 'pic.svg'), SVG_BYTES);
-    await writeFile(join(dir, 'assets', 'note.txt'), TEXT_BYTES);
-    await writeFile(join(dir, 'assets', 'mismatch.png'), JPEG_BYTES);
-    await writeFile(join(dir, 'assets', 'page.html'), HTML_BYTES);
-    await writeFile(join(dir, 'assets', 'unknown.xyz'), RANGE_BYTES);
-    await writeFile(join(dir, 'assets', 'noext'), PNG_BYTES);
-    await writeFile(join(dir, 'assets', 'range.bin'), RANGE_BYTES);
-    await writeFile(join(dir, 'assets', 'empty.bin'), EMPTY_BYTES);
-    await writeFile(join(dir, 'assets', 'my photo.png'), PNG_BYTES);
-    await writeFile(join(dir, 'assets', 'nested', 'deep.png'), PNG_BYTES);
-    await mkdir(join(dir, '.hidden'), { recursive: true });
-    await writeFile(join(dir, '.hidden', 'inner.png'), PNG_BYTES);
-    await writeFile(join(dir, '.dotfile.png'), PNG_BYTES);
-    await symlink(join(dir, 'assets', 'pic.png'), join(dir, 'link.png'));
-    await symlink(join(dir, 'assets'), join(dir, 'linkdir'), 'dir');
-    app = await buildMediaTestApp({ workspaceRoot: dir });
+    wsDir = join(dir, TEST_USER_ID, TEST_WORKSPACE_ID);
+    await mkdir(join(wsDir, 'assets', 'nested'), { recursive: true });
+    await writeFile(join(wsDir, 'assets', 'pic.png'), PNG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'photo.jpg'), JPEG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'doc.pdf'), PDF_BYTES);
+    await writeFile(join(wsDir, 'assets', 'arch.zip'), ZIP_BYTES);
+    await writeFile(join(wsDir, 'assets', 'pic.svg'), SVG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'note.txt'), TEXT_BYTES);
+    await writeFile(join(wsDir, 'assets', 'mismatch.png'), JPEG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'page.html'), HTML_BYTES);
+    await writeFile(join(wsDir, 'assets', 'unknown.xyz'), RANGE_BYTES);
+    await writeFile(join(wsDir, 'assets', 'noext'), PNG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'range.bin'), RANGE_BYTES);
+    await writeFile(join(wsDir, 'assets', 'empty.bin'), EMPTY_BYTES);
+    await writeFile(join(wsDir, 'assets', 'my photo.png'), PNG_BYTES);
+    await writeFile(join(wsDir, 'assets', 'nested', 'deep.png'), PNG_BYTES);
+    await mkdir(join(wsDir, '.hidden'), { recursive: true });
+    await writeFile(join(wsDir, '.hidden', 'inner.png'), PNG_BYTES);
+    await writeFile(join(wsDir, '.dotfile.png'), PNG_BYTES);
+    await symlink(join(wsDir, 'assets', 'pic.png'), join(wsDir, 'link.png'));
+    await symlink(join(wsDir, 'assets'), join(wsDir, 'linkdir'), 'dir');
+    app = await buildMediaTestApp({ workspaceRoot: dir, resolveIdentity });
   });
 
   afterEach(async () => {
@@ -141,9 +151,11 @@ describe('workspace media read routes', () => {
 
   // Pins the revision formula (workspaceKey + NUL + path + NUL +
   // bytes) independently of lib/revision.ts, as read.spec.ts does.
+  // Fase 2, S-P0-13 (AD-1112): the key is the workspace UUID of the
+  // resolved identity.
   function expectedRevision(path: string, content: Buffer): string {
     const parts = [
-      Buffer.from(rootReal, 'utf8'),
+      Buffer.from(TEST_WORKSPACE_ID, 'utf8'),
       Buffer.from([0]),
       Buffer.from(path, 'utf8'),
       Buffer.from([0]),
@@ -509,7 +521,7 @@ describe('workspace media read routes', () => {
   });
 
   it('raw encoded dot segments over a real socket answer 400 invalid_path', async () => {
-    const socketApp = await buildMediaTestApp({ workspaceRoot: dir });
+    const socketApp = await buildMediaTestApp({ workspaceRoot: dir, resolveIdentity });
     try {
       await socketApp.listen({ host: '127.0.0.1', port: 0 });
       const address = socketApp.server.address();
@@ -610,6 +622,7 @@ describe('workspace media read routes', () => {
   it('an injected version is reported as X-Version', async () => {
     const versioned = await buildMediaTestApp({
       workspaceRoot: dir,
+      resolveIdentity,
       resolveVersion: async (path) => (path === 'assets/pic.png' ? 7 : null),
     });
     try {

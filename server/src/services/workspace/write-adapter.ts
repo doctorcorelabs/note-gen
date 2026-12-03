@@ -14,7 +14,6 @@
 // and binds the workspace key the same way the read side does
 // (injected UUID, else the resolved workspace root).
 
-import { realpathSync } from 'node:fs';
 import {
   InvalidWorkspacePathError,
   WorkspaceRootUnavailableError,
@@ -31,9 +30,12 @@ import type {
   WorkspaceWritePorts,
 } from './write-ports.js';
 
-export function createV304aPathPort(workspaceRoot: string | undefined): WorkspacePathPort {
+// Fase 2, S-P0-13 (AD-1112 D1/D2): the path port holds no root. The
+// caller supplies the per-workspace root on every call, so one port
+// serves every identity and the root can never leak across requests.
+export function createV304aPathPort(): WorkspacePathPort {
   return {
-    async resolveWritePath(input: unknown): Promise<ResolvedWorkspacePath> {
+    async resolveWritePath(input: unknown, workspaceRoot: string): Promise<ResolvedWorkspacePath> {
       if (workspaceRoot === undefined || workspaceRoot === '') {
         throw ApiError.serviceUnavailable();
       }
@@ -71,23 +73,14 @@ export function createV304aPathPort(workspaceRoot: string | undefined): Workspac
   };
 }
 
-export function createV304aRevisionPort(
-  workspaceRoot: string | undefined,
-  workspaceKey: string | undefined,
-): RevisionPort {
-  let cachedKey: string | undefined;
+// Fase 2, S-P0-13 (AD-1112): the revision port holds no key. The
+// caller supplies the workspace UUID of the resolved identity on
+// every call, so revisions are stable across the section-5
+// migration and identical on the read and write sides.
+export function createV304aRevisionPort(): RevisionPort {
   return {
-    compute(normalizedPath: string, content: Buffer): string {
-      if (workspaceKey !== undefined) {
-        return buildRevision(workspaceKey, normalizedPath, content);
-      }
-      if (cachedKey === undefined) {
-        if (workspaceRoot === undefined || workspaceRoot === '') {
-          throw ApiError.serviceUnavailable();
-        }
-        cachedKey = realpathSync(workspaceRoot);
-      }
-      return buildRevision(cachedKey, normalizedPath, content);
+    compute(normalizedPath: string, content: Buffer, workspaceKey: string): string {
+      return buildRevision(workspaceKey, normalizedPath, content);
     },
   };
 }
@@ -97,12 +90,9 @@ export function createV304aRevisionPort(
 // (write-index-pg.ts, write-idempotency.ts) and the V3-08 event
 // publisher; until then writes succeed with null versions and no
 // key replay, exactly as the port contract documents.
-export function createV304aWritePorts(
-  workspaceRoot: string | undefined,
-  workspaceKey?: string,
-): WorkspaceWritePorts {
+export function createV304aWritePorts(): WorkspaceWritePorts {
   return {
-    paths: createV304aPathPort(workspaceRoot),
-    revisions: createV304aRevisionPort(workspaceRoot, workspaceKey),
+    paths: createV304aPathPort(),
+    revisions: createV304aRevisionPort(),
   };
 }

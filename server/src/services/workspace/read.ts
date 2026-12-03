@@ -124,8 +124,10 @@ export interface WorkspaceReaderDeps {
   // Stable server-side workspace key for the revision formula. When
   // omitted, the resolved workspace root path is used as the key: it
   // is stable for a deployment and never leaves the server. The
-  // workspace UUID (desain assumption A1) replaces it once V3-06
-  // wires the index; the formula itself does not change.
+  // workspace UUID (desain assumption A1) is the key once the
+  // caller resolves an identity (Fase 2, S-P0-13, AD-1112 D2: the
+  // read/write routes pass identity.workspaceId); the formula
+  // itself does not change.
   workspaceKey?: string;
   // Index version lookup, injected by V3-06. Absent means no index
   // is available and every version is null.

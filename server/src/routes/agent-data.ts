@@ -53,9 +53,11 @@ import {
   parsePutTagsBody,
 } from '../services/records/validation.js';
 import type { KeywordSearchPort } from '../services/search/port.js';
-import type { createWorkspaceReader } from '../services/workspace/read.js';
+import { createWorkspaceReader } from '../services/workspace/read.js';
+import { ensureWorkspaceRoot } from '../services/workspace/roots.js';
 import { parseBodyGuard, parseBodyGuardFields, type HeaderGuard } from '../services/workspace/write-guards.js';
 import type { WorkspaceWriteService } from '../services/workspace/write-file.js';
+import type { WorkspaceIdentity } from '../services/workspace/write-ports.js';
 import { multipartBoundary, parseMultipart } from '../services/workspace/write-media.js';
 import { contentDispositionFor } from './assets.js';
 import { parseKeywordSearchQuery, SEARCH_FUZZY_STATUS, type KeywordSearchResponseData } from './search.js';
@@ -89,7 +91,10 @@ export interface AgentDataRouteDeps {
   records: RecordsRepository;
   citations: CitationsRepository;
   search: KeywordSearchPort;
-  reader: Pick<WorkspaceReader, 'list' | 'readFile'>;
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // reader is built per request inside the token workspace's
+  // directory (agentReader below); no shared reader is kept.
+  workspaceRoot: string | undefined;
   writeService: WorkspaceWriteService;
   assets: AssetService;
   // Ownership checks for workspace resolution. Null fails closed
@@ -144,6 +149,37 @@ async function resolveAgentWorkspaceId(
     throw ApiError.notFound();
   }
   return candidate;
+}
+
+// Fase 2, S-P0-13 (AD-1112 D2): the workspace identity for one
+// agent file request. The workspace comes from the token
+// resolution above (query workspaceId, the token's single
+// workspace, or the owner's default); the user is the token
+// owner. Agent tokens carry no session, so the identity is built
+// here and passed to the reader/writer, never resolved from a
+// session principal.
+async function agentIdentity(
+  request: FastifyRequest,
+  principal: AgentPrincipal,
+  store: AuthStore | null,
+): Promise<WorkspaceIdentity> {
+  const workspaceId = await resolveAgentWorkspaceId(request, principal, store);
+  return { workspaceId, userId: principal.userId, actorId: undefined };
+}
+
+// The reader for one agent file request: built inside the token
+// workspace's directory, with the workspace UUID as the revision
+// key, exactly like the session read routes. An unset parent root
+// answers 503 (fail-closed).
+async function agentReader(
+  workspaceRoot: string | undefined,
+  identity: WorkspaceIdentity,
+): Promise<Pick<WorkspaceReader, 'list' | 'readFile'>> {
+  if (workspaceRoot === undefined || workspaceRoot === '') {
+    throw ApiError.serviceUnavailable();
+  }
+  const root = await ensureWorkspaceRoot(workspaceRoot, identity);
+  return createWorkspaceReader({ workspaceRoot: root, workspaceKey: identity.workspaceId });
 }
 
 function checkPathPrefix(principal: AgentPrincipal, path: unknown): string {
@@ -231,7 +267,9 @@ export async function registerAgentDataRoutes(
         .filter((row) => principal.workspaceIds.includes(row.id))
         .map((row) => ({ id: row.id, name: row.name }));
       const query = queryRecord(request);
-      const files = await deps.reader.list(query['path'], {
+      const identity = await agentIdentity(request, principal, deps.store);
+      const reader = await agentReader(deps.workspaceRoot, identity);
+      const files = await reader.list(query['path'], {
         cursor: query['cursor'],
         limit: query['limit'],
         includeMetadata: query['includeMetadata'],
@@ -247,7 +285,9 @@ export async function registerAgentDataRoutes(
       const principal = agentPrincipal(request);
       requireAgentScope(principal, 'notes.read');
       const path = checkPathPrefix(principal, queryRecord(request)['path']);
-      const result = await deps.reader.readFile(path, request.headers['if-none-match']);
+      const identity = await agentIdentity(request, principal, deps.store);
+      const reader = await agentReader(deps.workspaceRoot, identity);
+      const result = await reader.readFile(path, request.headers['if-none-match']);
       reply.header('Content-Type', result.contentType);
       reply.header('X-Revision', result.revision);
       reply.header('Cache-Control', 'private, no-cache');
@@ -267,6 +307,7 @@ export async function registerAgentDataRoutes(
       const principal = agentPrincipal(request);
       const input = parseFileWriteBody(request.body);
       checkPathPrefix(principal, input.path);
+      const identity = await agentIdentity(request, principal, deps.store);
       const outcome = await deps.writeService.putFile({
         rawPath: input.path,
         guard: input.guard,
@@ -276,6 +317,7 @@ export async function registerAgentDataRoutes(
             ? request.headers['idempotency-key']
             : undefined,
         principal: undefined,
+        identity,
       });
       reply.code(outcome.status);
       return successEnvelope(outcome.data);
@@ -289,6 +331,7 @@ export async function registerAgentDataRoutes(
       const principal = agentPrincipal(request);
       const input = parseFileWriteBody(request.body);
       checkPathPrefix(principal, input.path);
+      const identity = await agentIdentity(request, principal, deps.store);
       const outcome = await deps.writeService.appendFile({
         rawPath: input.path,
         guard: input.bodyGuard,
@@ -298,6 +341,7 @@ export async function registerAgentDataRoutes(
             ? request.headers['idempotency-key']
             : undefined,
         principal: undefined,
+        identity,
       });
       reply.code(outcome.status);
       return successEnvelope(outcome.data);

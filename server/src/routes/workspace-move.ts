@@ -69,6 +69,7 @@ import { buildRevision, quoteETag } from '../lib/revision.js';
 import { getPrincipal } from '../middleware/auth-hook.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { createV304aPathPort } from '../services/workspace/write-adapter.js';
+import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import {
   buildPreview,
   conflictDetails,
@@ -87,21 +88,22 @@ import {
 import type {
   IdempotencyPort,
   StoredIdempotentResponse,
-  WorkspaceIdentity,
   WorkspaceIdentityResolver,
 } from '../services/workspace/write-ports.js';
 
 export interface WorkspaceMoveRouteDeps {
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // per-workspace directory is derived per request with
+  // workspaceRootFor(parentRoot, identity); the revision key is
+  // the workspace UUID of the resolved identity.
   workspaceRoot: string | undefined;
-  // Stable server-side workspace key for the revision formula. When
-  // omitted, the resolved workspace root path is used as the key,
-  // exactly like the read side and the V3-04a revision port.
-  workspaceKey?: string;
   // Idempotency storage (PG adapter), injected by the integrator.
   // Absent means keys are shape-checked only; see the header note.
   idempotency?: IdempotencyPort;
-  // Session-to-workspace identity for idempotency scoping. Only
-  // consulted when an idempotency port is wired.
+  // Session-to-workspace identity, resolved on every request
+  // (Fase 2, S-P0-13, AD-1112 D2) before any disk access. It
+  // scopes the paths, the revision key, and the idempotency
+  // store. Absent means every move answers 503 (fail-closed).
   resolveIdentity?: WorkspaceIdentityResolver;
 }
 
@@ -595,7 +597,7 @@ export async function registerWorkspaceMoveRoutes(
   app: FastifyInstance,
   deps: WorkspaceMoveRouteDeps,
 ): Promise<void> {
-  const pathPort = createV304aPathPort(deps.workspaceRoot);
+  const pathPort = createV304aPathPort();
 
   app.post(
     MOVE_ROUTE_PATH,
@@ -623,23 +625,29 @@ export async function registerWorkspaceMoveRoutes(
         throw fieldError('expectedRevision', 'expected a string');
       }
 
-      if (deps.workspaceRoot === undefined || deps.workspaceRoot === '') {
-        throw ApiError.serviceUnavailable();
-      }
+      // Fase 2, S-P0-13 (AD-1112 D2): identity resolves before any
+      // disk access; a null identity answers the generic 404
+      // (AD-08). The same identity scopes the paths, the revision
+      // key, and the idempotency store below (no second resolution).
+      const { identity, root: workspaceRoot } = await resolveWorkspaceRoot(
+        getPrincipal(request),
+        deps.resolveIdentity,
+        deps.workspaceRoot,
+      );
       let rootReal: string;
       try {
-        rootReal = await realpath(deps.workspaceRoot);
+        rootReal = await realpath(workspaceRoot);
       } catch {
         throw ApiError.serviceUnavailable();
       }
-      const workspaceKey = deps.workspaceKey ?? rootReal;
+      const workspaceKey = identity.workspaceId;
 
       // Write-side path mapping for BOTH paths, source error first
       // (frozen V3-04a port: invalid syntax or hidden segments are
       // 400 invalid_path; symlink components are 400
       // symlink_not_allowed; an unresolvable root is 503).
-      const sourceResolved = await pathPort.resolveWritePath(rawSource);
-      const targetResolved = await pathPort.resolveWritePath(rawTarget);
+      const sourceResolved = await pathPort.resolveWritePath(rawSource, workspaceRoot);
+      const targetResolved = await pathPort.resolveWritePath(rawTarget, workspaceRoot);
       const source = sourceResolved.normalized;
       const target = targetResolved.normalized;
 
@@ -650,24 +658,13 @@ export async function registerWorkspaceMoveRoutes(
       // before the move is judged. Only successes are stored, so a
       // corrected retry after an error is always possible.
       const idempotencyKey = readIdempotencyKey(request);
-      let identity: WorkspaceIdentity | null = null;
-      if (deps.idempotency !== undefined) {
-        const principal = getPrincipal(request);
-        if (principal === undefined || deps.resolveIdentity === undefined) {
-          throw ApiError.serviceUnavailable();
-        }
-        identity = await deps.resolveIdentity(principal);
-        if (identity === null) {
-          throw ApiError.serviceUnavailable();
-        }
-      }
       const idempotencyRequest = {
         method: 'POST',
         path: MOVE_ROUTE_PATH,
         guard: expectedRevision ?? '',
         bodyHash: hashBytes(Buffer.from(stableStringify({ source, target, rewriteLinks }), 'utf8')),
       };
-      if (deps.idempotency !== undefined && idempotencyKey !== undefined && identity !== null) {
+      if (deps.idempotency !== undefined && idempotencyKey !== undefined) {
         const requestHash = hashIdempotencyRequest(idempotencyRequest);
         const lookup = await deps.idempotency.lookup({
           userId: identity.userId,
@@ -848,7 +845,7 @@ export async function registerWorkspaceMoveRoutes(
         indexHookWarning: null,
       };
 
-      if (deps.idempotency !== undefined && idempotencyKey !== undefined && identity !== null) {
+      if (deps.idempotency !== undefined && idempotencyKey !== undefined) {
         const stored: StoredIdempotentResponse = {
           status: 200,
           data: data as unknown as Record<string, unknown>,
@@ -908,21 +905,26 @@ export async function registerWorkspaceMoveRoutes(
         throw fieldError('target', 'expected a string');
       }
 
-      if (deps.workspaceRoot === undefined || deps.workspaceRoot === '') {
-        throw ApiError.serviceUnavailable();
-      }
+      // Fase 2, S-P0-13 (AD-1112 D2): identity resolves before any
+      // disk access; a null identity answers the generic 404
+      // (AD-08).
+      const { identity, root: workspaceRoot } = await resolveWorkspaceRoot(
+        getPrincipal(request),
+        deps.resolveIdentity,
+        deps.workspaceRoot,
+      );
       let rootReal: string;
       try {
-        rootReal = await realpath(deps.workspaceRoot);
+        rootReal = await realpath(workspaceRoot);
       } catch {
         throw ApiError.serviceUnavailable();
       }
-      const workspaceKey = deps.workspaceKey ?? rootReal;
+      const workspaceKey = identity.workspaceId;
 
       // Write-side path mapping for BOTH paths, source error first,
       // exactly as on the move route.
-      const sourceResolved = await pathPort.resolveWritePath(rawSource);
-      const targetResolved = await pathPort.resolveWritePath(rawTarget);
+      const sourceResolved = await pathPort.resolveWritePath(rawSource, workspaceRoot);
+      const targetResolved = await pathPort.resolveWritePath(rawTarget, workspaceRoot);
       const source = sourceResolved.normalized;
       const target = targetResolved.normalized;
 

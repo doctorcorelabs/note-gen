@@ -6,17 +6,14 @@
 // /api/workspace/move/repair-links (V3-05 part 2): file and
 // folder moves, move-validity rejections, the 412 file guard,
 // write-side path mapping, link rewriting, target parent creation,
-// idempotency replay, and repair-links preconditions. The app comes
-// from buildApp with injected
-// session/CSRF/Origin verifiers, over a real scratch directory;
-// the move routes arrive through the workspace-structure
-// registration adapter (rank 60, W4-WIRE). The two idempotency
-// tests use a standalone Fastify instance built from the same
-// frozen plugin functions, because they inject a test-only
-// in-memory idempotency store and identity resolver that
-// production wiring deliberately does not supply; registering
-// the routes a second time on the buildApp app would duplicate
-// them.
+// idempotency replay, and repair-links preconditions. The app is a
+// standalone Fastify instance built from the same frozen plugin
+// functions buildApp uses, registering the read routes (the tests
+// verify the read side agrees on revisions) and the move routes
+// with the test doubles and the fake identity resolver (Fase 2,
+// S-P0-13: buildApp file routes now require a database-backed
+// identity resolver). The idempotency tests inject a test-only
+// in-memory idempotency store on top of the same app.
 //
 // Expectations mirror the R1 client conformance suite
 // (tests/workspace-client/move.test.mjs): affectedCount counts the
@@ -28,8 +25,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import type { ServerConfig } from '../src/config.js';
 import { buildRevision } from '../src/lib/revision.js';
 import {
   defaultVerifyOrigin,
@@ -40,7 +35,9 @@ import {
 } from '../src/middleware/auth-hook.js';
 import { registerErrorHandling } from '../src/plugins/error-handler.js';
 import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
+import { registerWorkspaceReadRoutes } from '../src/routes/workspace-read.js';
 import { registerWorkspaceMoveRoutes } from '../src/routes/workspace-move.js';
+import { createTestPorts, TEST_USER_ID, TEST_WORKSPACE_ID } from './helpers/workspace-test-ports.js';
 import type {
   IdempotencyLookupInput,
   IdempotencyLookupResult,
@@ -57,37 +54,6 @@ const AUTH_HEADERS = {
   'x-csrf-token': 'good-csrf',
 } as const;
 
-function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  return {
-    host: '127.0.0.1',
-    port: 3001,
-    databaseUrl: 'postgres://placeholder/placeholder',
-    workspaceRoot: '/tmp',
-    nodeEnv: 'development',
-    logLevel: 'silent',
-    checkTimeoutMs: 2000,
-    overallTimeoutMs: 5000,
-    warnings: [],
-    registrationMode: 'closed',
-    publicBaseUrl: TEST_ORIGIN,
-    trustProxy: false,
-    cookieSecure: true,
-    cfAccessEnabled: false,
-    cfAccessTeamDomain: undefined,
-    cfAccessAud: undefined,
-    cfAccessServiceAud: undefined,
-    cfAccessJwksCacheTtlSeconds: 3600,
-    jwtAudience: undefined,
-    authSecretConfigured: false,
-    authSecretLengthOk: false,
-    encryptionKeyConfigured: false,
-    setupTokenConfigured: false,
-    setupTokenLengthOk: false,
-    maxBodyBytes: 1048576,
-    ...overrides,
-  };
-}
-
 const verifySession: VerifySessionFn = async ({ sessionId }) => {
   if (sessionId !== 'valid') {
     return null;
@@ -98,35 +64,25 @@ const verifySession: VerifySessionFn = async ({ sessionId }) => {
 
 interface Fixture {
   app: FastifyInstance;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): dir is the resolved
+  // identity's directory, where tests seed files and verify
+  // on-disk state; parentDir is the mkdtemp parent, removed in
+  // afterEach.
   dir: string;
-  rootReal: string;
+  parentDir: string;
 }
 
 let fixture: Fixture | undefined;
 
-async function setup(): Promise<Fixture> {
-  const dir = await mkdtemp(join(tmpdir(), 'v3b-05b-move-'));
-  const rootReal = await realpath(dir);
-  const app = await buildApp({
-    config: testConfig({ workspaceRoot: dir }),
-    pool: null,
-    version: 'test',
-    verifySession,
-    verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
-    verifyOrigin: defaultVerifyOrigin,
-  });
-  fixture = { app, dir, rootReal };
-  return fixture;
-}
-
-// Standalone app for the idempotency tests: the same frozen
-// plugins buildApp uses, plus the move registrar with the
-// test-only in-memory idempotency store and identity resolver.
-// Production wiring passes neither dep, so these tests cannot
-// run against buildApp without duplicating the routes.
-async function setupIdempotent(): Promise<Fixture> {
-  const dir = await mkdtemp(join(tmpdir(), 'v3b-05b-move-'));
-  const rootReal = await realpath(dir);
+// Standalone app: the same frozen plugins buildApp uses, plus the
+// read routes and the move registrar with the test doubles and the
+// fake identity resolver. The idempotency tests add a test-only
+// in-memory idempotency store on top.
+async function buildMoveTestApp(
+  parentDir: string,
+  idempotency?: IdempotencyPort,
+): Promise<FastifyInstance> {
+  const bundle = createTestPorts(parentDir);
   const app = Fastify({
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -140,17 +96,32 @@ async function setupIdempotent(): Promise<Fixture> {
     verifyOrigin: defaultVerifyOrigin,
     canonicalOrigin: TEST_ORIGIN,
   });
+  await registerWorkspaceReadRoutes(app, {
+    workspaceRoot: parentDir,
+    resolveIdentity: bundle.resolveIdentity,
+  });
   await registerWorkspaceMoveRoutes(app, {
-    workspaceRoot: dir,
-    idempotency: createMemoryIdempotencyStore(),
-    resolveIdentity: async (principal) => ({
-      workspaceId: 'ws-1',
-      userId: principal.userId,
-      actorId: undefined,
-    }),
+    workspaceRoot: parentDir,
+    ...(idempotency === undefined ? {} : { idempotency }),
+    resolveIdentity: bundle.resolveIdentity,
   });
   await app.ready();
-  fixture = { app, dir, rootReal };
+  return app;
+}
+
+async function setup(): Promise<Fixture> {
+  const parentDir = await mkdtemp(join(tmpdir(), 'v3b-05b-move-'));
+  const dir = join(parentDir, TEST_USER_ID, TEST_WORKSPACE_ID);
+  const app = await buildMoveTestApp(parentDir);
+  fixture = { app, dir, parentDir };
+  return fixture;
+}
+
+async function setupIdempotent(): Promise<Fixture> {
+  const parentDir = await mkdtemp(join(tmpdir(), 'v3b-05b-move-'));
+  const dir = join(parentDir, TEST_USER_ID, TEST_WORKSPACE_ID);
+  const app = await buildMoveTestApp(parentDir, createMemoryIdempotencyStore());
+  fixture = { app, dir, parentDir };
   return fixture;
 }
 
@@ -161,7 +132,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (fixture !== undefined) {
     await fixture.app.close();
-    await rm(fixture.dir, { recursive: true, force: true });
+    await rm(fixture.parentDir, { recursive: true, force: true });
     fixture = undefined;
   }
 });
@@ -220,16 +191,18 @@ function errorOf(res: { statusCode: number; json: () => unknown }, status: numbe
   return body.error.details;
 }
 
-function revisionOf(rootReal: string, path: string, content: Buffer | string): string {
+// Fase 2, S-P0-13 (AD-1112): the revision key is the workspace
+// UUID of the resolved identity.
+function revisionOf(path: string, content: Buffer | string): string {
   const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  return buildRevision(rootReal, path, bytes);
+  return buildRevision(TEST_WORKSPACE_ID, path, bytes);
 }
 
 describe('POST /api/workspace/move', () => {
   it('moves a file and changes its revision', async () => {
-    const { app, dir, rootReal } = await setup();
+    const { app, dir } = await setup();
     await seed(dir, 'move/old.md', 'moved content');
-    const oldRevision = revisionOf(rootReal, 'move/old.md', 'moved content');
+    const oldRevision = revisionOf('move/old.md', 'moved content');
     const res = await move(app, { source: 'move/old.md', target: 'move/new.md' });
     expect(res.statusCode).toBe(200);
     const data = dataOf(res);
@@ -238,7 +211,7 @@ describe('POST /api/workspace/move', () => {
     expect(data['kind']).toBe('file');
     expect(data['rewriteLinks']).toBe(true);
     expect(data['rewriteStatus']).toBe('complete');
-    expect(data['revision']).toBe(revisionOf(rootReal, 'move/new.md', 'moved content'));
+    expect(data['revision']).toBe(revisionOf('move/new.md', 'moved content'));
     expect(data['revision']).not.toBe(oldRevision);
     expect(data['rewrittenFiles']).toEqual([]);
     expect(data['skipped']).toEqual([]);
@@ -308,11 +281,11 @@ describe('POST /api/workspace/move', () => {
   });
 
   it('answers 412 for a stale guard and moves nothing', async () => {
-    const { app, dir, rootReal } = await setup();
+    const { app, dir } = await setup();
     await seed(dir, 'move/stale.md', 'v1');
-    const staleRevision = revisionOf(rootReal, 'move/stale.md', 'v1');
+    const staleRevision = revisionOf('move/stale.md', 'v1');
     await writeFile(join(dir, 'move/stale.md'), 'v2');
-    const currentRevision = revisionOf(rootReal, 'move/stale.md', 'v2');
+    const currentRevision = revisionOf('move/stale.md', 'v2');
     const res = await move(app, {
       source: 'move/stale.md',
       target: 'move/stale-new.md',
@@ -326,12 +299,12 @@ describe('POST /api/workspace/move', () => {
   });
 
   it('accepts a move with the correct guard', async () => {
-    const { app, dir, rootReal } = await setup();
+    const { app, dir } = await setup();
     await seed(dir, 'move/guarded.md', 'g');
     const res = await move(app, {
       source: 'move/guarded.md',
       target: 'move/guarded-new.md',
-      expectedRevision: revisionOf(rootReal, 'move/guarded.md', 'g'),
+      expectedRevision: revisionOf('move/guarded.md', 'g'),
     });
     expect(res.statusCode).toBe(200);
   });
@@ -539,7 +512,7 @@ describe('POST /api/workspace/move', () => {
 
 describe('POST /api/workspace/move/repair-links', () => {
   it('rewrites after a move with rewriteLinks false, and a second run is empty', async () => {
-    const { app, dir, rootReal } = await setup();
+    const { app, dir } = await setup();
     await seed(dir, 'repair/old/doc.md', '# Doc\n');
     await seed(dir, 'repair/index.md', 'See [Doc](old/doc.md).\n');
     const moved = await move(app, {
@@ -558,7 +531,7 @@ describe('POST /api/workspace/move/repair-links', () => {
     expect(data['kind']).toBe('file');
     expect(data['rewriteLinks']).toBe(true);
     expect(data['rewriteStatus']).toBe('complete');
-    expect(data['revision']).toBe(revisionOf(rootReal, 'repair/new/doc.md', '# Doc\n'));
+    expect(data['revision']).toBe(revisionOf('repair/new/doc.md', '# Doc\n'));
     expect(data['affectedCount']).toBe(0);
     expect(data['indexHookWarning']).toBe(null);
     const rewritten = data['rewrittenFiles'] as Array<Record<string, unknown>>;

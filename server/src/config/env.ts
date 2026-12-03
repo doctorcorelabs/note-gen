@@ -44,12 +44,21 @@ export interface ServerConfig {
   host: string;
   port: number;
   databaseUrl: string | undefined;
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root,
+  // holding one subdirectory per workspace
+  // (`<root>/<userId>/<workspaceId>/`, desain-auth 9.3). No file
+  // route operates on this directory directly; each request
+  // derives its workspace directory from the resolved identity
+  // (services/workspace/roots.ts).
   workspaceRoot: string | undefined;
   // Optional deployment roots (W4-WIRE). assetRoot is the
   // dedicated asset store root OUTSIDE the workspace tree
   // (desain V1-14: assets must never live under the workspace
   // root); trashRoot overrides the sibling trash default
-  // (desain-workspace-api.md section 5.1). Both are optional so
+  // (desain-workspace-api.md section 5.1). Fase 2, S-P0-13/14
+  // (AD-1112 D3): trashRoot is the PARENT trash root, holding
+  // one subdirectory per workspace
+  // (`<trashRoot>/<userId>/<workspaceId>/`). Both are optional so
   // existing config literals keep compiling: when unset, the
   // owning routes fail closed per request (assets) or fall back
   // to the derived default (trash). No silent derivation from

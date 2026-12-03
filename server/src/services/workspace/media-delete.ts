@@ -370,12 +370,19 @@ function wrongKindError(expectedKind: DeleteEntryKind): ApiError {
 // socket, device) answer 404: they are not workspace entries. No
 // guard is evaluated: delete has no If-Match rule in 2.8 or in
 // kontrak 3.1, and no 428/412 code applies here.
+//
+// Fase 2, S-P0-13 (AD-1112 D1/D2): the workspace root and the
+// revision key are supplied per call by the caller, which resolved
+// the identity (workspaceRootFor + identity.workspaceId). The
+// ports hold neither.
 export async function inspectMediaDeleteTarget(
   ports: MediaDeletePorts,
   rawPath: unknown,
   expectedKind: DeleteEntryKind,
+  workspaceRoot: string,
+  workspaceKey: string,
 ): Promise<MediaDeletePlan> {
-  const resolved = await ports.paths.resolveWritePath(rawPath);
+  const resolved = await ports.paths.resolveWritePath(rawPath, workspaceRoot);
 
   let info;
   try {
@@ -433,7 +440,7 @@ export async function inspectMediaDeleteTarget(
     kind: 'file',
     size: info.size,
     modifiedAt: info.mtime.toISOString(),
-    revision: ports.revisions.compute(resolved.normalized, bytes),
+    revision: ports.revisions.compute(resolved.normalized, bytes, workspaceKey),
     contentHash: contentHash(bytes),
     media: classifyMediaPath(resolved.normalized, bytes),
     mediaUrl: mediaUrlFor(resolved.normalized),

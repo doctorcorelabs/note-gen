@@ -26,11 +26,27 @@
 // the read service.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { getPrincipal } from '../middleware/auth-hook.js';
 import { quoteETag } from '../lib/revision.js';
-import { successEnvelope } from '../plugins/envelope.js';
-import { createWorkspaceReader, type WorkspaceReaderDeps } from '../services/workspace/read.js';
+import { ApiError, successEnvelope } from '../plugins/envelope.js';
+import { createWorkspaceReader } from '../services/workspace/read.js';
+import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
+import type { WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
 
-export type WorkspaceReadRouteDeps = WorkspaceReaderDeps;
+export interface WorkspaceReadRouteDeps {
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // per-workspace directory is derived per request with
+  // workspaceRootFor(parentRoot, identity); the reader never sees
+  // the parent itself.
+  workspaceRoot: string | undefined;
+  // Fase 2, S-P0-13 (AD-1112 D2): the session-to-workspace
+  // identity resolver. Absent means every read answers 503
+  // (fail-closed: no read may fall back to the parent root).
+  resolveIdentity?: WorkspaceIdentityResolver;
+  // Index version lookup, injected by V3-06. Absent means no index
+  // is available and every version is null.
+  resolveVersion?: (path: string) => Promise<number | null>;
+}
 
 function queryRecord(request: FastifyRequest): Record<string, unknown> {
   const query = request.query as unknown;
@@ -65,12 +81,29 @@ export async function registerWorkspaceReadRoutes(
   app: FastifyInstance,
   deps: WorkspaceReadRouteDeps,
 ): Promise<void> {
-  const reader = createWorkspaceReader(deps);
+  // Fase 2, S-P0-13 (AD-1112 D2): the reader is built per request
+  // inside the resolved identity's directory, with the workspace
+  // UUID as the revision key. Identity resolves before any disk
+  // access; a null identity answers the generic 404 (AD-08), an
+  // unwired resolver or an unset parent root answers 503.
+  async function readerFor(request: FastifyRequest) {
+    const { identity, root } = await resolveWorkspaceRoot(
+      getPrincipal(request),
+      deps.resolveIdentity,
+      deps.workspaceRoot,
+    );
+    return createWorkspaceReader({
+      workspaceRoot: root,
+      workspaceKey: identity.workspaceId,
+      resolveVersion: deps.resolveVersion,
+    });
+  }
 
   app.get(
     '/api/workspace/list',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.list(query['path'], {
         cursor: query['cursor'],
@@ -89,6 +122,7 @@ export async function registerWorkspaceReadRoutes(
     url: '/api/workspace/file',
     config: { requiresAuth: true },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
+      const reader = await readerFor(request);
       const query = queryRecord(request);
       if (request.method === 'HEAD') {
         const head = await reader.headFile(query['path']);
@@ -110,6 +144,7 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/scan',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.scan(query['folder'], {
         cursor: query['cursor'],
@@ -124,6 +159,7 @@ export async function registerWorkspaceReadRoutes(
     '/api/workspace/stat',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      const reader = await readerFor(request);
       const query = queryRecord(request);
       const result = await reader.stat(query['path']);
       if (result.entry.isFile && result.revision !== null && result.modifiedAt !== null) {

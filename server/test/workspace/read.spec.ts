@@ -4,52 +4,59 @@
 
 // HTTP tests for the workspace read routes (owner V3-04a): list,
 // file, HEAD, scan, and stat over a real scratch directory, through
-// buildApp with an injected session verifier. The session stub
-// accepts only the cookie value "valid"; anything else exercises the
-// frozen deny-by-default hook.
+// a per-route read app with an injected session verifier (Fase 2,
+// S-P0-13: buildApp file routes now require a database-backed
+// identity resolver). The session stub accepts only the cookie
+// value "valid"; anything else exercises the frozen
+// deny-by-default hook.
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../../src/app.js';
-import type { ServerConfig } from '../../src/config.js';
-import type { SessionPrincipal, VerifySessionFn } from '../../src/middleware/auth-hook.js';
 import { buildRevision } from '../../src/lib/revision.js';
+import {
+  defaultVerifyOrigin,
+  readCsrfTokenHeader,
+  registerAuthHooks,
+  type SessionPrincipal,
+  type VerifySessionFn,
+} from '../../src/middleware/auth-hook.js';
+import { registerErrorHandling } from '../../src/plugins/error-handler.js';
+import { registerRequestId, requestIdFromHeaders } from '../../src/plugins/request-id.js';
+import { registerWorkspaceReadRoutes } from '../../src/routes/workspace-read.js';
+import { createTestPorts, TEST_USER_ID, TEST_WORKSPACE_ID } from '../helpers/workspace-test-ports.js';
 
 const VALID_COOKIE = 'notegen_session=valid';
 
-function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  return {
-    host: '127.0.0.1',
-    port: 3001,
-    databaseUrl: 'postgres://placeholder/placeholder',
-    workspaceRoot: '/tmp',
-    nodeEnv: 'development',
-    logLevel: 'silent',
-    checkTimeoutMs: 2000,
-    overallTimeoutMs: 5000,
-    warnings: [],
-    registrationMode: 'closed',
-    publicBaseUrl: undefined,
-    trustProxy: false,
-    cookieSecure: true,
-    cfAccessEnabled: false,
-    cfAccessTeamDomain: undefined,
-    cfAccessAud: undefined,
-    cfAccessServiceAud: undefined,
-    cfAccessJwksCacheTtlSeconds: 3600,
-    jwtAudience: undefined,
-    authSecretConfigured: false,
-    authSecretLengthOk: false,
-    encryptionKeyConfigured: false,
-    setupTokenConfigured: false,
-    setupTokenLengthOk: false,
-    maxBodyBytes: 1048576,
-    ...overrides,
-  };
+// Fase 2, S-P0-13 (AD-1112 D2): the read routes resolve the
+// identity per request through the fake resolver and serve from
+// that identity's directory under the parent root.
+async function buildReadTestApp(
+  workspaceRoot: string | undefined,
+  sessionVerifier?: VerifySessionFn,
+): Promise<FastifyInstance> {
+  const bundle = workspaceRoot === undefined ? undefined : createTestPorts(workspaceRoot);
+  const app = Fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: (request) => requestIdFromHeaders(request.headers),
+  });
+  registerRequestId(app);
+  registerErrorHandling(app, { version: 'test' });
+  registerAuthHooks(app, {
+    ...(sessionVerifier === undefined ? {} : { verifySession: sessionVerifier }),
+    verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
+    verifyOrigin: defaultVerifyOrigin,
+  });
+  await registerWorkspaceReadRoutes(app, {
+    workspaceRoot,
+    ...(bundle === undefined ? {} : { resolveIdentity: bundle.resolveIdentity }),
+  });
+  await app.ready();
+  return app;
 }
 
 const verifySession: VerifySessionFn = async ({ sessionId }) => {
@@ -83,38 +90,33 @@ function expectError(res: { statusCode: number; body: string }, status: number, 
 
 describe('workspace read routes', () => {
   let dir: string;
-  let rootReal: string;
+  let wsDir: string;
   let app: FastifyInstance;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'v3-04a-ws-'));
-    rootReal = await realpath(dir);
-    await mkdir(join(dir, 'sort', 'afolder'), { recursive: true });
-    await mkdir(join(dir, 'sort', 'zfolder'), { recursive: true });
-    await writeFile(join(dir, 'sort', 'zebra.md'), 'z');
-    await writeFile(join(dir, 'sort', 'apple.md'), 'a');
-    await writeFile(join(dir, 'read.md'), 'line one\nline two\n');
-    await writeFile(join(dir, 'notes.txt'), 'plain');
-    await writeFile(join(dir, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]));
-    await writeFile(join(dir, 'bad-utf8.md'), Buffer.from([0x41, 0xff, 0xfe, 0x42]));
-    await mkdir(join(dir, 'vault', 'sub'), { recursive: true });
-    await writeFile(join(dir, 'vault', 'b.md'), 'b');
-    await writeFile(join(dir, 'vault', 'sub', 'a.md'), 'a');
-    await writeFile(join(dir, 'vault', 'sub', 'note.txt'), 't');
-    await writeFile(join(dir, 'vault', 'UPPER.MD'), 'u');
-    await writeFile(join(dir, 'vault', 'doc.markdown'), 'm');
-    await mkdir(join(dir, '.secret'), { recursive: true });
-    await writeFile(join(dir, '.secret', 'h.md'), 'secret');
-    await mkdir(join(dir, 'pages'), { recursive: true });
+    wsDir = join(dir, TEST_USER_ID, TEST_WORKSPACE_ID);
+    await mkdir(join(wsDir, 'sort', 'afolder'), { recursive: true });
+    await mkdir(join(wsDir, 'sort', 'zfolder'), { recursive: true });
+    await writeFile(join(wsDir, 'sort', 'zebra.md'), 'z');
+    await writeFile(join(wsDir, 'sort', 'apple.md'), 'a');
+    await writeFile(join(wsDir, 'read.md'), 'line one\nline two\n');
+    await writeFile(join(wsDir, 'notes.txt'), 'plain');
+    await writeFile(join(wsDir, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]));
+    await writeFile(join(wsDir, 'bad-utf8.md'), Buffer.from([0x41, 0xff, 0xfe, 0x42]));
+    await mkdir(join(wsDir, 'vault', 'sub'), { recursive: true });
+    await writeFile(join(wsDir, 'vault', 'b.md'), 'b');
+    await writeFile(join(wsDir, 'vault', 'sub', 'a.md'), 'a');
+    await writeFile(join(wsDir, 'vault', 'sub', 'note.txt'), 't');
+    await writeFile(join(wsDir, 'vault', 'UPPER.MD'), 'u');
+    await writeFile(join(wsDir, 'vault', 'doc.markdown'), 'm');
+    await mkdir(join(wsDir, '.secret'), { recursive: true });
+    await writeFile(join(wsDir, '.secret', 'h.md'), 'secret');
+    await mkdir(join(wsDir, 'pages'), { recursive: true });
     for (let i = 0; i < 5; i += 1) {
-      await writeFile(join(dir, 'pages', `p${i}.md`), `p${i}`);
+      await writeFile(join(wsDir, 'pages', `p${i}.md`), `p${i}`);
     }
-    app = await buildApp({
-      config: testConfig({ workspaceRoot: dir }),
-      pool: null,
-      version: 'test',
-      verifySession,
-    });
+    app = await buildReadTestApp(dir, verifySession);
   });
 
   afterEach(async () => {
@@ -122,10 +124,12 @@ describe('workspace read routes', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  // Fase 2, S-P0-13 (AD-1112): the revision key is the workspace
+  // UUID of the resolved identity.
   function expectedRevision(path: string, content: Buffer | string): string {
     const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
     const parts = [
-      Buffer.from(rootReal, 'utf8'),
+      Buffer.from(TEST_WORKSPACE_ID, 'utf8'),
       Buffer.from([0]),
       Buffer.from(path, 'utf8'),
       Buffer.from([0]),
@@ -149,7 +153,7 @@ describe('workspace read routes', () => {
     expect(res.headers['x-version']).toBeUndefined();
     expect(res.headers['last-modified']).toBeDefined();
     expect(res.headers['cache-control']).toBe('private, no-cache');
-    expect(revision).toBe(buildRevision(rootReal, 'read.md', 'line one\nline two\n'));
+    expect(revision).toBe(buildRevision(TEST_WORKSPACE_ID, 'read.md', 'line one\nline two\n'));
   });
 
   it('GET .txt returns text/plain', async () => {
@@ -214,7 +218,7 @@ describe('workspace read routes', () => {
   });
 
   it('GET extensionless text returns 200 with revision headers (N-02)', async () => {
-    await writeFile(join(dir, 'plainnote'), 'hello noext\n');
+    await writeFile(join(wsDir, 'plainnote'), 'hello noext\n');
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'plainnote' })}`,
@@ -229,8 +233,8 @@ describe('workspace read routes', () => {
   });
 
   it('GET extensionless in a dotted folder returns 200 (N-02)', async () => {
-    await mkdir(join(dir, 'dot.folder'), { recursive: true });
-    await writeFile(join(dir, 'dot.folder', 'innernote'), 'inner');
+    await mkdir(join(wsDir, 'dot.folder'), { recursive: true });
+    await writeFile(join(wsDir, 'dot.folder', 'innernote'), 'inner');
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'dot.folder/innernote' })}`,
@@ -242,7 +246,7 @@ describe('workspace read routes', () => {
 
   it('GET extensionless binary (NUL) returns 422 without revision (N-02)', async () => {
     const bytes = Buffer.from([0x41, 0x00, 0x42]);
-    await writeFile(join(dir, 'binnote'), bytes);
+    await writeFile(join(wsDir, 'binnote'), bytes);
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'binnote' })}`,
@@ -260,7 +264,7 @@ describe('workspace read routes', () => {
   });
 
   it('GET extensionless invalid UTF-8 returns 422 (N-02)', async () => {
-    await writeFile(join(dir, 'badnote'), Buffer.from([0x41, 0xff, 0xfe, 0x42]));
+    await writeFile(join(wsDir, 'badnote'), Buffer.from([0x41, 0xff, 0xfe, 0x42]));
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'badnote' })}`,
@@ -270,7 +274,7 @@ describe('workspace read routes', () => {
   });
 
   it('GET unknown dotted extension still returns 415 (N-02)', async () => {
-    await writeFile(join(dir, 'weird.xyz'), 'x');
+    await writeFile(join(wsDir, 'weird.xyz'), 'x');
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'weird.xyz' })}`,
@@ -381,7 +385,7 @@ describe('workspace read routes', () => {
   });
 
   it('stat answers 200 with a revision for binary files', async () => {
-    const bytes = await readFile(join(dir, 'pic.png'));
+    const bytes = await readFile(join(wsDir, 'pic.png'));
     const res = await app.inject({
       method: 'GET',
       url: `/api/workspace/stat${q({ path: 'pic.png' })}`,
@@ -914,7 +918,7 @@ describe('workspace read routes', () => {
   });
 
   it('reads never mutate disk', async () => {
-    const before = await readFile(join(dir, 'read.md'), 'utf8');
+    const before = await readFile(join(wsDir, 'read.md'), 'utf8');
     await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'read.md' })}`,
@@ -935,13 +939,13 @@ describe('workspace read routes', () => {
       url: `/api/workspace/stat${q({ path: 'read.md' })}`,
       headers: { cookie: VALID_COOKIE },
     });
-    expect(await readFile(join(dir, 'read.md'), 'utf8')).toBe(before);
+    expect(await readFile(join(wsDir, 'read.md'), 'utf8')).toBe(before);
   });
 
   it('symlink reads return 404 and list/scan skip symlinks silently', async () => {
-    await writeFile(join(dir, 'target.md'), 'real');
-    await symlink(join(dir, 'target.md'), join(dir, 'link.md'));
-    await symlink(join(dir, 'vault'), join(dir, 'vault-link'));
+    await writeFile(join(wsDir, 'target.md'), 'real');
+    await symlink(join(wsDir, 'target.md'), join(wsDir, 'link.md'));
+    await symlink(join(wsDir, 'vault'), join(wsDir, 'vault-link'));
     const get = await app.inject({
       method: 'GET',
       url: `/api/workspace/file${q({ path: 'link.md' })}`,
@@ -999,11 +1003,7 @@ describe('workspace read routes without an injected verifier', () => {
   it('deny by default with 401', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'v3-04a-deny-'));
     try {
-      const app = await buildApp({
-        config: testConfig({ workspaceRoot: dir }),
-        pool: null,
-        version: 'test',
-      });
+      const app = await buildReadTestApp(dir);
       try {
         const res = await app.inject({
           method: 'GET',
@@ -1022,12 +1022,7 @@ describe('workspace read routes without an injected verifier', () => {
 
 describe('workspace read routes with an unconfigured workspace', () => {
   it('answer 503 service_unavailable', async () => {
-    const app = await buildApp({
-      config: testConfig({ workspaceRoot: undefined }),
-      pool: null,
-      version: 'test',
-      verifySession,
-    });
+    const app = await buildReadTestApp(undefined, verifySession);
     try {
       const res = await app.inject({
         method: 'GET',
@@ -1052,12 +1047,7 @@ describe('workspace read routes with an unconfigured workspace', () => {
     try {
       const fileRoot = join(dir, 'not-a-dir');
       await writeFile(fileRoot, 'x');
-      const app = await buildApp({
-        config: testConfig({ workspaceRoot: fileRoot }),
-        pool: null,
-        version: 'test',
-        verifySession,
-      });
+      const app = await buildReadTestApp(fileRoot, verifySession);
       try {
         const res = await app.inject({
           method: 'GET',

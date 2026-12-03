@@ -66,6 +66,7 @@
 import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { getPrincipal } from '../middleware/auth-hook.js';
 import {
   InvalidWorkspacePathError,
   WorkspaceRootUnavailableError,
@@ -75,10 +76,19 @@ import {
 } from '../lib/paths.js';
 import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import type { WorkspaceEntry } from '../services/workspace/read.js';
+import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import { fieldError, rejectUnknownFields } from '../services/workspace/write-guards.js';
+import type { WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
 
 export interface WorkspaceMkdirRouteDeps {
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // per-workspace directory is derived per request with
+  // workspaceRootFor(parentRoot, identity).
   workspaceRoot: string | undefined;
+  // Fase 2, S-P0-13 (AD-1112 D2): the session-to-workspace
+  // identity resolver. Absent means every mkdir answers 503
+  // (fail-closed: no write may fall back to the parent root).
+  resolveIdentity?: WorkspaceIdentityResolver;
 }
 
 // Desain section 1.7: JSON bodies for mkdir, move, restore, and
@@ -169,6 +179,15 @@ export async function registerWorkspaceMkdirRoutes(
     '/api/workspace/mkdir',
     { config: { requiresAuth: true }, bodyLimit: MKDIR_BODY_LIMIT_BYTES },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      // Fase 2, S-P0-13 (AD-1112 D2): identity resolves before any
+      // disk access; a null identity answers the generic 404
+      // (AD-08), an unwired resolver or an unset parent root
+      // answers 503.
+      const { root: workspaceRoot } = await resolveWorkspaceRoot(
+        getPrincipal(request),
+        deps.resolveIdentity,
+        deps.workspaceRoot,
+      );
       const body = requireMkdirBody(request.body);
       rejectUnknownFields(body, ['path']);
       const rawPath = body['path'];
@@ -193,12 +212,9 @@ export async function registerWorkspaceMkdirRoutes(
         throw ApiError.invalidPath();
       }
 
-      if (deps.workspaceRoot === undefined || deps.workspaceRoot === '') {
-        throw ApiError.serviceUnavailable();
-      }
       let fsPath: string;
       try {
-        fsPath = await assertNoSymlinkComponents(deps.workspaceRoot, validated);
+        fsPath = await assertNoSymlinkComponents(workspaceRoot, validated);
       } catch (error) {
         if (error instanceof WorkspaceSymlinkError) {
           throw symlinkNotAllowed();

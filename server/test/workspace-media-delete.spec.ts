@@ -87,7 +87,7 @@ async function seed(relPath: string, content: Buffer | string): Promise<void> {
 async function setupPorts(): Promise<{ root: string; ports: MediaDeletePorts }> {
   const dir = await mkdtemp(join(tmpdir(), 'notegen-media-delete-'));
   root = dir;
-  ports = createV304aWritePorts(dir, TEST_WORKSPACE_KEY);
+  ports = createV304aWritePorts();
   return { root: dir, ports };
 }
 
@@ -116,7 +116,7 @@ async function setupHarness(): Promise<{ root: string; app: FastifyInstance }> {
     async (request: FastifyRequest) => {
       const query = request.query as Record<string, unknown>;
       rejectPermanentDeleteQuery(query['permanent']);
-      const plan = await inspectMediaDeleteTarget(harnessPorts, query['path'], 'file');
+      const plan = await inspectMediaDeleteTarget(harnessPorts, query['path'], 'file', dir, TEST_WORKSPACE_KEY);
       return successEnvelope({
         path: plan.path,
         kind: plan.kind,
@@ -169,7 +169,7 @@ describe('inspectMediaDeleteTarget: media file happy path', () => {
   it('plans a PNG delete with the binary revision, classification, and media URL', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/pic.png', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.path).toBe('assets/pic.png');
     expect(plan.kind).toBe('file');
     expect(plan.size).toBe(PNG_BYTES.length);
@@ -193,7 +193,7 @@ describe('inspectMediaDeleteTarget: media file happy path', () => {
   it('classifies SVG as attachment + octet-stream, never inline', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/draw.svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'));
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/draw.svg', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/draw.svg', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('media');
     expect(plan.media?.detectedType).toBe('svg');
     expect(plan.media?.mimeType).toBe('application/octet-stream');
@@ -203,7 +203,7 @@ describe('inspectMediaDeleteTarget: media file happy path', () => {
   it('encodes media URL segments for names with spaces', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/my pic.png', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/my pic.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/my pic.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.mediaUrl).toBe('/api/workspace/media/assets/my%20pic.png');
   });
 });
@@ -212,7 +212,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('does not reject a Markdown file: it classifies as text and stays deletable', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('notes/one.md', '# hello\n');
-    const plan = await inspectMediaDeleteTarget(testPorts, 'notes/one.md', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'notes/one.md', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.kind).toBe('file');
     expect(plan.media?.kind).toBe('text');
     expect(plan.media?.mimeType).toBe('text/markdown');
@@ -224,7 +224,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('does not reject an unknown extension', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('data/blob.xyz', Buffer.from([0x01, 0x02, 0x03, 0x04]));
-    const plan = await inspectMediaDeleteTarget(testPorts, 'data/blob.xyz', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'data/blob.xyz', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('other');
     expect(plan.media?.detectedType).toBe('unknown');
     expect(plan.media?.mimeType).toBe('application/octet-stream');
@@ -233,7 +233,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('does not reject a magic mismatch: bytes win for classification, delete still proceeds', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/wrong.png', JPEG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/wrong.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/wrong.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('media');
     expect(plan.media?.extension).toBe('.png');
     expect(plan.media?.detectedType).toBe('jpeg');
@@ -243,7 +243,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('does not trust the extension when bytes match no signature: octet-stream, still deletable', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/broken.png', Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]));
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/broken.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/broken.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('media');
     expect(plan.media?.detectedType).toBe('unknown');
     expect(plan.media?.mimeType).toBe('application/octet-stream');
@@ -253,7 +253,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('does not reject an HTML file: it classifies as other with octet-stream serving facts', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/page.html', '<!doctype html><html></html>');
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/page.html', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/page.html', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('other');
     expect(plan.media?.detectedType).toBe('html');
     expect(plan.media?.mimeType).toBe('application/octet-stream');
@@ -263,7 +263,7 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
   it('serves an SVG extension as octet-stream even when the bytes are a PNG', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/fake.svg', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/fake.svg', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/fake.svg', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(plan.media?.kind).toBe('media');
     expect(plan.media?.detectedType).toBe('png');
     expect(plan.media?.mimeType).toBe('application/octet-stream');
@@ -292,29 +292,29 @@ describe('inspectMediaDeleteTarget: no media-kind rejection', () => {
 describe('inspectMediaDeleteTarget: errors', () => {
   it('answers 404 for a missing file', async () => {
     const { ports: testPorts } = await setupPorts();
-    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/gone.png', 'file'), 404, 'not_found');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/gone.png', 'file', root as string, TEST_WORKSPACE_KEY), 404, 'not_found');
   });
 
   it('answers 400 for traversal, absolute, backslash, empty, and root paths', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/pic.png', PNG_BYTES);
     for (const bad of ['../secret.png', 'assets/../secret.png', '/etc/passwd', 'C:\\pic.png', 'assets\\pic.png', '', 'assets//pic.png', 'assets/pic.png/']) {
-      await expectApiError(inspectMediaDeleteTarget(testPorts, bad, 'file'), 400, 'invalid_path');
+      await expectApiError(inspectMediaDeleteTarget(testPorts, bad, 'file', root as string, TEST_WORKSPACE_KEY), 400, 'invalid_path');
     }
   });
 
   it('answers 400 for non-string paths', async () => {
     const { ports: testPorts } = await setupPorts();
-    await expectApiError(inspectMediaDeleteTarget(testPorts, 42, 'file'), 400, 'invalid_path');
-    await expectApiError(inspectMediaDeleteTarget(testPorts, null, 'file'), 400, 'invalid_path');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, 42, 'file', root as string, TEST_WORKSPACE_KEY), 400, 'invalid_path');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, null, 'file', root as string, TEST_WORKSPACE_KEY), 400, 'invalid_path');
   });
 
   it('answers 400 for hidden paths (write semantics)', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('.hidden.png', PNG_BYTES);
     await seed('.git/config.png', PNG_BYTES);
-    await expectApiError(inspectMediaDeleteTarget(testPorts, '.hidden.png', 'file'), 400, 'invalid_path');
-    await expectApiError(inspectMediaDeleteTarget(testPorts, '.git/config.png', 'file'), 400, 'invalid_path');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, '.hidden.png', 'file', root as string, TEST_WORKSPACE_KEY), 400, 'invalid_path');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, '.git/config.png', 'file', root as string, TEST_WORKSPACE_KEY), 400, 'invalid_path');
   });
 
   it('answers 400 for a symlink target and for a symlinked parent component', async () => {
@@ -322,7 +322,7 @@ describe('inspectMediaDeleteTarget: errors', () => {
     await seed('assets/real.png', PNG_BYTES);
     await symlink(join(root as string, 'assets/real.png'), join(root as string, 'assets/link.png'));
     await expectApiError(
-      inspectMediaDeleteTarget(testPorts, 'assets/link.png', 'file'),
+      inspectMediaDeleteTarget(testPorts, 'assets/link.png', 'file', root as string, TEST_WORKSPACE_KEY),
       400,
       'symlink_not_allowed',
     );
@@ -330,7 +330,7 @@ describe('inspectMediaDeleteTarget: errors', () => {
     await seed('outside/pic.png', PNG_BYTES);
     await symlink(join(root as string, 'outside'), join(root as string, 'linked-dir'));
     await expectApiError(
-      inspectMediaDeleteTarget(testPorts, 'linked-dir/pic.png', 'file'),
+      inspectMediaDeleteTarget(testPorts, 'linked-dir/pic.png', 'file', root as string, TEST_WORKSPACE_KEY),
       400,
       'symlink_not_allowed',
     );
@@ -340,15 +340,15 @@ describe('inspectMediaDeleteTarget: errors', () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/pic.png', PNG_BYTES);
     await mkdir(join(root as string, 'assets/folder'), { recursive: true });
-    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/folder', 'file'), 409, 'wrong_kind');
-    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'folder'), 409, 'wrong_kind');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/folder', 'file', root as string, TEST_WORKSPACE_KEY), 409, 'wrong_kind');
+    await expectApiError(inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'folder', root as string, TEST_WORKSPACE_KEY), 409, 'wrong_kind');
   });
 
   it('plans a folder delete with null revision, size, and media facts', async () => {
     const { ports: testPorts } = await setupPorts();
     await mkdir(join(root as string, 'assets/folder'), { recursive: true });
     await seed('assets/folder/inner.png', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/folder', 'folder');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/folder', 'folder', root as string, TEST_WORKSPACE_KEY);
     expect(plan).toEqual({
       path: 'assets/folder',
       kind: 'folder',
@@ -377,7 +377,7 @@ describe('delete consequence builders', () => {
   it('builds a deleted event with null revision and modifiedAt for a media file', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/pic.png', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(buildDeletedEvent(plan)).toEqual({
       kind: 'deleted',
       path: 'assets/pic.png',
@@ -391,14 +391,14 @@ describe('delete consequence builders', () => {
   it('builds a deleted event with isDirectory true for a folder', async () => {
     const { ports: testPorts } = await setupPorts();
     await mkdir(join(root as string, 'assets/folder'), { recursive: true });
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/folder', 'folder');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/folder', 'folder', root as string, TEST_WORKSPACE_KEY);
     expect(buildDeletedEvent(plan).isDirectory).toBe(true);
   });
 
   it('builds the index soft-delete input with the trash link and media mime type', async () => {
     const { ports: testPorts } = await setupPorts();
     await seed('assets/pic.png', PNG_BYTES);
-    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file');
+    const plan = await inspectMediaDeleteTarget(testPorts, 'assets/pic.png', 'file', root as string, TEST_WORKSPACE_KEY);
     expect(
       buildIndexSoftDelete(plan, {
         workspaceId: 'ws-1',

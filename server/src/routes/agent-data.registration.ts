@@ -26,7 +26,6 @@ import { createDrizzleRecordsRepository } from '../services/records/drizzle-repo
 import type { RecordsRepository } from '../services/records/repository.js';
 import { createDirectKeywordSearchPort } from '../services/search/direct.js';
 import type { KeywordSearchPort } from '../services/search/port.js';
-import { createWorkspaceReader } from '../services/workspace/read.js';
 import { createDrizzleWorkspaceIdentityResolver } from '../services/workspace/reconcile-index-pg.js';
 import { createV304aWritePorts } from '../services/workspace/write-adapter.js';
 import { WorkspaceWriteService } from '../services/workspace/write-file.js';
@@ -165,9 +164,13 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
       },
     });
   }
-  const reader = createWorkspaceReader({ workspaceRoot: ctx.config.workspaceRoot });
   const writeService = new WorkspaceWriteService({
-    ports: createV304aWritePorts(ctx.config.workspaceRoot),
+    ports: createV304aWritePorts(),
+    // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root.
+    // No session resolver is wired: agent routes always pass a
+    // pre-resolved token identity to putFile/appendFile, and the
+    // reader is built per request in agent-data.ts.
+    workspaceRoot: ctx.config.workspaceRoot,
   });
   const assetRoot = ctx.config.assetRoot;
   const assetStore: AssetStore =
@@ -177,7 +180,7 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
     records,
     citations,
     search,
-    reader,
+    workspaceRoot: ctx.config.workspaceRoot,
     writeService,
     assets,
     store: ctx.auth?.store ?? null,
