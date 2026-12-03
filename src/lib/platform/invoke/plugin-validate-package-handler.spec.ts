@@ -4,13 +4,17 @@
 // Behavior specs for the plugin_validate_package backend handler
 // (AD-1193): the handler forwards the routed request to POST
 // /api/plugins/validate-package with the CSRF header and unwraps
-// the canonical success envelope, and throws a capability error
-// whose reason is exactly the server-reported PluginError kind
-// (InvalidManifest or QuotaExceeded) so the kind survives the web
-// adapter. No test sends real HTTP.
+// the canonical success envelope. No test sends real HTTP.
 //
 // Run: `pnpm vitest run --project unit src/lib/platform/invoke/plugin-validate-package-handler.spec.ts`
 // from the repo root.
+//
+// What is pinned here: the request shape, the success totals, and
+// the error kind round-trip (the server-reported pluginError kind
+// travels as the reason of a PlatformCapabilityError, which the
+// adapter rethrows unchanged so the client call can map it back
+// to the PluginError code). The adapter-level path is pinned at
+// the bottom: WebInvokeAdapter + registered handler + stub fetch.
 
 import { describe, expect, it, vi } from "vitest";
 import { PlatformCapabilityError } from "../errors";
@@ -54,6 +58,19 @@ function jsonResponse(status: number, responseBody: unknown): Response {
   } as Response;
 }
 
+function kindErrorResponse(status: number, code: string, kind: string): unknown {
+  return {
+    ok: false,
+    error: {
+      code,
+      message: "The plugin package listing is not valid.",
+      requestId: "req-1",
+      retryable: false,
+      details: { pluginError: kind },
+    },
+  };
+}
+
 describe("createValidatePluginPackageHandler", () => {
   it("posts the routed body with the CSRF header and returns the validated totals", async () => {
     const fetchImpl = vi.fn(async () =>
@@ -79,18 +96,9 @@ describe("createValidatePluginPackageHandler", () => {
     expect(JSON.parse(init.body as string)).toEqual(body);
   });
 
-  it("throws a capability error with reason InvalidManifest on a validation failure", async () => {
+  it("throws a capability error with reason InvalidManifest on a structural failure", async () => {
     const fetchImpl = vi.fn(async () =>
-      jsonResponse(400, {
-        ok: false,
-        error: {
-          code: "validation_failed",
-          message: "The plugin package listing is not valid.",
-          requestId: "req-1",
-          retryable: false,
-          details: { pluginError: "InvalidManifest" },
-        },
-      }),
+      jsonResponse(400, kindErrorResponse(400, "validation_failed", "InvalidManifest")),
     );
     const handler = createValidatePluginPackageHandler({
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -103,21 +111,13 @@ describe("createValidatePluginPackageHandler", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(PlatformCapabilityError);
+    expect((thrown as PlatformCapabilityError).code).toBe("backend_error");
     expect((thrown as PlatformCapabilityError).reason).toBe("InvalidManifest");
   });
 
   it("throws a capability error with reason QuotaExceeded on a quota failure", async () => {
     const fetchImpl = vi.fn(async () =>
-      jsonResponse(413, {
-        ok: false,
-        error: {
-          code: "payload_too_large",
-          message: "The plugin package exceeds its size or count limit.",
-          requestId: "req-1",
-          retryable: false,
-          details: { pluginError: "QuotaExceeded" },
-        },
-      }),
+      jsonResponse(413, kindErrorResponse(413, "payload_too_large", "QuotaExceeded")),
     );
     const handler = createValidatePluginPackageHandler({
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -132,23 +132,23 @@ describe("createValidatePluginPackageHandler", () => {
     expect((thrown as PlatformCapabilityError).reason).toBe("QuotaExceeded");
   });
 
-  it("throws a plain error carrying the server code when no plugin kind is reported", async () => {
+  it("throws a plain error when the server reports no pluginError kind", async () => {
     const fetchImpl = vi.fn(async () =>
-      jsonResponse(400, {
+      jsonResponse(500, {
         ok: false,
         error: {
-          code: "validation_failed",
-          message: "Request validation failed.",
+          code: "internal_error",
+          message: "Internal server error.",
           requestId: "req-1",
           retryable: false,
-          details: { field: "archiveBytes" },
+          details: {},
         },
       }),
     );
     const handler = createValidatePluginPackageHandler({
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
-    await expect(handler(contextWith(body))).rejects.toThrowError(/validation_failed/);
+    await expect(handler(contextWith(body))).rejects.toThrowError(/internal_error/);
   });
 
   it("throws a generic error when the response is not JSON", async () => {
@@ -166,8 +166,8 @@ describe("createValidatePluginPackageHandler", () => {
   });
 });
 
-describe("plugin_validate_package through the web adapter", () => {
-  it("returns the totals through invoke when the handler is registered", async () => {
+describe("plugin_validate_package through the web invoke adapter", () => {
+  it("returns the validated totals through invoke with the registered handler", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(200, {
         ok: true,
@@ -177,32 +177,27 @@ describe("plugin_validate_package through the web adapter", () => {
     const registry = createHandlerRegistry();
     registry.register(
       "plugin_validate_package",
-      createValidatePluginPackageHandler({ fetchImpl: fetchImpl as unknown as typeof fetch }),
+      createValidatePluginPackageHandler({
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        getCsrfToken: () => "tok-123",
+      }),
     );
     const adapter = createWebInvokeAdapter(registry);
-    await expect(adapter.invoke("plugin_validate_package", body)).resolves.toEqual({
-      totalUncompressedBytes: 1500,
-      entryCount: 2,
-    });
+    await expect(
+      adapter.invoke("plugin_validate_package", body),
+    ).resolves.toEqual({ totalUncompressedBytes: 1500, entryCount: 2 });
   });
 
-  it("keeps the InvalidManifest kind through invoke: the adapter rethrows the capability error", async () => {
+  it("surfaces the server kind as the invoke error reason through the adapter", async () => {
     const fetchImpl = vi.fn(async () =>
-      jsonResponse(400, {
-        ok: false,
-        error: {
-          code: "validation_failed",
-          message: "The plugin package listing is not valid.",
-          requestId: "req-1",
-          retryable: false,
-          details: { pluginError: "InvalidManifest" },
-        },
-      }),
+      jsonResponse(400, kindErrorResponse(400, "validation_failed", "InvalidManifest")),
     );
     const registry = createHandlerRegistry();
     registry.register(
       "plugin_validate_package",
-      createValidatePluginPackageHandler({ fetchImpl: fetchImpl as unknown as typeof fetch }),
+      createValidatePluginPackageHandler({
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
     );
     const adapter = createWebInvokeAdapter(registry);
     let thrown: unknown;
@@ -213,5 +208,18 @@ describe("plugin_validate_package through the web adapter", () => {
     }
     expect(thrown).toBeInstanceOf(PlatformCapabilityError);
     expect((thrown as PlatformCapabilityError).reason).toBe("InvalidManifest");
+  });
+
+  it("rejects with 501 when no handler is registered (phase 3b, not built yet)", async () => {
+    const adapter = createWebInvokeAdapter(createHandlerRegistry());
+    let thrown: unknown;
+    try {
+      await adapter.invoke("plugin_validate_package", body);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PlatformCapabilityError);
+    expect((thrown as PlatformCapabilityError).code).toBe("not_implemented");
+    expect((thrown as PlatformCapabilityError).reason).toContain("HTTP 501");
   });
 });

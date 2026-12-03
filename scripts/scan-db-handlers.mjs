@@ -69,6 +69,7 @@ const INFRA_FILES = new Set([
   'dispatch.ts',
   'idempotency.ts',
   'kinds.ts',
+  'purge-expired.ts',
   'registry.ts',
   'runner.ts',
   'validation.ts',
