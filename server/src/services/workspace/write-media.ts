@@ -177,19 +177,22 @@ function unsupportedMediaType(): ApiError {
   return new ApiError(415, 'unsupported_media_type', 'The media type is not supported.');
 }
 
-// Validates one upload against the section 7.3 table. Throws 415
-// unsupported_media_type with details naming the extension and the
-// detected type when an inline-claiming extension mismatches its
-// magic, when a rejected extension is used, or when HTML is
-// detected. Returns the serving facts for a storable upload.
-export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValidation {
+// Decision table behind validateMedia, split out (DA-05-10) so a
+// large file can be validated from its detected prefix plus a
+// precomputed whole-file UTF-8 verdict, without buffering it:
+// detectMediaType only reads the first 512 bytes, and only the
+// .md/.txt branch needs the whole content (for isValidUtf8).
+export function validateMediaParts(
+  normalizedPath: string,
+  detected: string,
+  utf8Valid: boolean,
+): MediaValidation {
   const ext = extensionOf(normalizedPath);
   if (REJECTED_MEDIA_EXTS.has(ext)) {
     throw new ApiError(415, 'unsupported_media_type', 'The media type is not supported.', {
       details: { extension: ext, detectedType: 'rejected' },
     });
   }
-  const detected = detectMediaType(bytes);
   if (detected === 'html') {
     throw unsupportedMediaType();
   }
@@ -200,7 +203,7 @@ export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValid
     return { mimeType: 'application/octet-stream', detectedType: 'svg', disposition: 'attachment' };
   }
   if (ext === '.md' || ext === '.txt') {
-    if (!isValidUtf8(bytes)) {
+    if (!utf8Valid) {
       throw unsupportedMediaType();
     }
     return {
@@ -233,6 +236,15 @@ export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValid
     detectedType: detected,
     disposition: INLINE_TYPES.has(detected) ? 'inline' : 'attachment',
   };
+}
+
+// Validates one upload against the section 7.3 table. Throws 415
+// unsupported_media_type with details naming the extension and the
+// detected type when an inline-claiming extension mismatches its
+// magic, when a rejected extension is used, or when HTML is
+// detected. Returns the serving facts for a storable upload.
+export function validateMedia(normalizedPath: string, bytes: Buffer): MediaValidation {
+  return validateMediaParts(normalizedPath, detectMediaType(bytes), isValidUtf8(bytes));
 }
 
 // Builds the read URL for an uploaded file: per-segment encoding,

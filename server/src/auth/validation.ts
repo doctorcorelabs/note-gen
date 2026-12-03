@@ -30,9 +30,14 @@ export function throwIfIssues(issues: FieldIssue[]): void {
 }
 
 // The request body must be a plain JSON object. Fastify delivers
-// undefined when a POST carries no body; that is a validation failure
-// for endpoints that require a body, not an empty object.
+// undefined when a POST carries no body; per AD-64 that is
+// invalid_json, not validation_failed: the client sent no JSON at
+// all. A parsed non-object (array, string, number) still fails
+// validation below, because JSON was present but the wrong shape.
 export function requireBodyObject(body: unknown): Record<string, unknown> {
+  if (body === undefined) {
+    throw ApiError.invalidJson();
+  }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw validationFailed([{ field: 'body', issue: 'body must be a JSON object' }]);
   }

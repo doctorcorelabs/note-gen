@@ -1022,7 +1022,7 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     await app.close();
   });
 
-  it('a bare thrown rate_limited carries the conservative Retry-After from the global handler (DA-03-F14)', async () => {
+  it('a bare thrown rate_limited carries the conservative Retry-After from the global handler (DA-03-F14, DA-06-10)', async () => {
     const app = await buildApp({ config: testConfig(), pool: null, version: VERSION });
     app.get(
       '/api/test-throw-limited',
@@ -1039,6 +1039,9 @@ describe('L2: rate limit and lockout wire shape [contract reference harness]', (
     // The old pin (no header; the middleware's job) described the
     // defect this finding fixes: there is no global rate-limit
     // middleware, and no production caller of ApiError.rateLimited.
+    // DA-06-10: the same default covers every 429 that reaches the
+    // handler without one (kontrak 1.2 item 6); the middleware
+    // still sets its own value where it applies.
     expect(res.headers['retry-after']).toBe('60');
     await app.close();
   });

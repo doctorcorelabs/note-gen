@@ -61,7 +61,7 @@ export async function handle(_ctx: HandlerContext, _op: unknown): Promise<never>
   throw new ApiError(
     410,
     'capability_unavailable',
-    `Capability ${HANDLER_KIND} is not available in Fase 1; it is planned for Fase 2.`,
+    'The operation is not available in Fase 1; it is planned for Fase 2.',
     { details: { kind: HANDLER_KIND, capability: HANDLER_KIND, phase: 'Fase 2' } },
   );
 }

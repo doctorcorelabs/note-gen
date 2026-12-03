@@ -987,6 +987,24 @@ describe("toAuthClientError", () => {
     expect(mapped.details).toEqual({ fields: { password: [{ issue: "too_short" }] } });
   });
 
+  it("keeps the wire code for diagnosis while the display code collapses (DA-06-08)", () => {
+    const csrf = toAuthClientError(wireError("csrf_invalid", 403), "me");
+    expect(csrf.code).toBe("REQUEST_REJECTED");
+    expect(csrf.wireCode).toBe("csrf_invalid");
+    const origin = toAuthClientError(wireError("origin_rejected", 403), "me");
+    expect(origin.code).toBe("REQUEST_REJECTED");
+    expect(origin.wireCode).toBe("origin_rejected");
+    const forbidden = toAuthClientError(wireError("forbidden", 403), "me");
+    expect(forbidden.code).toBe("REQUEST_REJECTED");
+    expect(forbidden.wireCode).toBe("forbidden");
+    const expired = toAuthClientError(wireError("unauthenticated", 401), "me");
+    expect(expired.code).toBe("SESSION_EXPIRED");
+    expect(expired.wireCode).toBe("unauthenticated");
+    const stepUp = toAuthClientError(wireError("step_up_required", 403), "me");
+    expect(stepUp.code).toBe("STEP_UP_REQUIRED");
+    expect(stepUp.wireCode).toBe("step_up_required");
+  });
+
   it("falls back to status when the wire code is unknown", () => {
     expect(toAuthClientError(wireError("something_new", 401), "login").code).toBe(
       "INVALID_CREDENTIALS",

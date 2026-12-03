@@ -186,7 +186,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     throw ApiError.notFound();
   }
   if (op.expected !== undefined && op.expected.version !== current.version) {
-    throw ApiError.revisionConflict({ currentVersion: current.version });
+    throw ApiError.revisionConflict({ currentVersion: current.version }, { status: 409 });
   }
   const patch = op.patch;
   if (patch.url !== undefined || patch.type !== undefined) {

@@ -62,10 +62,12 @@ export interface VectorChunkInput {
 }
 
 export async function handle(_ctx: HandlerContext, _op: unknown): Promise<never> {
+  // DA-06-19: fixed message text; the kind rides in details, never
+  // interpolated into the message.
   throw new ApiError(
     410,
     'capability_unavailable',
-    `Capability ${HANDLER_KIND} is server-only and is not available in Fase 1; it is planned for Fase 2.`,
+    'This capability is server-only and is not available in Fase 1; it is planned for Fase 2.',
     { details: { kind: HANDLER_KIND, capability: HANDLER_KIND, phase: 'Fase 2' } },
   );
 }

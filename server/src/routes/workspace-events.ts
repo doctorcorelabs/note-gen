@@ -290,7 +290,13 @@ class WsConnection implements HubConnection {
           return;
         }
         if (parsed.outcome === 'unknown-type') {
-          this.send(buildError(ERROR_CODE_UNKNOWN_MESSAGE_TYPE, parsed.errors.join('; ')));
+          this.send(
+            buildError(
+              ERROR_CODE_UNKNOWN_MESSAGE_TYPE,
+              parsed.errors.join('; '),
+              this.connectionId,
+            ),
+          );
           return;
         }
         if (parsed.message.type === 'ping') {
@@ -312,7 +318,7 @@ class WsConnection implements HubConnection {
   }
 
   #countMalformed(detail: string): void {
-    this.send(buildError(ERROR_CODE_MALFORMED_MESSAGE, detail));
+    this.send(buildError(ERROR_CODE_MALFORMED_MESSAGE, detail, this.connectionId));
     if (this.#malformed.record(this.#clock())) {
       this.close(WATCHER_CLOSE_CODES.POLICY_VIOLATION, 'too many malformed messages');
     }
@@ -397,6 +403,12 @@ export async function registerWorkspaceEventsRoutes(
       rejectUpgrade(socket, 401, 'Unauthorized');
       return;
     }
+    // DA-05-14: refuse the handshake with 429 while the hub is at
+    // its per-user or total connection cap, before the 101 upgrade.
+    if (!hub.canAttach(principal.userId)) {
+      rejectUpgrade(socket, 429, 'Too Many Requests');
+      return;
+    }
     try {
       socket.write(
         'HTTP/1.1 101 Switching Protocols\r\n' +
@@ -420,7 +432,14 @@ export async function registerWorkspaceEventsRoutes(
       },
     });
     connections.add(connection);
-    hub.attach(connection);
+    // The pre-upgrade canAttach check and this attach run without
+    // an await between them, so the cap cannot be raced past; a
+    // false return here only guards future refactors. Close with
+    // 1013 (try again later) instead of leaving an unattached
+    // connection that receives nothing.
+    if (!hub.attach(connection)) {
+      connection.close(1013, 'too many connections');
+    }
   }
 
   const listener = (request: IncomingMessage, socket: Socket, head: Buffer): void => {

@@ -180,6 +180,18 @@ export class AuthClientError extends Error {
    * never displayed. Null when the failure carried no details.
    */
   readonly details: Readonly<Record<string, unknown>> | null;
+  // DA-06-08: the wire code as the server sent it, kept for
+  // diagnosis. The display code deliberately collapses several
+  // wire codes: csrf_invalid, origin_rejected, and forbidden all
+  // become REQUEST_REJECTED (one user-facing message), so the
+  // distinction survives only here, never in the page text.
+  // SESSION_EXPIRED and STEP_UP_REQUIRED are kept in the code
+  // vocabulary for use outside the four page contexts:
+  // SESSION_EXPIRED via context "me" is unreachable today because
+  // fetchCurrentAccount returns null for every 401 before the
+  // mapping runs, and the server never returns step_up_required
+  // on these four contexts.
+  readonly wireCode: string | null;
 
   constructor(
     code: AuthClientErrorCode,
@@ -189,6 +201,7 @@ export class AuthClientError extends Error {
       retryable?: boolean;
       retryAfterSeconds?: number | null;
       details?: Readonly<Record<string, unknown>> | null;
+      wireCode?: string | null;
     } = {},
   ) {
     super(`Auth request failed (${code})`);
@@ -199,6 +212,7 @@ export class AuthClientError extends Error {
     this.retryable = options.retryable ?? false;
     this.retryAfterSeconds = options.retryAfterSeconds ?? null;
     this.details = options.details ?? null;
+    this.wireCode = options.wireCode ?? null;
   }
 }
 
@@ -416,6 +430,7 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
         retryable: error.retryable,
         retryAfterSeconds: error.retryAfterSeconds,
         details: error.details,
+        wireCode: error.wireCode ?? null,
       });
     }
     const wireCode = error.wireCode;
@@ -459,6 +474,7 @@ export function toAuthClientError(error: unknown, context: ErrorContext): AuthCl
       retryable: error.retryable,
       retryAfterSeconds: error.retryAfterSeconds,
       details: error.details,
+      wireCode: wireCode ?? null,
     });
   }
   return new AuthClientError("SERVER_ERROR");

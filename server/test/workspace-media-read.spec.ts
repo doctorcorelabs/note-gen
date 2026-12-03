@@ -639,3 +639,124 @@ describe('workspace media read routes', () => {
     }
   });
 });
+
+// Large files (DA-05-10): files over 8 MiB stream the revision,
+// the validation, and the body instead of loading the whole file
+// into memory. The revision must still match the full-buffer
+// formula exactly, and the UTF-8 check must cover the whole file,
+// not just the detection prefix.
+describe('workspace media read routes for large files', () => {
+  let dir: string;
+  let rootReal: string;
+  let app: FastifyInstance;
+
+  // One byte over the 8 MiB full-read bound.
+  const LARGE_SIZE = 8 * 1024 * 1024 + 1;
+  let largePng: Buffer;
+  let largeMd: Buffer;
+  let largeBadMd: Buffer;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'v3b-07a-media-large-'));
+    rootReal = await realpath(dir);
+    await mkdir(join(dir, 'assets'), { recursive: true });
+    largePng = Buffer.alloc(LARGE_SIZE, 0x41);
+    PNG_BYTES.copy(largePng, 0);
+    await writeFile(join(dir, 'assets', 'large.png'), largePng);
+    largeMd = Buffer.alloc(LARGE_SIZE, 0x61);
+    await writeFile(join(dir, 'assets', 'large.md'), largeMd);
+    largeBadMd = Buffer.alloc(LARGE_SIZE, 0x61);
+    largeBadMd.fill(0xff, LARGE_SIZE - 4);
+    await writeFile(join(dir, 'assets', 'large-bad.md'), largeBadMd);
+    app = await buildMediaTestApp({ workspaceRoot: dir });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function expectedRevision(path: string, content: Buffer): string {
+    const parts = [
+      Buffer.from(rootReal, 'utf8'),
+      Buffer.from([0]),
+      Buffer.from(path, 'utf8'),
+      Buffer.from([0]),
+      content,
+    ];
+    return `sha256:${createHash('sha256').update(Buffer.concat(parts)).digest('hex')}`;
+  }
+
+  it('GET streams a large file with the exact full-buffer revision', async () => {
+    const revision = expectedRevision('assets/large.png', largePng);
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large.png',
+      headers: { cookie: VALID_COOKIE },
+    });
+    expect(res.statusCode).toBe(200);
+    // .equals, not toEqual: vitest's toEqual on 8 MiB Buffers
+    // exhausts the worker heap building a diff.
+    expect(res.rawPayload.equals(largePng)).toBe(true);
+    expect(res.headers['etag']).toBe(`"${revision}"`);
+    expect(res.headers['x-revision']).toBe(revision);
+    expect(res.headers['content-length']).toBe(String(LARGE_SIZE));
+    const notModified = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large.png',
+      headers: { cookie: VALID_COOKIE, 'if-none-match': `"${revision}"` },
+    });
+    expect(notModified.statusCode).toBe(304);
+  });
+
+  it('GET serves a byte range of a large file without the whole body', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large.png',
+      headers: { cookie: VALID_COOKIE, range: 'bytes=100-199' },
+    });
+    expect(res.statusCode).toBe(206);
+    expect(res.rawPayload).toEqual(largePng.subarray(100, 200));
+    expect(res.headers['content-range']).toBe(`bytes 100-199/${LARGE_SIZE}`);
+    const suffix = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large.png',
+      headers: { cookie: VALID_COOKIE, range: 'bytes=-10' },
+    });
+    expect(suffix.statusCode).toBe(206);
+    expect(suffix.rawPayload).toEqual(largePng.subarray(LARGE_SIZE - 10));
+  });
+
+  it('HEAD on a large file answers headers with no body', async () => {
+    const res = await app.inject({
+      method: 'HEAD',
+      url: '/api/workspace/media/assets/large.png',
+      headers: { cookie: VALID_COOKIE },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-length']).toBe(String(LARGE_SIZE));
+    expect(res.rawPayload.length).toBe(0);
+  });
+
+  it('validates UTF-8 over the whole large text file, not just the prefix', async () => {
+    const good = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large.md',
+      headers: { cookie: VALID_COOKIE },
+    });
+    expect(good.statusCode).toBe(200);
+    expect(good.headers['content-type']).toBe('text/markdown');
+    // Invalid UTF-8 only in the last 4 bytes, far past the
+    // 512-byte detection prefix: a prefix-only check would serve
+    // this as text/markdown. The whole-file check degrades it to
+    // the safe attachment fallback instead.
+    const bad = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/media/assets/large-bad.md',
+      headers: { cookie: VALID_COOKIE },
+    });
+    expect(bad.statusCode).toBe(200);
+    expect(bad.headers['content-type']).toBe('application/octet-stream');
+    expect(bad.headers['content-disposition']).toContain('attachment');
+  });
+});

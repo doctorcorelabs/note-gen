@@ -44,69 +44,72 @@ import { randomUUID } from 'node:crypto';
 // (revision_conflict: 412 for PUT file/media and guarded move, 409
 // for append, patch, PATCH settings, transactions, and PATCH record;
 // status fixed per endpoint by amended K-03, not by guard location).
-export type ApiErrorCode =
-  | 'validation_failed'
-  | 'invalid_json'
-  | 'invalid_path'
-  | 'symlink_not_allowed'
-  | 'invalid_query'
-  | 'invalid_cursor'
-  | 'invalid_limit'
-  | 'invalid_precondition'
-  | 'invalid_patch_range'
-  | 'invalid_upload'
-  | 'invalid_move'
-  | 'invalid_operation'
-  | 'not_a_directory'
-  | 'confirm_required'
-  | 'tag_not_found'
-  | 'asset_not_found'
-  | 'invalid_action_token'
-  | 'unauthenticated'
-  | 'invalid_credentials'
-  | 'invalid_verification_code'
-  | 'invalid_setup_token'
-  | 'forbidden'
-  | 'csrf_invalid'
-  | 'origin_rejected'
-  | 'step_up_required'
-  | 'not_found'
-  | 'method_not_allowed'
-  | 'already_exists'
-  | 'target_exists'
-  | 'revision_conflict'
-  | 'record_tags_changed'
-  | 'wrong_kind'
-  | 'repair_precondition_failed'
-  | 'reconcile_already_running'
-  | 'idempotency_key_reused'
-  | 'tag_in_use'
-  | 'tag_locked'
-  | 'tag_name_taken'
-  | 'backup_in_progress'
-  | 'capability_unavailable'
-  | 'text_too_large'
-  | 'media_too_large'
-  | 'asset_too_large'
-  | 'payload_too_large'
-  | 'not_text_file'
-  | 'unsupported_media_type'
-  | 'range_not_satisfiable'
-  | 'invalid_text_encoding'
-  | 'unsupported_backup_format'
-  | 'backup_corrupt'
-  | 'backup_decrypt_failed'
-  | 'schema_too_new'
-  | 'precondition_required'
-  | 'rate_limited'
-  | 'internal_error'
-  | 'index_update_failed'
-  | 'trash_blob_missing'
-  | 'fuzzy_search_unavailable'
-  | 'document_parse_unavailable'
-  | 'restore_unavailable'
-  | 'service_unavailable'
-  | 'write_queue_timeout';
+export const API_ERROR_CODES = [
+  'validation_failed',
+  'invalid_json',
+  'invalid_path',
+  'symlink_not_allowed',
+  'invalid_query',
+  'invalid_cursor',
+  'invalid_limit',
+  'invalid_precondition',
+  'invalid_patch_range',
+  'invalid_upload',
+  'invalid_move',
+  'invalid_operation',
+  'not_a_directory',
+  'confirm_required',
+  'tag_not_found',
+  'asset_not_found',
+  'invalid_action_token',
+  'unauthenticated',
+  'invalid_credentials',
+  'invalid_verification_code',
+  'invalid_setup_token',
+  'forbidden',
+  'csrf_invalid',
+  'origin_rejected',
+  'step_up_required',
+  'not_found',
+  'method_not_allowed',
+  'already_exists',
+  'target_exists',
+  'revision_conflict',
+  'record_tags_changed',
+  'wrong_kind',
+  'repair_precondition_failed',
+  'reconcile_already_running',
+  'idempotency_key_reused',
+  'tag_in_use',
+  'tag_locked',
+  'tag_name_taken',
+  'backup_in_progress',
+  'capability_unavailable',
+  'text_too_large',
+  'media_too_large',
+  'asset_too_large',
+  'payload_too_large',
+  'not_text_file',
+  'unsupported_media_type',
+  'range_not_satisfiable',
+  'invalid_text_encoding',
+  'unsupported_backup_format',
+  'backup_corrupt',
+  'backup_decrypt_failed',
+  'schema_too_new',
+  'precondition_required',
+  'rate_limited',
+  'internal_error',
+  'index_update_failed',
+  'trash_blob_missing',
+  'fuzzy_search_unavailable',
+  'document_parse_unavailable',
+  'restore_unavailable',
+  'service_unavailable',
+  'write_queue_timeout',
+] as const;
+
+export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
 export interface ApiSuccessEnvelope<T> {
   ok: true;
@@ -273,16 +276,22 @@ export class ApiError extends Error {
   // the status is fixed PER ENDPOINT in kontrak section 3, not by
   // where the guard arrived: 412 for PUT file/media and guarded
   // move, 409 for append, patch, PATCH settings, transactions,
-  // and PATCH record. The headerGuard flag only selects the
-  // status the caller chose from that table; it must not be read
-  // as a rule about header versus body guards. The conflict
-  // payload keeps the same shape in details for both.
+  // and PATCH record. Callers must pass the status their endpoint
+  // requires; there is no default, so a caller cannot silently
+  // inherit the wrong status. The parameter is optional in the
+  // type only because a required parameter cannot follow the
+  // optional details parameter (TS1016); a missing options
+  // argument throws immediately instead of guessing a status.
+  // The conflict payload keeps the same shape in details for both.
   static revisionConflict(
     details?: Record<string, unknown>,
-    options: { headerGuard?: boolean } = {},
+    options?: { status: 409 | 412 },
     message = 'The resource has changed. Reload and retry with the current revision.',
   ): ApiError {
-    return new ApiError(options.headerGuard === true ? 412 : 409, 'revision_conflict', message, { details });
+    if (options === undefined) {
+      throw new Error('ApiError.revisionConflict requires an explicit status (409 or 412).');
+    }
+    return new ApiError(options.status, 'revision_conflict', message, { details });
   }
 
   static recordTagsChanged(details?: Record<string, unknown>): ApiError {
@@ -320,9 +329,12 @@ export class ApiError extends Error {
   }
 
   // 429 is retryable, and the response must also carry a Retry-After
-  // header. The rate-limit middleware sets the precise value for the
-  // 429s it sends itself; a thrown rateLimited error gets the
-  // conservative default from the global error handler (DA-03-F14).
+  // header. The rate-limit middleware sets the precise value for
+  // the 429s it sends itself (sendRateLimited); when a 429 reaches
+  // the global error handler instead (a thrown rateLimited error or
+  // a Fastify 429), the handler sets a default Retry-After of 60
+  // seconds (error-handler.ts), so no 429 ever leaves without one
+  // (DA-03-F14, DA-06-10).
   static rateLimited(message = 'Too many requests.'): ApiError {
     return new ApiError(429, 'rate_limited', message, { retryable: true });
   }
@@ -364,8 +376,9 @@ interface FastifyLikeError {
 
 // Convert any thrown value to an HTTP status plus an envelope, without
 // leaking the original message for unexpected errors. Fastify schema
-// validation failures become validation_failed with a generic message;
-// the field-level detail stays in the server log, not in the body.
+// validation failures become validation_failed with details.fields
+// naming each rejected field (kontrak 1.5); the field-level detail is
+// in the body, not only in the log.
 // Malformed JSON bodies become invalid_json. Oversized bodies become
 // payload_too_large. Anything unexpected becomes a generic
 // internal_error. retryable is true only for 429 and 503 outcomes.
@@ -400,9 +413,30 @@ export function toErrorEnvelope(
     const statusCode = typeof fastifyError.statusCode === 'number' ? fastifyError.statusCode : undefined;
     const code = typeof fastifyError.code === 'string' ? fastifyError.code : undefined;
     if (fastifyError.validation !== undefined || code === 'FST_ERR_VALIDATION') {
+      // Fastify schema validation failures carry details.fields
+      // (kontrak 1.5): each entry names the rejected field and the
+      // issue, without echoing the submitted value. Fastify messages
+      // are generic ("must be string", "must have required property
+      // 'x'"), so they are safe to send.
+      const fields = Array.isArray(fastifyError.validation)
+        ? (fastifyError.validation as Array<Record<string, unknown>>)
+            .map((entry) => {
+              const rawPath = typeof entry['instancePath'] === 'string' ? entry['instancePath'] : '';
+              const field = rawPath.replace(/^\//, '').replace(/\//g, '.') || 'body';
+              const issue =
+                typeof entry['message'] === 'string' && entry['message'] !== ''
+                  ? entry['message']
+                  : typeof entry['keyword'] === 'string' && entry['keyword'] !== ''
+                    ? entry['keyword']
+                    : 'invalid value';
+              return { field, issue };
+            })
+        : [];
       return {
         statusCode: 400,
-        envelope: errorEnvelope('validation_failed', 'Request validation failed.', id),
+        envelope: errorEnvelope('validation_failed', 'Request validation failed.', id, {
+          details: { fields },
+        }),
       };
     }
     // Fastify 5 names the malformed-JSON error
@@ -433,15 +467,35 @@ export function toErrorEnvelope(
       };
     }
     if (statusCode === 401) {
+      // A non-ApiError 401 may already carry a catalog code (for
+      // example csrf_invalid or origin_rejected from an upstream
+      // guard); forward that code instead of relabeling it
+      // unauthenticated. Unknown codes fall back to unauthenticated.
+      const forwarded =
+        typeof code === 'string' && (API_ERROR_CODES as readonly string[]).includes(code)
+          ? (code as ApiErrorCode)
+          : 'unauthenticated';
       return {
         statusCode: 401,
-        envelope: errorEnvelope('unauthenticated', 'Authentication is required.', id),
+        envelope: errorEnvelope(
+          forwarded,
+          forwarded === 'unauthenticated' ? 'Authentication is required.' : 'Request failed.',
+          id,
+        ),
       };
     }
     if (statusCode === 403) {
+      const forwarded =
+        typeof code === 'string' && (API_ERROR_CODES as readonly string[]).includes(code)
+          ? (code as ApiErrorCode)
+          : 'forbidden';
       return {
         statusCode: 403,
-        envelope: errorEnvelope('forbidden', 'Access is forbidden.', id),
+        envelope: errorEnvelope(
+          forwarded,
+          forwarded === 'forbidden' ? 'Access is forbidden.' : 'Request failed.',
+          id,
+        ),
       };
     }
     if (statusCode === 404) {
@@ -474,10 +528,21 @@ export function toErrorEnvelope(
         envelope: errorEnvelope('service_unavailable', 'The service is temporarily unavailable.', id, { retryable: true }),
       };
     }
-    if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    // The catch-all is deliberately narrow: only 400 and 422 are
+    // validation failures, and 428 is a missing precondition guard.
+    // Any other unhandled 4xx is not a validation failure, so it
+    // falls through to the 500 internal_error below instead of
+    // being mislabeled validation_failed.
+    if (statusCode === 400 || statusCode === 422) {
       return {
         statusCode,
         envelope: errorEnvelope('validation_failed', 'Request failed.', id),
+      };
+    }
+    if (statusCode === 428) {
+      return {
+        statusCode,
+        envelope: errorEnvelope('precondition_required', 'A precondition guard is required.', id),
       };
     }
   }
