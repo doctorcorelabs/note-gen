@@ -85,7 +85,7 @@ export const PROPOSED_MESSAGE_TEXTS: Readonly<Record<string, string>> =
     [PROPOSED_MESSAGE_KEYS.systemInfo]:
       "System information is not available in the web version.",
     [PROPOSED_MESSAGE_KEYS.pluginMarket]:
-      "The plugin marketplace is not available in the web version.",
+      "The plugin marketplace is not available in the web version in MVP and early 3b.",
     [PROPOSED_MESSAGE_KEYS.desktopOnly]:
       "This desktop-only feature is not available in the web version.",
     [PROPOSED_MESSAGE_KEYS.clipboardFormat]:

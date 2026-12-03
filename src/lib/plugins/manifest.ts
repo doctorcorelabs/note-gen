@@ -1,4 +1,5 @@
 import { getCodeBlockRenderers } from './code-block-contract'
+import { manifestDeclaresExecutionPlatform, type ForkPluginPlatform } from './plugin-platform'
 import { validatePluginResources } from '@notegen/plugin-api'
 import { z } from 'zod/v3'
 import {
@@ -7,7 +8,6 @@ import {
   PluginError,
   type PluginManifestV1,
   type PluginPermissionName,
-  type PluginPlatform,
 } from '@notegen/plugin-api'
 
 const PLUGIN_ID_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
@@ -158,7 +158,13 @@ const manifestSchema = z.object({
   version: semverSchema,
   apiVersion: semverRangeSchema,
   minAppVersion: semverSchema,
-  platforms: z.array(z.enum(['desktop', 'ios', 'android'])).min(1).max(3),
+  // DA14-N05: the fork runtime runs plugins on 'web' too (F8 section
+  // 3.1). The upstream SDK type cannot spell 'web', but the manifest
+  // is fork data read from a file, so the fork schema lists all four
+  // spellings. A plugin that declares only 'ios' or 'android' still
+  // parses here; activation rejects it through
+  // manifestDeclaresExecutionPlatform.
+  platforms: z.array(z.enum(['desktop', 'ios', 'android', 'web'])).min(1).max(4),
   resources: z.unknown().optional().superRefine((value, ctx) => {
     if (value === undefined) return
     try { validateHostPluginResources(value) } catch (error) { ctx.addIssue({ code: z.ZodIssueCode.custom, message: String(error) }) }
@@ -492,16 +498,26 @@ export function parsePluginManifest(value: unknown): PluginManifestV1 {
   return manifest
 }
 
+/**
+ * Validate a manifest for activation against the host runtime.
+ *
+ * DA14-N06: the platform check is now manifestDeclaresExecutionPlatform:
+ * the plugin must declare at least one platform the fork runtime can
+ * execute on ('desktop' or 'web'). The host platform value itself is
+ * a ForkPluginPlatform ('web' in the web build), because the SDK
+ * PluginPlatform type cannot spell 'web'. A manifest that declares
+ * only 'ios' or 'android' fails here with 'Incompatible'.
+ */
 export function assertPluginCompatibility(
   manifest: PluginManifestV1,
   options: {
     appVersion: string
-    platform: PluginPlatform
+    platform: ForkPluginPlatform
     apiVersion?: string
   },
 ): void {
-  if (!manifest.platforms.includes(options.platform)) {
-    throw new PluginError('Incompatible', `Plugin does not support ${options.platform}`)
+  if (!manifestDeclaresExecutionPlatform(manifest.platforms)) {
+    throw new PluginError('Incompatible', `Plugin does not declare a platform this runtime can execute (declared: ${manifest.platforms.join(', ')})`)
   }
   if (compareSemver(options.appVersion, manifest.minAppVersion) < 0) {
     throw new PluginError('Incompatible', `Plugin requires NoteGen ${manifest.minAppVersion} or newer`)
