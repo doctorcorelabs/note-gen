@@ -18,6 +18,19 @@ const nextConfig: NextConfig = {
     silenceDeprecations: ['legacy-js-api'],
   },
   reactStrictMode: false,
+  experimental: {
+    // DA-27-F12: tree-shake the big barrel imports. lucide-react
+    // is imported in 243 files under src/, radix-ui is the UI
+    // primitive barrel, and @tiptap/core, @tiptap/react, and
+    // @tiptap/pm are the editor barrels (43, 29, and 42 import
+    // sites). Baseline vs after comparison: NOT run on this VM;
+    // the full `next build --turbopack` dies at the compile stage
+    // under current memory pressure (build-diagnostics.json stops
+    // at "compile", .next stays 16K). Re-run the comparison on a
+    // machine that can complete the build before judging the gain,
+    // and audit the 320 KB CSS chunk alongside it.
+    optimizePackageImports: ['lucide-react', 'radix-ui', '@tiptap/core', '@tiptap/react', '@tiptap/pm'],
+  },
   turbopack: {
     // POC (Fase 0, W12): Turbopack module alias that replaces the Tauri
     // api/app module with a minimal web shim so the app can boot in a

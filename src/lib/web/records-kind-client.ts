@@ -277,7 +277,42 @@ function notFoundError(): ApiError {
   });
 }
 
+function malformedRowError(kind: "record" | "tag"): ApiError {
+  // DA-28-19: a malformed row from the kind handlers must fail
+  // loudly as an invalid server response, never as a raw TypeError
+  // from an unguarded spread or a silent wrong value in the UI.
+  // "invalid_response" is not in WIRE_TO_LOCAL_CODE, so the
+  // ApiError is built directly (localCode SERVER_ERROR, 5xx).
+  // Only the row kind is recorded; the row itself is never put
+  // in details, since it can carry note content.
+  return new ApiError({
+    localCode: "SERVER_ERROR",
+    wireCode: "invalid_response",
+    status: 500,
+    retryable: false,
+    details: { rowKind: kind },
+  });
+}
+
 function toApiRecord(row: SqlMarkRow, duplicate?: boolean): ApiRecord {
+  // DA-28-19: validate the row shape defensively before the
+  // spread below. The cast contract (SqlMarkRow) says tagIds is
+  // always present, but a server-side drift would otherwise
+  // surface as a raw TypeError from `[...row.tagIds]`.
+  if (
+    typeof row.id !== "number" ||
+    typeof row.tagId !== "number" ||
+    !Array.isArray(row.tagIds) ||
+    !row.tagIds.every((id) => typeof id === "number") ||
+    typeof row.type !== "string" ||
+    typeof row.url !== "string" ||
+    typeof row.version !== "number" ||
+    typeof row.createdAt !== "number" ||
+    typeof row.updatedAt !== "number" ||
+    typeof row.deleted !== "boolean"
+  ) {
+    throw malformedRowError("record");
+  }
   return {
     id: row.id,
     type: row.type,
@@ -303,6 +338,16 @@ function toApiRecord(row: SqlMarkRow, duplicate?: boolean): ApiRecord {
 }
 
 function toApiTag(row: SqlTagRow): ApiTag {
+  // DA-28-19: same defensive shape check as toApiRecord above;
+  // a malformed tag row fails as an invalid server response.
+  if (
+    typeof row.id !== "number" ||
+    typeof row.name !== "string" ||
+    typeof row.isLocked !== "boolean" ||
+    typeof row.isPin !== "boolean"
+  ) {
+    throw malformedRowError("tag");
+  }
   return {
     id: row.id,
     name: row.name,

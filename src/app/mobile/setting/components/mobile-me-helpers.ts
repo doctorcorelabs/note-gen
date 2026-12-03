@@ -1,4 +1,7 @@
-import { endOfWeek, startOfWeek } from 'date-fns'
+import dayjs from 'dayjs'
+import isoWeek from 'dayjs/plugin/isoWeek'
+
+dayjs.extend(isoWeek)
 
 import type { ActivityCalendarData, ActivityDaySummary } from '@/lib/activity/types'
 import { SyncStateEnum } from '@/lib/sync/github.types'
@@ -55,8 +58,8 @@ export function getCurrentWeekActivityCount(data: ActivityCalendarData | null) {
   if (!data) return 0
 
   const now = new Date()
-  const weekStart = formatDateInTimeZone(startOfWeek(now, { weekStartsOn: 1 }), data.timeZone)
-  const weekEnd = formatDateInTimeZone(endOfWeek(now, { weekStartsOn: 1 }), data.timeZone)
+  const weekStart = formatDateInTimeZone(dayjs(now).startOf('isoWeek').toDate(), data.timeZone)
+  const weekEnd = formatDateInTimeZone(dayjs(now).endOf('isoWeek').toDate(), data.timeZone)
 
   return data.days.reduce((total, day) => {
     if (day.day >= weekStart && day.day <= weekEnd) {

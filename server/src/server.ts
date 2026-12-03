@@ -455,7 +455,34 @@ async function main(): Promise<void> {
     }
     process.exit(1);
   }
-  const app = await buildApp({ config, pool, version, auth });
+  // DA-28-15: buildApp used to run unwrapped, so a route or
+  // verifier registration failure escaped as an unhandled
+  // rejection instead of a clean startup failure. Mirror the
+  // listen-failure catch below: log the failure code only, close
+  // the auth context and the pool, then exit 1.
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  try {
+    app = await buildApp({ config, pool, version, auth });
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    console.error(
+      `Failed to start: ${typeof code === "string" ? code : "BUILD_APP_FAILED"}`,
+    );
+    try {
+      await auth.close();
+    } catch {
+      // Ignore auth close errors during failed startup.
+    }
+    try {
+      await closePool(pool);
+    } catch {
+      // Ignore pool close errors during failed startup.
+    }
+    process.exit(1);
+  }
 
   for (const warning of config.warnings) {
     app.log.warn(warning);

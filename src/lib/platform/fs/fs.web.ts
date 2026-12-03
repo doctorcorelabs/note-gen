@@ -79,6 +79,7 @@ import {
   VIRTUAL_APP_CONFIG_DIR,
   VIRTUAL_APP_DATA_DIR,
 } from "../path/interface";
+import { shouldRefreshCsrf } from "../../web/csrf";
 import { BaseDirectory } from "./interface";
 import {
   FsAdapterError,
@@ -160,6 +161,13 @@ export interface FetchResponseLike {
   text(): Promise<string>;
   json(): Promise<unknown>;
   arrayBuffer(): Promise<ArrayBuffer>;
+  /**
+   * Clone the response before its body is read (DA-28-16).
+   * Optional: only the real fetch Response and fakes that model
+   * it provide clone. doFetch peeks a 403 error body through the
+   * clone so the original keeps its unread body for the caller.
+   */
+  clone?(): FetchResponseLike;
 }
 
 export interface FetchInitLike {
@@ -201,6 +209,17 @@ export interface WebFsAdapterDeps {
    * token is available; the request is then sent without the header.
    */
   getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * CSRF token refresher for mutations, from the one shared
+   * V3-30 seam owned by boot. Called at most once per request,
+   * only after the server answers 403 `csrf_invalid`; the request
+   * is then retried once with a freshly read token (DA-28-16).
+   * Same contract as WebStoreAdapterDeps.refreshCsrfToken: the
+   * refresher returns the new token, and any failure to refresh
+   * means the original 403 surfaces. When absent, a stale token
+   * fails the request with the server error.
+   */
+  refreshCsrfToken?: () => Promise<unknown>;
   /**
    * WebSocket constructor for watch(). Defaults to the global
    * WebSocket. Pass null to disable WebSocket and use polling only.
@@ -589,53 +608,107 @@ export function createWebFsAdapter(deps: WebFsAdapterDeps = {}): FsAdapter {
     init: FetchInitLike,
     mutating: boolean,
   ): Promise<FetchResponseLike> {
-    const headers = { ...(init.headers ?? {}), ...(await csrfHeader(mutating)) };
-    // Timeout race (DA28-01): the fetch is raced against an
-    // explicit timer on top of the AbortSignal, mirroring
-    // ApiClient.fetchWithBudget, so the call can never hang on a
-    // fetch implementation that ignores the signal. A timeout
-    // surfaces as a `timeout` FsAdapterError, never as a hang and
-    // never with the request URL in the message.
-    const controller = new AbortController();
-    let timedOut = false;
-    let rejectOnTimeout: ((reason: unknown) => void) | undefined;
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      rejectOnTimeout = reject;
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-      rejectOnTimeout?.(FETCH_TIMEOUT_SENTINEL);
-    }, timeoutMs);
-    try {
-      return await Promise.race([
-        fetchImpl(url, {
-          ...init,
-          headers,
-          credentials: "same-origin",
-          signal: controller.signal,
-        }),
-        timeoutPromise,
-      ]);
-    } catch (err) {
-      if (err === FETCH_TIMEOUT_SENTINEL || timedOut) {
-        throw new FsAdapterError({
-          code: "timeout",
-          status: 0,
-          message:
-            "Workspace request timed out: the server did not respond in time. Try again.",
-        });
-      }
-      if (err instanceof FsAdapterError) {
-        throw err;
-      }
-      throw new FsAdapterError({
-        code: "network_error",
-        status: 0,
-        message: `Workspace request failed: ${messageOf(err)}`,
+    const attempt = async (): Promise<FetchResponseLike> => {
+      const headers = { ...(init.headers ?? {}), ...(await csrfHeader(mutating)) };
+      // Timeout race (DA28-01): the fetch is raced against an
+      // explicit timer on top of the AbortSignal, mirroring
+      // ApiClient.fetchWithBudget, so the call can never hang on a
+      // fetch implementation that ignores the signal. A timeout
+      // surfaces as a `timeout` FsAdapterError, never as a hang and
+      // never with the request URL in the message.
+      const controller = new AbortController();
+      let timedOut = false;
+      let rejectOnTimeout: ((reason: unknown) => void) | undefined;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        rejectOnTimeout = reject;
       });
-    } finally {
-      clearTimeout(timer);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        rejectOnTimeout?.(FETCH_TIMEOUT_SENTINEL);
+      }, timeoutMs);
+      try {
+        return await Promise.race([
+          fetchImpl(url, {
+            ...init,
+            headers,
+            credentials: "same-origin",
+            signal: controller.signal,
+          }),
+          timeoutPromise,
+        ]);
+      } catch (err) {
+        if (err === FETCH_TIMEOUT_SENTINEL || timedOut) {
+          throw new FsAdapterError({
+            code: "timeout",
+            status: 0,
+            message:
+              "Workspace request timed out: the server did not respond in time. Try again.",
+          });
+        }
+        if (err instanceof FsAdapterError) {
+          throw err;
+        }
+        throw new FsAdapterError({
+          code: "network_error",
+          status: 0,
+          message: `Workspace request failed: ${messageOf(err)}`,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const first = await attempt();
+    // DA-28-16: single CSRF refresh-and-retry on 403 csrf_invalid,
+    // mirroring the store and sql adapters. The FS transport
+    // returns raw responses, so the error code is peeked through a
+    // clone: the original keeps its unread body for the caller,
+    // which throws the server error through throwForError. Bodies
+    // here are always string | Uint8Array | undefined, so the
+    // retry re-sends the identical body. Only mutating requests
+    // carry the token, so only they can go stale; a 403 on a read
+    // is returned untouched. When the refresher is absent, when
+    // the response has no clone, or when the refresh fails, the
+    // original 403 surfaces unchanged. A second csrf_invalid
+    // fails explicitly; there is never a loop.
+    if (
+      mutating &&
+      first.status === 403 &&
+      deps.refreshCsrfToken !== undefined &&
+      typeof first.clone === "function"
+    ) {
+      const code = await peekErrorCode(first);
+      if (shouldRefreshCsrf(first.status, code ?? undefined)) {
+        try {
+          await deps.refreshCsrfToken();
+        } catch {
+          return first;
+        }
+        return attempt();
+      }
+    }
+    return first;
+  }
+
+  /**
+   * Read the error code of a response without consuming it: the
+   * body is read from a clone, so the original response keeps its
+   * unread body for the caller (DA-28-16). Returns null when the
+   * body is empty, unparsable, or has no string code, and when
+   * cloning or reading fails.
+   */
+  async function peekErrorCode(res: FetchResponseLike): Promise<string | null> {
+    try {
+      const clone = res.clone?.();
+      if (clone === undefined) return null;
+      const rawText = await clone.text();
+      if (rawText === "") return null;
+      const parsed: unknown = JSON.parse(rawText);
+      if (!isRecord(parsed)) return null;
+      const nested = isRecord(parsed.error) ? parsed.error : null;
+      return asString((nested ?? parsed).code);
+    } catch {
+      return null;
     }
   }
 
@@ -924,7 +997,22 @@ export function createWebFsAdapter(deps: WebFsAdapterDeps = {}): FsAdapter {
     if (!res.ok) {
       await throwForError(res, relative);
     }
-    const text = await res.text();
+    // DA-28-10: a body read can fail after the headers arrive
+    // (truncated stream on a dead tunnel or reset connection).
+    // Mirror requestJson: a failed read becomes a coded
+    // FsAdapterError instead of a raw TypeError escaping to the
+    // caller past the adapter error classification.
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      throw new FsAdapterError({
+        code: "invalid_response",
+        status: res.status,
+        message: `Could not read response body: ${messageOf(err)}`,
+        path: relative,
+      });
+    }
     const lengthHeader = res.headers.get("Content-Length");
     const parsedLength = lengthHeader ? Number.parseInt(lengthHeader, 10) : NaN;
     return {
@@ -956,7 +1044,20 @@ export function createWebFsAdapter(deps: WebFsAdapterDeps = {}): FsAdapter {
     if (!res.ok) {
       await throwForError(res, relative);
     }
-    const buffer = await res.arrayBuffer();
+    // DA-28-10: same wrap as getTextFile above; a truncated
+    // media stream must surface as a coded FsAdapterError, not a
+    // raw TypeError.
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await res.arrayBuffer();
+    } catch (err) {
+      throw new FsAdapterError({
+        code: "invalid_response",
+        status: res.status,
+        message: `Could not read response body: ${messageOf(err)}`,
+        path: relative,
+      });
+    }
     const lengthHeader = res.headers.get("Content-Length");
     const parsedLength = lengthHeader ? Number.parseInt(lengthHeader, 10) : NaN;
     return {

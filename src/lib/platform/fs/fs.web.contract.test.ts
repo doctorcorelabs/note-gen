@@ -47,6 +47,9 @@ class FakeResponse implements FetchResponseLike {
   readonly status: number;
   readonly headers: { get(name: string): string | null };
   private readonly raw: string | Uint8Array;
+  private readonly initHeaders: Record<string, string>;
+  /** Fault injection (DA-28-10): when set, body reads throw this error. */
+  failBodyWith: Error | null = null;
 
   constructor(init: {
     status?: number;
@@ -60,6 +63,7 @@ class FakeResponse implements FetchResponseLike {
       map.set(key.toLowerCase(), value);
     }
     this.headers = { get: (name: string) => map.get(name.toLowerCase()) ?? null };
+    this.initHeaders = { ...(init.headers ?? {}) };
     if (init.body instanceof Uint8Array) {
       this.raw = init.body;
     } else if (typeof init.body === "string") {
@@ -71,7 +75,18 @@ class FakeResponse implements FetchResponseLike {
     }
   }
 
+  clone(): FetchResponseLike {
+    const copy = new FakeResponse({
+      status: this.status,
+      headers: { ...this.initHeaders },
+      body: this.raw,
+    });
+    copy.failBodyWith = this.failBodyWith;
+    return copy;
+  }
+
   async text(): Promise<string> {
+    if (this.failBodyWith) throw this.failBodyWith;
     return typeof this.raw === "string"
       ? this.raw
       : new TextDecoder().decode(this.raw);
@@ -82,6 +97,7 @@ class FakeResponse implements FetchResponseLike {
   }
 
   async arrayBuffer(): Promise<ArrayBuffer> {
+    if (this.failBodyWith) throw this.failBodyWith;
     const bytes =
       typeof this.raw === "string" ? new TextEncoder().encode(this.raw) : this.raw;
     const copy = new Uint8Array(bytes.length);
@@ -1272,5 +1288,186 @@ describe("web FsAdapter watch polling fallback", () => {
     const countAfterUnwatch = fake.requests.length;
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(fake.requests.length, countAfterUnwatch);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Body read failures (DA-28-10) and CSRF refresh retry (DA-28-16)
+// ---------------------------------------------------------------------
+
+describe("web FsAdapter body read failures (DA-28-10)", () => {
+  it("maps a failed text body read to invalid_response with the path", async () => {
+    const fake = new FakeFetch();
+    fake.onPath("GET", "/api/workspace/file", () => {
+      const res = new FakeResponse({ body: "# hello" });
+      res.failBodyWith = new Error("stream reset");
+      return res;
+    });
+    const fs = createWebFsAdapter({ fetchImpl: fake.fetch });
+    const err = await rejectsWithCode(fs.readTextFile("x.md"), "invalid_response");
+    assert.equal(err.status, 200);
+    assert.equal(err.path, "x.md");
+  });
+
+  it("maps a failed binary body read to invalid_response with the path", async () => {
+    const fake = new FakeFetch();
+    fake.onPath("GET", "/api/workspace/media/x.png", () => {
+      const res = new FakeResponse({ body: new Uint8Array([1, 2, 3]) });
+      res.failBodyWith = new Error("stream reset");
+      return res;
+    });
+    const fs = createWebFsAdapter({ fetchImpl: fake.fetch });
+    const err = await rejectsWithCode(fs.readFile("x.png"), "invalid_response");
+    assert.equal(err.status, 200);
+    assert.equal(err.path, "x.png");
+  });
+});
+
+describe("web FsAdapter CSRF refresh retry (DA-28-16)", () => {
+  function csrfSetup(): {
+    getCsrfToken: () => string;
+    refreshCsrfToken: () => Promise<string>;
+    refreshCount: () => number;
+  } {
+    let token = "tok-stale";
+    let refreshCalls = 0;
+    return {
+      getCsrfToken: () => token,
+      refreshCsrfToken: async () => {
+        refreshCalls += 1;
+        token = "tok-fresh";
+        return token;
+      },
+      refreshCount: () => refreshCalls,
+    };
+  }
+
+  function statMissing(fake: FakeFetch): void {
+    fake.onPath("GET", "/api/workspace/stat", () =>
+      new FakeResponse({ status: 404, body: errorBody("not_found") }),
+    );
+  }
+
+  it("refreshes once and retries once after 403 csrf_invalid", async () => {
+    const fake = new FakeFetch();
+    const csrf = csrfSetup();
+    statMissing(fake);
+    let puts = 0;
+    fake.onPath("PUT", "/api/workspace/file", (req) => {
+      puts += 1;
+      if (puts === 1) {
+        assert.equal(req.headers["X-CSRF-Token"], "tok-stale");
+        return new FakeResponse({ status: 403, body: nestedErrorBody("csrf_invalid") });
+      }
+      assert.equal(req.headers["X-CSRF-Token"], "tok-fresh");
+      return new FakeResponse({
+        status: 201,
+        body: { path: "x.md", revision: "sha256:new", version: 1 },
+      });
+    });
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: csrf.getCsrfToken,
+      refreshCsrfToken: csrf.refreshCsrfToken,
+    });
+    await fs.writeTextFile("x.md", "hello");
+    assert.equal(puts, 2);
+    assert.equal(csrf.refreshCount(), 1);
+  });
+
+  it("fails explicitly on a second 403 csrf_invalid (no retry loop)", async () => {
+    const fake = new FakeFetch();
+    const csrf = csrfSetup();
+    statMissing(fake);
+    let puts = 0;
+    fake.onPath("PUT", "/api/workspace/file", () => {
+      puts += 1;
+      return new FakeResponse({ status: 403, body: nestedErrorBody("csrf_invalid") });
+    });
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: csrf.getCsrfToken,
+      refreshCsrfToken: csrf.refreshCsrfToken,
+    });
+    const err = await rejectsWithCode(fs.writeTextFile("x.md", "hello"), "csrf_invalid");
+    assert.equal(err.status, 403);
+    assert.equal(puts, 2);
+    assert.equal(csrf.refreshCount(), 1);
+  });
+
+  it("does not refresh or retry a 403 with another code", async () => {
+    const fake = new FakeFetch();
+    const csrf = csrfSetup();
+    statMissing(fake);
+    let puts = 0;
+    fake.onPath("PUT", "/api/workspace/file", () => {
+      puts += 1;
+      return new FakeResponse({ status: 403, body: nestedErrorBody("forbidden") });
+    });
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: csrf.getCsrfToken,
+      refreshCsrfToken: csrf.refreshCsrfToken,
+    });
+    const err = await rejectsWithCode(fs.writeTextFile("x.md", "hello"), "forbidden");
+    assert.equal(err.status, 403);
+    assert.equal(puts, 1);
+    assert.equal(csrf.refreshCount(), 0);
+  });
+
+  it("surfaces the original 403 when the refresh fails", async () => {
+    const fake = new FakeFetch();
+    statMissing(fake);
+    let puts = 0;
+    let refreshCalls = 0;
+    fake.onPath("PUT", "/api/workspace/file", () => {
+      puts += 1;
+      return new FakeResponse({ status: 403, body: nestedErrorBody("csrf_invalid") });
+    });
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: () => "tok-stale",
+      refreshCsrfToken: async () => {
+        refreshCalls += 1;
+        throw new Error("seam dead");
+      },
+    });
+    const err = await rejectsWithCode(fs.writeTextFile("x.md", "hello"), "csrf_invalid");
+    assert.equal(err.status, 403);
+    assert.equal(puts, 1);
+    assert.equal(refreshCalls, 1);
+  });
+
+  it("does not retry without a refresher", async () => {
+    const fake = new FakeFetch();
+    statMissing(fake);
+    let puts = 0;
+    fake.onPath("PUT", "/api/workspace/file", () => {
+      puts += 1;
+      return new FakeResponse({ status: 403, body: nestedErrorBody("csrf_invalid") });
+    });
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: () => "tok-stale",
+    });
+    const err = await rejectsWithCode(fs.writeTextFile("x.md", "hello"), "csrf_invalid");
+    assert.equal(err.status, 403);
+    assert.equal(puts, 1);
+  });
+
+  it("does not refresh a 403 on a read", async () => {
+    const fake = new FakeFetch();
+    const csrf = csrfSetup();
+    fake.onPath("GET", "/api/workspace/file", () =>
+      new FakeResponse({ status: 403, body: nestedErrorBody("csrf_invalid") }),
+    );
+    const fs = createWebFsAdapter({
+      fetchImpl: fake.fetch,
+      getCsrfToken: csrf.getCsrfToken,
+      refreshCsrfToken: csrf.refreshCsrfToken,
+    });
+    const err = await rejectsWithCode(fs.readTextFile("x.md"), "csrf_invalid");
+    assert.equal(err.status, 403);
+    assert.equal(csrf.refreshCount(), 0);
   });
 });
