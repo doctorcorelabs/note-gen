@@ -75,12 +75,32 @@ function firstText(document: Document, selectors: string[]) {
   return ''
 }
 
-function toAbsoluteUrl(value: string, baseUrl: string) {
+const BLOCKED_URL_SCHEMES = /^(?:data|javascript|blob):/i
+
+// Exported for unit tests (extract.spec.ts); all call sites use it through
+// normalizeCanonicalUrl, prepareDocument, htmlToMarkdown, and extractWebPage.
+export function toAbsoluteUrl(value: string, baseUrl: string) {
   const trimmed = value.trim()
-  if (!trimmed || /^(?:data|javascript|blob):/i.test(trimmed)) return ''
+  if (!trimmed) return ''
+
+  // The WHATWG URL parser strips leading C0 controls and removes tab, LF,
+  // and CR anywhere before reading the scheme, so a value such as
+  // '\x01javascript:' passes a plain scheme test yet parses as javascript:
+  // (DA21-14). Test the scheme on the compacted view the parser
+  // effectively sees, using the same strip pattern as the DA21-03 fix in
+  // tiptap-editor.tsx, and keep the original value for parsing so
+  // legitimate spaces survive as %20.
+  const compacted = trimmed.replace(/[\x00-\x1F\x7F\s]/g, '')
+  if (BLOCKED_URL_SCHEMES.test(compacted)) return ''
 
   try {
-    return new URL(trimmed, baseUrl).href
+    const absolute = new URL(trimmed, baseUrl)
+    // Belt and braces: the check runs on the parsed URL, so any
+    // obfuscation the parser resolves to a blocked scheme is still
+    // rejected (same shape as the server isValidHttpUrl protocol check
+    // in server/src/services/db/marks-create.ts).
+    if (BLOCKED_URL_SCHEMES.test(absolute.protocol)) return ''
+    return absolute.href
   } catch {
     return ''
   }
