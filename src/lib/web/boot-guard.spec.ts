@@ -432,6 +432,51 @@ describe("resolveRedirectTarget", () => {
       storeUpdate: null,
     });
   });
+
+  it("rejects backslashes, whitespace, and angle brackets like the login target rules", () => {
+    assert.deepEqual(resolveRedirectTarget("/core\\main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/core main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/core/main<x>", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("  /core/main  ", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+  });
+
+  it("rejects the login and setup pages as restore targets", () => {
+    assert.deepEqual(resolveRedirectTarget("/login", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/setup?next=/core/main", false), {
+      target: "/core/main",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/login", true), {
+      target: "/mobile/chat",
+      storeUpdate: null,
+    });
+  });
+
+  it("keeps legitimate internal paths with query and hash", () => {
+    assert.deepEqual(resolveRedirectTarget("/core/main?tab=1#top", false), {
+      target: "/core/main?tab=1#top",
+      storeUpdate: null,
+    });
+    assert.deepEqual(resolveRedirectTarget("/login-history", false), {
+      target: "/login-history",
+      storeUpdate: null,
+    });
+  });
 });
 
 describe("boot timeout budgets", () => {

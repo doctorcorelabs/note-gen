@@ -36,12 +36,24 @@ import { SESSION_ABSOLUTE_MS, STEP_UP_WINDOW_MS } from './values.js';
 // for an unexpected throw: the database is a declared dependency and
 // its outage is temporary by nature. ApiError values pass through
 // untouched, so deliberate 400/401/403/404 outcomes are never masked.
-export async function unavailableOnDbError<T>(fn: () => Promise<T>): Promise<T> {
+// A caller may also name error classes to pass through untouched
+// (DA-04-F12): a race error the caller already handles, such as
+// InstallationAlreadyCompletedError in the setup handler, must
+// survive the wrapper instead of being flattened into a 503.
+export async function unavailableOnDbError<T>(
+  fn: () => Promise<T>,
+  options: { passthrough?: Array<new (...args: never[]) => Error> } = {},
+): Promise<T> {
   try {
     return await fn();
   } catch (error) {
     if (error instanceof ApiError) {
       throw error;
+    }
+    for (const passthrough of options.passthrough ?? []) {
+      if (error instanceof passthrough) {
+        throw error;
+      }
     }
     throw ApiError.serviceUnavailable('The database is not available.');
   }

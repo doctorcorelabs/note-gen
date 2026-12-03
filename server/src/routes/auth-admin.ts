@@ -37,6 +37,7 @@ import { ApiError, successEnvelope } from '../plugins/envelope.js';
 import { getPrincipal } from '../middleware/auth-hook.js';
 import { clientIp, isUuid, truncateUserAgent } from '../auth/crypto.js';
 import { rejectNonEmptyBody } from '../auth/validation.js';
+import { noStore } from './response-headers.js';
 import {
   disableAccount,
   listAccounts,
@@ -50,10 +51,6 @@ export interface AuthAdminRouteDeps {
   store: AdminAccountStore;
   clock?: () => number;
   trustProxy?: boolean;
-}
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
 }
 
 function factsOf(request: FastifyRequest, deps: AuthAdminRouteDeps): AdminRequestFacts {
@@ -85,12 +82,12 @@ export async function registerAuthAdminRoutes(
   // enforces the admin role and shapes each entry to exactly the
   // four pinned fields.
   app.get('/api/admin/users', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const principal = getPrincipal(request);
     if (principal === undefined) {
       throw ApiError.unauthenticated();
     }
     const accounts = await listAccounts(store, principal);
-    noStore(reply);
     return reply.code(200).send(successEnvelope(accounts));
   });
 
@@ -100,6 +97,7 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/disable',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
@@ -118,6 +116,7 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/restore',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
@@ -137,6 +136,7 @@ export async function registerAuthAdminRoutes(
     '/api/admin/users/:id/sessions/:sessionId',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();

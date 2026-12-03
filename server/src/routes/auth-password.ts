@@ -64,8 +64,9 @@ import {
   validationFailed,
   type FieldIssue,
 } from '../auth/validation.js';
-import { PASSWORD_CHANGE_FAILURE_LIMIT, PASSWORD_CHANGE_FAILURE_WINDOW_MS } from '../auth/values.js';
+import { PASSWORD_CHANGE_FAILURE_LIMIT, PASSWORD_CHANGE_FAILURE_WINDOW_MS, PASSWORD_MAX_LENGTH } from '../auth/values.js';
 import { changePassword } from '../services/auth/password-change.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthPasswordRouteDeps {
   auth: AuthContext;
@@ -81,9 +82,19 @@ export async function registerAuthPasswordRoutes(app: FastifyInstance, deps: Aut
     '/api/auth/password/change',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const body = requireBodyObject(request.body);
       const issues: FieldIssue[] = [...unknownFieldIssues(body, ['currentPassword', 'newPassword'])];
-      const currentPassword = requiredString(body, 'currentPassword', issues);
+      // DA-03-F07, DA-04-F07: the current password gets the same
+      // 128-code-point route bound the step-up route already has,
+      // so an oversized value answers 400 before any Argon2 work.
+      // The new password gets NO route bound here: it is the
+      // post-verification value, and a bound on it would change the
+      // 401-vs-400 precedent (a wrong current password with an
+      // over-long new password still answers 401, per DA-04-F07).
+      const currentPassword = requiredString(body, 'currentPassword', issues, {
+        maxCodePoints: PASSWORD_MAX_LENGTH,
+      });
       const newPassword = requiredString(body, 'newPassword', issues);
       throwIfIssues(issues);
 

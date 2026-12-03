@@ -18,6 +18,8 @@ import {
   decodeEncryptionKey,
   inspectSealedString,
   loadKeyRingFromEnv,
+  normalizeSecretValue,
+  resolveEncryptionKeyValue,
 } from '../src/lib/crypto/index.js';
 
 function fixtureKey(marker: string): Buffer {
@@ -285,6 +287,40 @@ describe('key loading from the environment', () => {
     }
     expect(caught).toBeInstanceOf(CryptoError);
     expect((caught as CryptoError).code).toBe('ENCRYPTION_KEY_INVALID');
+  });
+
+  it('normalizes secret values once: trims, and whitespace-only counts as unset (DA-03-F09, DA-20-15)', () => {
+    expect(normalizeSecretValue(undefined)).toBeUndefined();
+    expect(normalizeSecretValue('')).toBeUndefined();
+    expect(normalizeSecretValue('   ')).toBeUndefined();
+    expect(normalizeSecretValue('  abc  ')).toBe('abc');
+    expect(normalizeSecretValue('abc')).toBe('abc');
+  });
+
+  it('resolves the encryption key through one path: canonical wins, mismatch is judged on decoded keys', () => {
+    const raw = fixtureKey('resolve-one');
+    const canonical = resolveEncryptionKeyValue({
+      ENCRYPTION_KEY: raw.toString('base64'),
+      SECRETS_ENCRYPTION_KEY: raw.toString('hex'),
+    });
+    expect(canonical.raw).toBe(raw.toString('base64'));
+    expect(canonical.canonicalSet).toBe(true);
+    expect(canonical.aliasSet).toBe(true);
+    expect(canonical.mismatch).toBe(false);
+    const aliasOnly = resolveEncryptionKeyValue({
+      SECRETS_ENCRYPTION_KEY: raw.toString('hex'),
+    });
+    expect(aliasOnly.raw).toBe(raw.toString('hex'));
+    expect(aliasOnly.canonicalSet).toBe(false);
+    expect(aliasOnly.mismatch).toBe(false);
+    const mismatched = resolveEncryptionKeyValue({
+      ENCRYPTION_KEY: fixtureKey('resolve-a').toString('base64'),
+      SECRETS_ENCRYPTION_KEY: fixtureKey('resolve-b').toString('base64'),
+    });
+    expect(mismatched.mismatch).toBe(true);
+    expect(mismatched.raw).toBe(fixtureKey('resolve-a').toString('base64'));
+    expect(resolveEncryptionKeyValue({}).raw).toBeUndefined();
+    expect(resolveEncryptionKeyValue({ ENCRYPTION_KEY: '   ' }).raw).toBeUndefined();
   });
 
   it('accepts hex, base64, and base64url encodings of the same key', () => {

@@ -94,6 +94,7 @@ describe('POST /api/auth/password/change', () => {
     expect(res.statusCode).toBe(401);
     expect(bodyOf(res).error?.code).toBe('invalid_credentials');
     expect(bodyOf(res).error?.message).toBe('Email or password is incorrect.');
+    expect(res.headers['cache-control']).toBe('no-store');
     expect(fixture.store.lockouts.size).toBe(0);
     const after = await fixture.store.findUserByEmail(EMAIL);
     expect(after?.passwordHash).toBe(before?.passwordHash);
@@ -103,6 +104,22 @@ describe('POST /api/auth/password/change', () => {
       fixture.store.auditEvents.find((event) => event.eventType === 'password_change_failed')?.metadata,
     ).toEqual({ reason: 'invalid_current_password' });
   }, 15000);
+
+  it('a current password longer than 128 code points answers 400 before any verification (DA-03-F07, DA-04-F07)', async () => {
+    const fixture = makeTestAuth();
+    app = await buildPasswordApp(fixture);
+    const login = await seedLoggedInUser(fixture, app, { email: EMAIL, password: OLD_PASSWORD });
+    const before = await fixture.store.findUserByEmail(EMAIL);
+    const res = await changeAs(app, login, { currentPassword: 'c'.repeat(129), newPassword: NEW_PASSWORD });
+    expect(res.statusCode).toBe(400);
+    expect(bodyOf(res).error?.code).toBe('validation_failed');
+    const fields = bodyOf(res).error?.details as { fields?: Array<{ field: string }> };
+    expect(fields.fields?.map((entry) => entry.field)).toContain('currentPassword');
+    expect(res.headers['cache-control']).toBe('no-store');
+    const after = await fixture.store.findUserByEmail(EMAIL);
+    expect(after?.passwordHash).toBe(before?.passwordHash);
+    expect(after?.credentialEpoch).toBe(before?.credentialEpoch);
+  });
 
   it('a new password equal to the old one answers 400 validation_failed', async () => {
     const fixture = makeTestAuth();

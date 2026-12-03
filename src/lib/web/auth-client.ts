@@ -71,6 +71,12 @@ export const PASSWORD_MAX_LENGTH = 128;
 /** TOTP codes are 6 digits (desain-auth section 3.1). */
 export const TOTP_CODE_LENGTH = 6;
 
+/** Recovery codes normalize to 16 characters (xxxx-xxxx-xxxx-xxxx). */
+export const RECOVERY_CODE_LENGTH = 16;
+
+/** Workspace names are at most 128 code points (server setup route). */
+export const WORKSPACE_NAME_MAX_LENGTH = 128;
+
 /** Per-request budget for page auth calls. Matches the boot guard total budget. */
 export const AUTH_REQUEST_TIMEOUT_MS = 15000;
 
@@ -292,80 +298,44 @@ export function parseSetupResult(data: unknown): SetupResult | null {
   return { id: data.id, email: data.email, workspaceId: data.workspaceId };
 }
 
-function parseSessionInfo(data: unknown): CurrentSessionInfo | null {
-  if (!isRecord(data)) {
-    return null;
-  }
-  if (
-    !nonEmptyString(data.id) ||
-    !nonEmptyString(data.deviceLabel) ||
-    !nonEmptyString(data.createdAt) ||
-    !nonEmptyString(data.lastSeenAt) ||
-    !nonEmptyString(data.absoluteExpiresAt) ||
-    !(data.stepUpAt === null || typeof data.stepUpAt === "string")
-  ) {
-    return null;
-  }
-  return {
-    id: data.id,
-    deviceLabel: data.deviceLabel,
-    createdAt: data.createdAt,
-    lastSeenAt: data.lastSeenAt,
-    absoluteExpiresAt: data.absoluteExpiresAt,
-    stepUpAt: data.stepUpAt,
-  };
-}
-
 /**
- * Parse the GET /api/auth/me shape. The required account fields are
- * strict; the metadata and session fields are optional so the probe
- * stays tolerant of the exact shape, mirroring session-check.ts.
+ * Parse the GET /api/auth/me shape. Delegates to the strict
+ * parseAuthMeData so the probe and the session view can never
+ * disagree about what counts as a valid account (DA-01-F09,
+ * DA-06-20): the server always returns the full session plus a
+ * createdAt string, so a shape without them is rejected here
+ * instead of being silently accepted as a partial account.
  */
 export function parseCurrentAccount(data: unknown): CurrentAccount | null {
-  if (!isRecord(data)) {
+  const parsed = parseAuthMeData(data);
+  if (parsed === null) {
     return null;
-  }
-  const role = parseRole(data.role);
-  if (
-    !nonEmptyString(data.id) ||
-    !nonEmptyString(data.email) ||
-    role === null ||
-    typeof data.totpEnabled !== "boolean"
-  ) {
-    return null;
-  }
-  const createdAt = data.createdAt;
-  const lastLoginAt = data.lastLoginAt;
-  const workspaceId = data.workspaceId;
-  if (
-    !(createdAt === undefined || createdAt === null || typeof createdAt === "string") ||
-    !(lastLoginAt === undefined || lastLoginAt === null || typeof lastLoginAt === "string") ||
-    !(workspaceId === undefined || workspaceId === null || typeof workspaceId === "string")
-  ) {
-    return null;
-  }
-  let session: CurrentSessionInfo | null = null;
-  if (data.session !== undefined && data.session !== null) {
-    session = parseSessionInfo(data.session);
-    if (session === null) {
-      return null;
-    }
   }
   return {
-    id: data.id,
-    email: data.email,
-    role,
-    totpEnabled: data.totpEnabled,
-    createdAt: typeof createdAt === "string" ? createdAt : null,
-    lastLoginAt: typeof lastLoginAt === "string" ? lastLoginAt : null,
-    workspaceId: typeof workspaceId === "string" ? workspaceId : null,
-    session,
+    id: parsed.id,
+    email: parsed.email,
+    role: parsed.role,
+    totpEnabled: parsed.totpEnabled,
+    createdAt: parsed.createdAt,
+    lastLoginAt: parsed.lastLoginAt,
+    workspaceId: parsed.workspaceId,
+    session: parsed.session,
   };
 }
 
 /** Email normalization, mirroring the server (desain-auth section 3.1 step 2). */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/**
+ * Email format check, mirroring the server isPlausibleEmail regex
+ * (desain-auth section 3.1). The login and setup pages share this
+ * one check (DA-01-F14, DA-03-F08) so a value the setup page
+ * accepts is never rejected as malformed by the login page.
+ */
+export function isValidEmailFormat(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 /** True when the value is a 6-digit TOTP code (whitespace around it is ignored). */
@@ -375,7 +345,29 @@ export function isValidTotpCode(code: string): boolean {
 
 /** True when the password meets the length rule the server enforces. */
 export function isValidSetupPassword(password: string): boolean {
-  return password.length >= PASSWORD_MIN_LENGTH && password.length <= PASSWORD_MAX_LENGTH;
+  // Count code points, not UTF-16 units, and reject NUL, exactly
+  // like the server passwordShapeIssue (DA-01-F14, DA-03-F08):
+  // a password of astral characters must measure the same on both
+  // sides, and a NUL byte must never reach the hasher.
+  if (password.includes("\0")) {
+    return false;
+  }
+  const length = [...password].length;
+  return length >= PASSWORD_MIN_LENGTH && length <= PASSWORD_MAX_LENGTH;
+}
+
+/**
+ * Normalize a recovery code the way the server does
+ * (totp-verify.ts normalizeRecoveryCode): trim, lowercase, strip
+ * whitespace and dashes. A valid code normalizes to 16 characters.
+ */
+export function normalizeRecoveryCode(code: string): string {
+  return code.trim().toLowerCase().replace(/[\s-]/g, "");
+}
+
+/** True when the value normalizes to a 16-character recovery code. */
+export function isValidRecoveryCode(code: string): boolean {
+  return normalizeRecoveryCode(code).length === RECOVERY_CODE_LENGTH;
 }
 
 function defaultCodeForStatus(status: number | null, context: ErrorContext): AuthClientErrorCode {
@@ -653,8 +645,13 @@ export async function loginWithTotp(
     }
     body = { challengeToken: verification.challengeToken, code };
   } else {
-    const recoveryCode = verification.recoveryCode.trim();
-    if (recoveryCode === "") {
+    // A recovery code is checked client-side in normalized form
+    // (DA-01-F14): a code that cannot be 16 characters after
+    // normalization never reaches the server, so a typo is a field
+    // error instead of a burned attempt. The server normalizes
+    // again; sending the normalized form is identical on the wire.
+    const recoveryCode = normalizeRecoveryCode(verification.recoveryCode);
+    if (recoveryCode.length !== RECOVERY_CODE_LENGTH) {
       throw new AuthClientError("VALIDATION_FAILED");
     }
     body = { challengeToken: verification.challengeToken, recoveryCode };

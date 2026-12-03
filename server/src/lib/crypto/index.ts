@@ -18,6 +18,10 @@ export {
   KeyRing,
   decodeEncryptionKey,
   loadKeyRingFromEnv,
+  normalizeSecretValue,
+  resolveEncryptionKeyValue,
+  type EncryptionKeyEnv,
+  type EncryptionKeyResolution,
   type KeyRingEntry,
   type KeyRingEnv,
 } from './key-ring.js';

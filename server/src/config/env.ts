@@ -40,6 +40,14 @@
 //   after the database is reachable; this module only records the flags
 //   it needs.
 
+// The single secret-normalization helper lives in the key ring
+// (DA-03-F09, DA-20-15): trim surrounding whitespace, and a value
+// that is empty after trim counts as unset. It is imported here so
+// the presence/length flags below can never disagree with the
+// runtime value the auth worker resolves from the same raw input.
+// Secret values themselves are never stored here and never logged.
+import { normalizeSecretValue, resolveEncryptionKeyValue } from '../lib/crypto/key-ring.js';
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -373,22 +381,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   // server/.env.example also names SECRETS_ENCRYPTION_KEY from the Fase 0
   // hygiene draft. Either name counts as configured; the secret owner
   // decides the single canonical name before the first deploy. Only the
-  // presence flag is recorded, never the value.
-  const encryptionKeyConfigured =
-    nonEmpty(env.ENCRYPTION_KEY) !== undefined || nonEmpty(env.SECRETS_ENCRYPTION_KEY) !== undefined;
+  // presence flag is recorded, never the value. Resolution is shared
+  // with the auth worker and the key ring (DA-02-K07, DA-20-10): the
+  // canonical name wins, the alias is a fallback only, and both names
+  // set to different keys is a boot warning here and a hard failure
+  // when the settings cipher loads.
+  const keyResolution = resolveEncryptionKeyValue(env);
+  const encryptionKeyConfigured = keyResolution.raw !== undefined;
   if (!encryptionKeyConfigured) {
     warnings.push('ENCRYPTION_KEY is not set; sealed secrets cannot be handled until it is set.');
-  } else if (nonEmpty(env.ENCRYPTION_KEY) === undefined) {
+  } else if (!keyResolution.canonicalSet) {
     warnings.push('Only SECRETS_ENCRYPTION_KEY is set; the canonical name is ENCRYPTION_KEY.');
+  }
+  if (keyResolution.mismatch) {
+    warnings.push(
+      'ENCRYPTION_KEY and SECRETS_ENCRYPTION_KEY decode to different keys; the canonical value is used for TOTP and the settings cipher refuses to load until the mismatch is resolved.',
+    );
   }
 
   const setupTokenRaw = env.SETUP_TOKEN;
-  const setupTokenConfigured = nonEmpty(setupTokenRaw) !== undefined;
-  const setupTokenLengthOk = setupTokenConfigured && (setupTokenRaw as string).trim().length >= MIN_SECRET_LENGTH;
+  // The flag is computed from the normalized value (DA-03-F09,
+  // DA-20-15): the runtime comparison in the auth worker uses the
+  // same trimmed value, so a token with surrounding whitespace can
+  // no longer pass the length check yet fail every setup attempt.
+  // A raw value that differs from its trimmed form is a boot
+  // warning naming the variable only, never the value; it is not a
+  // boot refusal (only the refusals listed in the header refuse
+  // boot), because trimming already removes the hazard.
+  const setupToken = normalizeSecretValue(setupTokenRaw);
+  const setupTokenConfigured = setupToken !== undefined;
+  const setupTokenLengthOk = setupTokenConfigured && (setupToken as string).length >= MIN_SECRET_LENGTH;
   if (!setupTokenConfigured) {
     warnings.push('SETUP_TOKEN is not set; first-account setup cannot run until it is set.');
   } else if (!setupTokenLengthOk) {
     warnings.push('SETUP_TOKEN is shorter than the required minimum length.');
+  }
+  if (setupToken !== undefined && setupTokenRaw !== undefined && setupToken !== setupTokenRaw) {
+    warnings.push('SETUP_TOKEN has leading or trailing whitespace; the trimmed value is used.');
   }
 
   let maxBodyBytes = DEFAULT_BODY_LIMIT_BYTES;

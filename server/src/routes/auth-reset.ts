@@ -35,7 +35,14 @@
 //   break the pinned genericity, so unknown fields are ignored
 //   here. This leniency is an anti-enumeration exception for
 //   these two routes only; it does not change validation anywhere
-//   else in the auth group.
+//   else in the auth group. The one exception to the leniency is
+//   length: reset-confirm answers 400 validation_failed before
+//   token validation when the token exceeds 1024 code points or
+//   the new password exceeds 128 (DA-03-F07, DA-04-F07). Whether
+//   the unknown-field leniency itself is ratified or must be
+//   replaced by strict rejection is still a decision for the AD
+//   forum; the pinned test in auth-reset.spec.ts records the
+//   current behavior.
 // - No route in this file reads the Authorization header, sets a
 //   session cookie, or returns a token. A reset is not a login.
 //
@@ -58,6 +65,8 @@ import { requireStore, type AuthContext } from '../auth/context.js';
 import { clientIp, normalizeEmail, truncateUserAgent } from '../auth/crypto.js';
 import { recordAudit } from '../auth/service.js';
 import type { AuthStore } from '../auth/store.js';
+import { validationFailed, type FieldIssue } from '../auth/validation.js';
+import { PASSWORD_MAX_LENGTH, type AuditEventType } from '../auth/values.js';
 import {
   completePasswordReset,
   PASSWORD_RESET_COMPLETED_EVENT,
@@ -94,6 +103,15 @@ function stringField(body: Record<string, unknown>, name: string): string {
   const value = body[name];
   return typeof value === 'string' ? value : '';
 }
+
+// Route-level code-point bound for the reset token (DA-03-F07,
+// DA-04-F07): a token is an opaque 43-character value, so 1024
+// code points is already generous; anything longer answers 400
+// validation_failed before any token validation, so a megabyte
+// body can never reach the hash comparison. The new password uses
+// PASSWORD_MAX_LENGTH, the same 128-code-point bound as every
+// other password field.
+const RESET_TOKEN_MAX_CODE_POINTS = 1024;
 
 // Atomic increment-and-check for one bucket, in the setup-scope
 // style: every attempt counts, and concurrent attempts cannot
@@ -226,6 +244,23 @@ export async function registerAuthResetRoutes(app: FastifyInstance, deps: AuthRe
     if (!decision.allowed) {
       sendRateLimited(reply, request.id, decision.retryAfterSeconds);
       return reply;
+    }
+
+    // DA-03-F07, DA-04-F07: over-long fields answer 400
+    // validation_failed before token validation. A missing token
+    // is still an empty string here, so it still answers
+    // invalid_action_token below, and a missing new password still
+    // answers validation_failed after the token check, exactly as
+    // pinned in auth-reset.spec.ts; only the length caps are new.
+    const boundIssues: FieldIssue[] = [];
+    if ([...token].length > RESET_TOKEN_MAX_CODE_POINTS) {
+      boundIssues.push({ field: 'token', issue: 'token must be at most 1024 code points' });
+    }
+    if ([...newPassword].length > PASSWORD_MAX_LENGTH) {
+      boundIssues.push({ field: 'newPassword', issue: 'newPassword must be at most 128 code points' });
+    }
+    if (boundIssues.length > 0) {
+      throw validationFailed(boundIssues);
     }
 
     const validated = await validateResetToken({ store, resetStore, token, nowMs });

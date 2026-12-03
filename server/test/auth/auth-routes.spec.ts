@@ -138,6 +138,39 @@ describe('auth core routes', () => {
       expect(fixture.store.auditEvents.map((event) => event.eventType)).toContain('installation_failed');
     });
 
+    it('answers 503 when no adequate setup token is configured (DA-02-F15)', async () => {
+      const shortFixture = makeTestAuth({ setupToken: 'too-short' });
+      const shortApp = await buildTestApp(shortFixture.auth);
+      try {
+        const res = await shortApp.inject({
+          method: 'POST',
+          url: '/api/auth/setup',
+          headers: { ...publicHeaders(), ...jsonPayload({}).headers },
+          payload: JSON.stringify({ setupToken: 'too-short', email: 'a@example.invalid', password: PASSWORD }),
+        });
+        expect(res.statusCode).toBe(503);
+        expect(bodyOf(res).error?.code).toBe('service_unavailable');
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(await shortFixture.store.getUserCount()).toBe(0);
+      } finally {
+        await shortApp.close();
+      }
+      const missingFixture = makeTestAuth({ setupToken: undefined });
+      const missingApp = await buildTestApp(missingFixture.auth);
+      try {
+        const res = await missingApp.inject({
+          method: 'POST',
+          url: '/api/auth/setup',
+          headers: { ...publicHeaders(), ...jsonPayload({}).headers },
+          payload: JSON.stringify({ setupToken: TEST_SETUP_TOKEN, email: 'a@example.invalid', password: PASSWORD }),
+        });
+        expect(res.statusCode).toBe(503);
+        expect(bodyOf(res).error?.code).toBe('service_unavailable');
+      } finally {
+        await missingApp.close();
+      }
+    });
+
     it('rate-limits setup attempts per IP with Retry-After', async () => {
       for (let i = 0; i < 5; i += 1) {
         const res = await app.inject({

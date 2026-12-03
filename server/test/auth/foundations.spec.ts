@@ -17,8 +17,10 @@ import {
   deviceLabelFromUserAgent,
   hashToken,
   isPlausibleEmail,
+  isTrustedPeerIp,
   newOpaqueToken,
   normalizeEmail,
+  normalizeIpAddress,
   rateLimitKey,
   safeEqual,
   truncateUserAgent,
@@ -121,8 +123,43 @@ describe('client identity helpers', () => {
     } as unknown as FastifyRequest;
     expect(clientIp(forwarded, true)).toBe('203.0.113.7');
     expect(clientIp(forwarded, false)).toBe('10.0.0.9');
+    // An invalid header value falls back to the socket peer instead
+    // of to undefined, so the client still lands in exactly one
+    // rate-limit bucket (DA-02-F21, DA-03-F06, DA-05-11, DA-30-U-10).
     const spoofed = { headers: { 'x-forwarded-for': 'not-an-ip' }, ip: '10.0.0.9' } as unknown as FastifyRequest;
-    expect(clientIp(spoofed, true)).toBeUndefined();
+    expect(clientIp(spoofed, true)).toBe('10.0.0.9');
+  });
+
+  it('ignores proxy headers from an untrusted peer', () => {
+    const direct = {
+      headers: { 'x-forwarded-for': '203.0.113.7', 'cf-connecting-ip': '203.0.113.7' },
+      ip: '203.0.113.99',
+    } as unknown as FastifyRequest;
+    expect(clientIp(direct, true)).toBe('203.0.113.99');
+  });
+
+  it('prefers CF-Connecting-IP over X-Forwarded-For from a trusted peer', () => {
+    const viaCloudflare = {
+      headers: { 'x-forwarded-for': '203.0.113.7, 198.51.100.1', 'cf-connecting-ip': '198.51.100.44' },
+      ip: '172.17.0.3',
+    } as unknown as FastifyRequest;
+    expect(clientIp(viaCloudflare, true)).toBe('198.51.100.44');
+  });
+
+  it('canonicalizes the client IP', () => {
+    expect(normalizeIpAddress('::ffff:203.0.113.7')).toBe('203.0.113.7');
+    expect(normalizeIpAddress('2001:0DB8:0000:0000:0000:FF00:0042:8329')).toBe('2001:db8::ff00:42:8329');
+    expect(normalizeIpAddress('::1')).toBe('::1');
+    expect(normalizeIpAddress('not-an-ip')).toBeUndefined();
+    expect(normalizeIpAddress(undefined)).toBeUndefined();
+    expect(isTrustedPeerIp('127.0.0.1')).toBe(true);
+    expect(isTrustedPeerIp('10.0.0.9')).toBe(true);
+    expect(isTrustedPeerIp('172.16.0.1')).toBe(true);
+    expect(isTrustedPeerIp('172.32.0.1')).toBe(false);
+    expect(isTrustedPeerIp('192.168.1.1')).toBe(true);
+    expect(isTrustedPeerIp('203.0.113.7')).toBe(false);
+    expect(isTrustedPeerIp('fd00::1')).toBe(true);
+    expect(isTrustedPeerIp('2001:db8::1')).toBe(false);
   });
 
   it('normalizes and plausibility-checks emails', () => {

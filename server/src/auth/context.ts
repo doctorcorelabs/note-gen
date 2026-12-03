@@ -23,6 +23,8 @@
 import { randomBytes } from 'node:crypto';
 import { createDb, type DbHandle } from '../db/index.js';
 import type { ServerConfig } from '../config/env.js';
+import { MIN_SECRET_LENGTH } from '../config/env.js';
+import { normalizeSecretValue, resolveEncryptionKeyValue } from '../lib/crypto/key-ring.js';
 import { ApiError } from '../plugins/envelope.js';
 import { Argon2PasswordHasher, type PasswordHasher } from './passwords.js';
 import { DrizzleAuthStore, type AuthStore } from './store.js';
@@ -32,6 +34,13 @@ export interface AuthContext {
   hasher: PasswordHasher;
   authSecret: string | undefined;
   setupToken: string | undefined;
+  // Length flag for the configured setup token (DA-02-F15): the
+  // setup handler refuses setup while this is false, so a short or
+  // missing token can never guard setup, including on the AD-72
+  // warn-and-continue path where boot proceeded without the
+  // prerequisite. Computed from the normalized token when the
+  // override is absent.
+  setupTokenLengthOk: boolean;
   encryptionKey: string | undefined;
   // Retired encryption key values, in trial order, for opening
   // TOTP seals made before a rotation (DA-02-K02). Parsed from
@@ -55,6 +64,7 @@ export interface AuthContextOverrides {
   hasher?: PasswordHasher;
   authSecret?: string | undefined;
   setupToken?: string | undefined;
+  setupTokenLengthOk?: boolean;
   encryptionKey?: string | undefined;
   previousEncryptionKeys?: readonly string[];
   canonicalOrigin?: string | undefined;
@@ -72,12 +82,22 @@ export function createAuthContext(overrides: AuthContextOverrides = {}): AuthCon
   // cached; its only purpose is to give unknown-email logins the same
   // Argon2 cost as a real verification (anti-enumeration timing).
   let dummyPassword: string | null = null;
+  // Secret values are normalized once here (DA-03-F09, DA-20-15):
+  // surrounding whitespace is trimmed and a whitespace-only value
+  // counts as unset, so the runtime value can never disagree with
+  // the length flag computed from it. AUTH_SECRET is deliberately
+  // NOT trimmed: it is used raw as an HMAC key everywhere, so
+  // trimming it would silently rotate every derived value; there
+  // is no comparison mismatch for it to fix.
+  const setupToken = normalizeSecretValue(overrides.setupToken);
   return {
     store: overrides.store ?? null,
     hasher,
     authSecret: overrides.authSecret,
-    setupToken: overrides.setupToken,
-    encryptionKey: overrides.encryptionKey,
+    setupToken,
+    setupTokenLengthOk:
+      overrides.setupTokenLengthOk ?? (setupToken !== undefined && setupToken.length >= MIN_SECRET_LENGTH),
+    encryptionKey: normalizeSecretValue(overrides.encryptionKey),
     previousEncryptionKeys: overrides.previousEncryptionKeys ?? [],
     canonicalOrigin: overrides.canonicalOrigin,
     trustProxy: overrides.trustProxy ?? false,
@@ -163,11 +183,16 @@ export function createAuthContextFromConfig(
       store = null;
     }
   }
+  // The encryption key is resolved through the shared resolver
+  // (DA-02-K07, DA-20-10): the canonical ENCRYPTION_KEY wins, the
+  // legacy SECRETS_ENCRYPTION_KEY is a fallback only, and a
+  // mismatch between the two is a boot warning in env config and a
+  // hard failure when the settings cipher loads. Whether the alias
+  // is removed stays an open integrator decision (recorded in the
+  // V3-01b report; server/.env.example already says the alias is
+  // not for new deployments).
   const encryptionKey =
-    overrides.encryptionKey ??
-    process.env.ENCRYPTION_KEY ??
-    process.env.SECRETS_ENCRYPTION_KEY ??
-    undefined;
+    overrides.encryptionKey ?? resolveEncryptionKeyValue(process.env).raw ?? undefined;
   const previousEncryptionKeys =
     overrides.previousEncryptionKeys ?? parsePreviousEncryptionKeys(process.env.ENCRYPTION_PREVIOUS_KEYS);
   const base = createAuthContext({

@@ -97,14 +97,11 @@ import {
   verifyTotpProof,
   type TotpEnrollmentStore,
 } from '../services/auth/totp-enroll.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthTotpRouteDeps {
   auth: AuthContext;
   enrollment: TotpEnrollmentStore;
-}
-
-function noStore(reply: FastifyReply): void {
-  reply.header('Cache-Control', 'no-store');
 }
 
 function requestIp(request: FastifyRequest, auth: AuthContext): string | undefined {
@@ -219,6 +216,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // logging in with the old secret, and an expired stage simply
   // requires a fresh start.
   app.post('/api/auth/totp/enroll/start', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const loaded = await loadSteppedUp(request);
     rejectNonEmptyBody(request.body);
     const key = sealKeyOr503();
@@ -233,7 +231,6 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
         stagedAt: now,
       }),
     );
-    noStore(reply);
     return reply.code(200).send(
       successEnvelope({
         otpauthUrl: buildOtpauthUrl(loaded.user.email, secret),
@@ -253,6 +250,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // The confirmation step is recorded by activation itself, so no
   // separate step claim runs here.
   app.post('/api/auth/totp/enroll/confirm', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const body = requireBodyObject(request.body);
     const issues: FieldIssue[] = [...unknownFieldIssues(body, ['code'])];
     const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
@@ -303,6 +301,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // prove possession with exactly one of a TOTP code or a
   // recovery code.
   app.post('/api/auth/totp/disable', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+    noStore(reply);
     const loaded = await loadSteppedUp(request);
     const store = requireStore(auth);
     const nowMs = auth.clock();
@@ -368,6 +367,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
     '/api/auth/totp/recovery-codes/regenerate',
     sessionRoute(),
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const body = requireBodyObject(request.body);
       const issues: FieldIssue[] = [...unknownFieldIssues(body, ['code'])];
       const code = requiredString(body, 'code', issues, { maxCodePoints: 64 });
@@ -392,7 +392,6 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
       const batch = newRecoveryCodeBatch(now);
       await unavailableOnDbError(() => enrollment.replaceRecoveryCodes(loaded.user.id, batch));
       await auditTotpEvent(request, loaded.user.id, RECOVERY_CODES_REGENERATED_EVENT);
-      noStore(reply);
       return reply.code(200).send(successEnvelope({ codes: batch.codes }));
     },
   );

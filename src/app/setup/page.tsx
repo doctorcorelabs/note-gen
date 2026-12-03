@@ -34,9 +34,11 @@ import {
   AuthClientError,
   createFirstAccount,
   getSharedAuthSession,
+  isValidEmailFormat,
   isValidSetupPassword,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
+  WORKSPACE_NAME_MAX_LENGTH,
   type AuthClientErrorCode,
 } from '@/lib/web/auth-client'
 
@@ -81,6 +83,7 @@ export default function SetupPage() {
   const [busy, setBusy] = useState(false)
   const [errorCode, setErrorCode] = useState<AuthClientErrorCode | null>(null)
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null)
+  const [errorDetail, setErrorDetail] = useState<{ requestId: string | null; retryable: boolean } | null>(null)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const tokenRef = useRef<HTMLInputElement>(null)
 
@@ -95,7 +98,7 @@ export default function SetupPage() {
     if (setupToken.trim() === '') {
       return 'Enter the setup token from the deployment.'
     }
-    if (email.trim() === '' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (email.trim() === '' || !isValidEmailFormat(email)) {
       return 'Enter a valid email address.'
     }
     if (!isValidSetupPassword(password)) {
@@ -103,6 +106,12 @@ export default function SetupPage() {
     }
     if (password !== confirmPassword) {
       return 'The passwords do not match.'
+    }
+    // The server caps the workspace name at 128 code points
+    // (DA-01-F14): reject a longer name here with a field error
+    // instead of a server 400 after the submit.
+    if ([...workspaceName.trim()].length > WORKSPACE_NAME_MAX_LENGTH) {
+      return `Use a workspace name of at most ${WORKSPACE_NAME_MAX_LENGTH} characters.`
     }
     return null
   }
@@ -120,6 +129,7 @@ export default function SetupPage() {
     setBusy(true)
     setErrorCode(null)
     setRetryAfterSeconds(null)
+    setErrorDetail(null)
     setFieldError(null)
     try {
       await createFirstAccount(getSharedAuthSession(), {
@@ -146,10 +156,12 @@ export default function SetupPage() {
         } else {
           setErrorCode(error.code)
           setRetryAfterSeconds(error.retryAfterSeconds)
+          setErrorDetail({ requestId: error.requestId, retryable: error.retryable })
         }
       } else {
         setErrorCode('SERVER_ERROR')
         setRetryAfterSeconds(null)
+        setErrorDetail(null)
       }
     } finally {
       setBusy(false)
@@ -207,9 +219,22 @@ export default function SetupPage() {
         </CardHeader>
         <CardContent>
           {errorCode !== null && (
-            <p role="alert" className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {errorMessage(errorCode, retryAfterSeconds)}
-            </p>
+            <div className="mb-4">
+              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {errorMessage(errorCode, retryAfterSeconds)}
+              </p>
+              {errorDetail !== null && (
+                <p className="mt-2 font-mono text-xs text-muted-foreground">
+                  Code: {errorCode}
+                  {errorDetail.requestId !== null ? ` · Request ID: ${errorDetail.requestId}` : ''}
+                  {errorDetail.retryable
+                    ? ' · Please try again.'
+                    : errorCode === 'VALIDATION_FAILED'
+                      ? ' · Check your input and try again.'
+                      : ''}
+                </p>
+              )}
+            </div>
           )}
           <form onSubmit={handleSubmit} noValidate>
             <div className="flex flex-col gap-4">

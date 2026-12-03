@@ -766,7 +766,7 @@ export async function registerWorkspaceMoveRoutes(
             suggestedCopyPath: await suggestedCopyPath(rootReal, source),
           };
           throw new ApiError(412, 'revision_conflict', 'The file has changed since it was last read.', {
-            details: { detail: `path: ${source}`, ...conflictDetails(state) },
+            details: conflictDetails(state),
           });
         }
       }

@@ -73,6 +73,7 @@ import {
   type FieldIssue,
 } from '../auth/validation.js';
 import { PASSWORD_MAX_LENGTH, STEP_UP_FAILURE_LIMIT, STEP_UP_FAILURE_WINDOW_MS } from '../auth/values.js';
+import { noStore } from './response-headers.js';
 
 export interface AuthStepUpRouteDeps {
   auth: AuthContext;
@@ -90,6 +91,7 @@ export async function registerAuthStepUpRoutes(app: FastifyInstance, deps: AuthS
     '/api/auth/step-up',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      noStore(reply);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.unauthenticated();
