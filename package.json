@@ -5,7 +5,7 @@
   "license": "GPL-3.0-only",
   "scripts": {
     "dev": "pnpm plugin-runtime:build && pnpm markdown-lexer:build && next dev --turbopack -p 3456 -H 0.0.0.0",
-    "build": "pnpm plugin-runtime:build && pnpm markdown-lexer:build && next build --turbopack && pnpm build:prune-maps",
+    "build": "pnpm plugin-runtime:build && node scripts/check-plugin-runtime-hash.mjs && pnpm markdown-lexer:build && next build --turbopack && pnpm build:prune-maps",
     "plugin-runtime:build": "esbuild src/lib/plugins/runtime/plugin-runtime.worker.ts --bundle --format=esm --platform=browser --target=es2022 --minify --outfile=public/plugin-runtime.js",
     "plugin-runtime:watch": "pnpm plugin-runtime:build --watch",
     "markdown-lexer:build": "esbuild src/app/core/main/editor/markdown/markdown-lexer-worker.ts --bundle --format=esm --platform=browser --target=es2022 --minify --outfile=public/markdown-lexer.js",

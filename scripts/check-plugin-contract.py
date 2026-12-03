@@ -1,4 +1,13 @@
-"""Check the host's pinned npm dependency and native plugin protocol version."""
+"""Check the host's pinned npm dependency and fork plugin protocol version.
+
+Legs: (1) the installed @notegen/plugin-api package version matches the
+host dependency; (2) the package metadata matches its exported protocol
+version; (3) the fork-owned TypeScript constant FORK_PLUGIN_API_VERSION
+(src/lib/plugins/plugin-api-version.ts, DA-14-N13, F8 section 7.5)
+matches the exported protocol version. The Rust host file
+src-tauri/src/plugins.rs is deliberately NOT a leg: it does not ship in
+the web build, so checking it proves nothing about the web build.
+"""
 from argparse import ArgumentParser
 from pathlib import Path
 import json
@@ -29,8 +38,8 @@ if not match:
 version = match.group(1)
 if metadata['notegen']['pluginApiVersion'] != version:
     raise SystemExit('Plugin API package metadata differs from its exported protocol version')
-native = (host / 'src-tauri/src/plugins.rs').read_text()
-match = re.search(r'PLUGIN_API_VERSION: &str = "([^"]+)"', native)
+fork = (host / 'src/lib/plugins/plugin-api-version.ts').read_text()
+match = re.search(r"FORK_PLUGIN_API_VERSION\s*=\s*['\"]([^'\"]+)['\"]", fork)
 if not match or match.group(1) != version:
-    raise SystemExit('Native host protocol version differs from the plugin API package')
+    raise SystemExit('Fork plugin protocol version differs from the plugin API package')
 print(f'Host and @notegen/plugin-api@{dependency} use protocol {version}')

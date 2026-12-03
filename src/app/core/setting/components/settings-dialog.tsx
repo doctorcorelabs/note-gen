@@ -27,6 +27,8 @@ import SecuritySettingsPage from '../security/page'
 import { gatedSettingPages } from './setting-disabled-notice'
 import { SettingTab } from './setting-tab'
 import { hasPluginSettingsContent } from '@/lib/plugins/display-preferences'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
+import { shouldFallBackFromUnavailablePluginSection } from '@/lib/plugins/plugin-off-fallback'
 import { useShallow } from 'zustand/react/shallow'
 import { usePluginStore } from '@/stores/plugins'
 import { PluginSettingsPage } from '../plugins/plugin-settings-page'
@@ -50,6 +52,10 @@ export function SettingsDialog() {
   const settingsPlugins = usePluginStore(useShallow(state => state.installed.filter(plugin =>
     state.isEnabled(plugin.manifest.id) && hasPluginSettingsContent(plugin))))
   const initialized = usePluginStore(state => state.initialized)
+  // DA13-N04: explicit OFF branch. While the kill switch is active
+  // the host never initializes, so the fallback must not wait for
+  // `initialized`; the plugin surface is known to be empty now.
+  const killSwitchActive = isPluginKillSwitchActive()
   const { lastSettingPage, setLastSettingPage } = useSettingStore()
   const {
     open,
@@ -61,17 +67,26 @@ export function SettingsDialog() {
   const [mountedSections, setMountedSections] = useState<SettingSection[]>([activeSection])
   const pluginSectionAvailable = useCallback((section: string) => settingsPlugins.some(plugin =>
     `plugin:${plugin.manifest.id}` === section), [settingsPlugins])
-  const selectedSection = isPluginSettingSection(activeSection) && initialized && !pluginSectionAvailable(activeSection)
-    ? 'plugins' : activeSection
+  const selectedSection = shouldFallBackFromUnavailablePluginSection({
+    isPluginSection: isPluginSettingSection(activeSection),
+    sectionAvailable: pluginSectionAvailable(activeSection),
+    initialized,
+    killSwitchActive,
+  }) ? 'plugins' : activeSection
   const sectionsToRender = [...new Set([...mountedSections, selectedSection])].filter(section =>
     !isPluginSettingSection(section) || pluginSectionAvailable(section))
 
   useEffect(() => {
-    if (initialized && isPluginSettingSection(activeSection) && !pluginSectionAvailable(activeSection)) {
+    if (shouldFallBackFromUnavailablePluginSection({
+      isPluginSection: isPluginSettingSection(activeSection),
+      sectionAvailable: pluginSectionAvailable(activeSection),
+      initialized,
+      killSwitchActive,
+    })) {
       setActiveSection('plugins')
       setLastSettingPage('plugins')
     }
-  }, [initialized, pluginSectionAvailable, activeSection, setActiveSection, setLastSettingPage])
+  }, [initialized, killSwitchActive, pluginSectionAvailable, activeSection, setActiveSection, setLastSettingPage])
 
   useEffect(() => {
     if (open) return
@@ -83,7 +98,9 @@ export function SettingsDialog() {
           ? 'record'
           : lastSettingPage
     if (isPluginSettingSection(storedSection)) {
-      if (!initialized) return
+      // DA13-N04: explicit OFF branch (see above); do not wait for
+      // init while the kill switch is active.
+      if (!initialized && !killSwitchActive) return
       const nextSection = pluginSectionAvailable(storedSection) ? storedSection : 'plugins'
       setActiveSection(nextSection)
       if (nextSection !== storedSection) setLastSettingPage(nextSection)
@@ -93,7 +110,7 @@ export function SettingsDialog() {
     if (lastSettingPage === 'dev' || lastSettingPage === 'chat' || lastSettingPage === 'webClipper') {
       setLastSettingPage(lastSettingPage === 'webClipper' ? 'record' : 'general')
     }
-  }, [lastSettingPage, open, setActiveSection, setLastSettingPage, initialized, pluginSectionAvailable])
+  }, [lastSettingPage, open, setActiveSection, setLastSettingPage, initialized, killSwitchActive, pluginSectionAvailable])
 
   useLayoutEffect(() => {
     const scrollViewport = contentRef.current?.querySelector<HTMLElement>('[data-setting-scroll] [data-slot="scroll-area-viewport"]')

@@ -32,6 +32,7 @@ import {
   type InstalledPlugin,
   type PluginWorkspaceBinding,
 } from '@/lib/plugins/internal-types'
+import { getAdvertisedPluginCapabilities } from '@/lib/plugins/plugin-phase-sets'
 import type {
   PluginHostToWorkerMessage,
   PluginRpcMethod,
@@ -213,6 +214,9 @@ export class CommunityPluginRuntime {
         locale: this.locale,
         messages: this.messages,
         settings: this.settings,
+        // DA13-N03: capabilities computed by the host from the effective
+        // phase, so the worker and the broker advertise the same list.
+        capabilities: getAdvertisedPluginCapabilities(this.surface),
       })
     } catch (error) {
       this.fail(toPluginError(error))

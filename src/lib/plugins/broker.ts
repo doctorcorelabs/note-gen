@@ -56,6 +56,7 @@ import { readPluginEditorTarget } from '@/lib/plugins/editor-targets'
 import { registerPluginCommandHandler } from '@/lib/plugins/command-registry'
 import { invokePluginBackend } from '@/lib/plugins/backend'
 import { assertPluginsEnabled } from '@/lib/plugins/plugin-kill-switch'
+import { getAdvertisedPluginCapabilities } from '@/lib/plugins/plugin-phase-sets'
 import {
   getPluginManifestFingerprint,
   type InstalledPlugin,
@@ -1502,7 +1503,11 @@ export function createPluginContext(options: {
       id: pluginId,
       version: plugin.manifest.version,
       apiVersion: PLUGIN_API_VERSION,
-      capabilities: ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'related-notes-search'] as PluginContext['plugin']['capabilities'],
+      // DA13-N03: capabilities are derived from the effective phase,
+      // never hardcoded. While the phase gate is missing the
+      // effective phase is 'off' and this list is empty, so a plugin
+      // is never promised a method its phase blocks.
+      capabilities: getAdvertisedPluginCapabilities('main') as PluginContext['plugin']['capabilities'],
     },
     log: {
       info: message => { guard(); usePluginStore.getState().addLog({ pluginId, level: 'info', message }) },

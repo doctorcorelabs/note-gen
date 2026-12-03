@@ -86,6 +86,11 @@ export function PluginSandboxedView({ scope, resourceId }: { scope: string; reso
       const script = decoder.decode(scriptBytes).replace(/<\/script/gi, '<\\/script')
       const style = decoder.decode(styleBytes).replace(/<\/style/gi, '<\\/style')
       const token = crypto.randomUUID().replaceAll('-', '')
+      // DA-14-N12: the three parent.postMessage calls inside this template
+      // use '*' because the frame is a srcdoc document, so its origin is
+      // opaque and a deployment-origin targetOrigin would never match.
+      // The control is the per-load random token plus the receiver checks
+      // on event.source and event.data.token below.
       const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${token}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer"><style>${style}</style></head><body style="margin:0;width:100vw;height:100vh;overflow:hidden"><script nonce="${token}">window.__notegenFrameToken='${token}';window.addEventListener('error',function(event){parent.postMessage({type:'notegen:embedded-view-error',token:'${token}',message:String(event.message)},'*')});window.addEventListener('unhandledrejection',function(event){parent.postMessage({type:'notegen:embedded-view-error',token:'${token}',message:String(event.reason)},'*')});</script><script nonce="${token}">${script}</script><script nonce="${token}">parent.postMessage({type:'notegen:embedded-view-ready',token:'${token}'},'*')</script></body></html>`
       readyListener = event => {
         if (!alive || (event.source && event.source !== frame.current?.contentWindow)) return
@@ -137,6 +142,10 @@ export function PluginSandboxedView({ scope, resourceId }: { scope: string; reso
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
         themeObserver.observe(document.head, { childList: true, characterData: true, subtree: true })
         const initialTheme = theme()
+        // DA-14-N12: '*' is required here too: the target window is the
+        // same opaque-origin srcdoc frame, so the deployment origin would
+        // not match and init would never arrive. The token plus the
+        // transferred MessageChannel port identify the intended frame.
         frame.current?.contentWindow?.postMessage({
           type: 'notegen:embedded-view-init', protocol: 1, token: frameToken, locale,
           capabilities: [],

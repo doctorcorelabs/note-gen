@@ -5,11 +5,14 @@ import type {
   PluginMarketRelease,
   PluginMarketStatistics,
   PluginPermissionName,
-  PluginPlatform,
   PluginViewContribution,
   PluginSettingValue,
 } from '@/lib/plugins/types'
 import { compareSemver, satisfiesSemverRange } from '@/lib/plugins/manifest'
+import {
+  manifestSupportsPlatform,
+} from '@/lib/plugins/manifest'
+import type { ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
 import { PLUGIN_API_VERSION } from '@/lib/plugins/types'
 
 export function normalizePluginLocale(locale: string): string {
@@ -74,6 +77,29 @@ export function getLatestDesktopRelease(
     .sort((left, right) => compareSemver(right.version, left.version))[0]
 }
 
+/**
+ * Web counterpart of getLatestDesktopRelease (DA14-K03). A web release is
+ * a release whose platform list declares 'web'. The market index does
+ * not carry web releases yet, so this returns undefined for every entry
+ * today; that is the honest state, and the marketplace tab shows the
+ * incompatible badge instead of offering a desktop release as if it
+ * were a web release. The static platforms type does not know 'web'
+ * (SDK type, see manifest.ts), so the check reads the list as strings.
+ */
+export function getLatestWebRelease(
+  entry: PluginMarketEntry,
+  appVersion?: string,
+): PluginMarketRelease | undefined {
+  return [...entry.releases]
+    .filter((release) => (
+      release.revoked === undefined
+      && (release.platforms as readonly string[]).includes('web')
+      && (!appVersion || compareSemver(appVersion, release.minAppVersion) >= 0)
+      && satisfiesSemverRange(PLUGIN_API_VERSION, release.apiVersion)
+    ))
+    .sort((left, right) => compareSemver(right.version, left.version))[0]
+}
+
 export function hasNewerVersion(currentVersion: string, nextVersion: string | undefined): boolean {
   return Boolean(nextVersion && compareSemver(nextVersion, currentVersion) > 0)
 }
@@ -93,9 +119,9 @@ export function getPluginDownloads(entry: PluginMarketEntry, statistics: PluginM
   return covered ? 0 : null
 }
 
-export function getPluginUpdatedAt(entry: PluginMarketEntry): number {
+export function getPluginUpdatedAt(entry: PluginMarketEntry, platform: ForkPluginPlatform = 'desktop'): number {
   return Math.max(0, ...entry.releases
-    .filter(release => release.revoked === undefined && release.platforms.includes('desktop'))
+    .filter(release => release.revoked === undefined && manifestSupportsPlatform(release.platforms, platform))
     .map(release => Date.parse(release.publishedAt) || 0))
 }
 
@@ -167,7 +193,7 @@ export const permissionOrder: PluginPermissionName[] = [
   'network.fetch',
 ]
 
-export const platformOrder: PluginPlatform[] = ['desktop', 'ios', 'android']
+export const platformOrder: ForkPluginPlatform[] = ['desktop', 'ios', 'android', 'web']
 
 /** Workspace title overrides are declared as a string setting named <view id>.title. */
 export function resolvePluginViewTitle(

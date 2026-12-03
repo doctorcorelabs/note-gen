@@ -1066,6 +1066,7 @@
         "homepage": "项目主页",
         "noPermissions": "未申请受保护权限",
         "unavailable": "当前不可用",
+        "webIncompatible": "与 Web 不兼容",
         "categoryLabel": "分类标签",
         "allCategories": "全部",
         "sortLabel": "插件排序",

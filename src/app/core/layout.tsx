@@ -42,6 +42,7 @@ import { LocalMcpBridge } from "@/components/local-mcp-bridge"
 import { PluginCommandPalette } from "@/components/plugins/plugin-command-palette"
 import { PluginHostBridge } from "@/components/plugins/plugin-host-bridge"
 import { PluginDialogHost } from "@/components/plugins/plugin-dialog-host"
+import { isPluginKillSwitchActive } from "@/lib/plugins/plugin-kill-switch"
 import { DesktopScreenshotBridge } from "@/components/desktop-screenshot-bridge"
 
 export default function RootLayout({
@@ -71,7 +72,19 @@ export default function RootLayout({
     let cancelled = false
     let unlistenPluginInstall: (() => void) | undefined
     const handlePluginInstall = (request: { pluginId?: unknown }) => {
-      if (typeof request.pluginId === 'string') openPluginInstall(request.pluginId)
+      if (typeof request.pluginId !== 'string') return
+      // DA13-N05: the B3 deep-link install path is closed in web. The
+      // listener below is already not registered in web (A30-03), but
+      // the handler itself must also refuse, so a future window adapter
+      // that supports listen cannot revive this path without a gate:
+      // an install request in web opens the plugins settings page,
+      // which is gated (the market is off), instead of the review
+      // dialog.
+      if (isPluginKillSwitchActive()) {
+        openSettings('plugins')
+        return
+      }
+      openPluginInstall(request.pluginId)
     }
     const registerPluginInstallListener = async () => {
       // Web fork (Fase 1, A30-03): window.listen is a desktop-only
@@ -89,7 +102,7 @@ export default function RootLayout({
       cancelled = true
       unlistenPluginInstall?.()
     }
-  }, [openPluginInstall])
+  }, [openPluginInstall, openSettings])
 
   useEffect(() => {
     let cancelled = false
