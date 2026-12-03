@@ -110,7 +110,7 @@ function unavailableForKind(kind: string, operationIndex: number): ApiError {
   return new ApiError(
     410,
     'capability_unavailable',
-    'The operation is not available in Fase 1; it is planned for Fase 2.',
+    `The ${kind} operation is not available in Fase 1; it is planned for Fase 2.`,
     {
       details: { capability: kind, phase: 'Fase 2', operationIndex, kind },
     },

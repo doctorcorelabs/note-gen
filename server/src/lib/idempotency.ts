@@ -17,6 +17,11 @@
 // is the one the write/move routes already used. The trimmed key is
 // what is stored and replayed, so "  abc  " and "abc" are the same
 // key on every endpoint.
+// Carve-out (merge G-F2-7): parseCreateBody (services/records/
+// validation.ts) treats an empty/whitespace-only header as absent
+// WITHOUT calling this parser, preserving the older DA-04-F04
+// contract its test pins. Every call site that does call this
+// parser uses this strict branch unchanged.
 
 import { ApiError } from '../plugins/envelope.js';
 

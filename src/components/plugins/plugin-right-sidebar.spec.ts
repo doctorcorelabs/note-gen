@@ -28,6 +28,10 @@ describe("DA-4 A23-01 AI chat mount gate", () => {
   });
 
   it("keeps the Chat import so the surface returns when the flag turns on", () => {
-    expect(SOURCE).toContain("import Chat from '@/app/core/main/chat'");
+    // DA-27-F10 (w9-b): Chat loads on demand (dynamic import, ssr
+    // false) instead of statically, so the chat-AI stack leaves the
+    // initial shell bundle. The pin is the module path, not the
+    // import form: the surface still returns when the flag turns on.
+    expect(SOURCE).toContain("import('@/app/core/main/chat')");
   });
 });

@@ -133,7 +133,7 @@ function validateOneOperation(value: unknown, index: number, group: DbOpGroup): 
 // Validate the Idempotency-Key header for POST /api/transactions
 // (kontrak 1.6: opaque client string, at most 128 characters).
 // Delegates to the shared parser in lib/idempotency.ts (DA-05-07):
-// returns null when no key was sent, trims the value, and rejects an
+// Returns null when no key was sent, trims the value, and rejects an
 // empty-after-trim, duplicated, or over-long key with 400.
 export function validateIdempotencyKey(header: string | string[] | undefined): string | null {
   return sharedParseIdempotencyKey(header);

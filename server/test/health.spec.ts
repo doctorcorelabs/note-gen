@@ -162,15 +162,20 @@ describe('config', () => {
     expect(config.warnings.length).toBeGreaterThan(0);
   });
 
-  it('falls back to the default when the overall timeout is not larger than the per-check timeout', () => {
-    const config = loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '4000', HEALTH_OVERALL_TIMEOUT_MS: '4000' });
-    expect(config.overallTimeoutMs).toBe(5000);
+  // DA-09-N10 (P-05/W3, aaf0bebd): health timeouts fail closed.
+  // An invalid value or an overall budget at/below the per-check
+  // budget refuses boot instead of silently falling back to the
+  // default; config.spec pins the same behavior.
+  it('refuses boot when the overall timeout is not larger than the per-check timeout', () => {
+    expect(() =>
+      loadConfig({ HEALTH_CHECK_TIMEOUT_MS: '4000', HEALTH_OVERALL_TIMEOUT_MS: '4000' }),
+    ).toThrow(/HEALTH_OVERALL_TIMEOUT_MS must be larger than HEALTH_CHECK_TIMEOUT_MS/);
   });
 
-  it('rejects an invalid timeout value with a warning, not a crash', () => {
-    const config = loadConfig({ HEALTH_CHECK_TIMEOUT_MS: 'soon' });
-    expect(config.checkTimeoutMs).toBe(2000);
-    expect(config.warnings.length).toBeGreaterThan(0);
+  it('refuses boot on an invalid timeout value instead of falling back', () => {
+    expect(() => loadConfig({ HEALTH_CHECK_TIMEOUT_MS: 'soon' })).toThrow(
+      /HEALTH_CHECK_TIMEOUT_MS is not valid/,
+    );
   });
 });
 

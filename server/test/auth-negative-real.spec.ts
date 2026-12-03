@@ -617,6 +617,14 @@ class FakeAuthStore {
     return bucket.hits;
   }
 
+  // G48 (P-04): /me memakai findDefaultWorkspaceForUser (member-first).
+  // Fake ini tidak memodelkan membership, jadi jawabannya adalah
+  // fallback owner, sama seperti FakeAuthStore bersama
+  // (server/test/auth/fake-store.ts) bila tidak ada baris member.
+  async findDefaultWorkspaceForUser(userId: string): Promise<FakeWorkspaceRow | null> {
+    return this.findFirstWorkspaceByOwner(userId);
+  }
+
   async findFirstWorkspaceByOwner(userId: string): Promise<FakeWorkspaceRow | null> {
     for (const row of this.workspaces.values()) {
       if (row.ownerUserId === userId) {

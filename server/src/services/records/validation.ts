@@ -291,7 +291,13 @@ export function parseCreateBody(
   // sama dengan validateIdempotencyKey (header ganda dan kunci di atas 128
   // karakter ditolak 400 validation_failed); string kosong atau hanya
   // spasi dianggap tidak ada, sama seperti sourceId kosong dari body.
-  const validatedHeaderKey = validateIdempotencyKey(idempotencyKeyHeader);
+  // DA-04-F04 carve-out (predates the DA-05-07 unification): the empty
+  // check runs BEFORE validateIdempotencyKey, whose shared strict
+  // branch would 400 on an empty header (pinned by db-units.spec).
+  const validatedHeaderKey =
+    typeof idempotencyKeyHeader === 'string' && idempotencyKeyHeader.trim() === ''
+      ? null
+      : validateIdempotencyKey(idempotencyKeyHeader);
   const headerKey =
     validatedHeaderKey !== null && validatedHeaderKey.trim() !== '' ? validatedHeaderKey : undefined;
   return { type, content, desc, url, tagId, tagIds, sourceId: resolveSourceId(rawSourceId, headerKey) };

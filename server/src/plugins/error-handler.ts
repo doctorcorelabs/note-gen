@@ -216,13 +216,18 @@ export function registerErrorHandling(app: FastifyInstance, deps: ErrorHandlingD
       reply.header('Retry-After', String(RATE_LIMITED_RETRY_AFTER_DEFAULT_SECONDS));
     }
     if (!reply.sent) {
-      if (statusCode === 429 || statusCode === 503) {
-        // DA-03-F14: a thrown 429 or 503 carries Retry-After here,
-        // because the global handler is its only path to the wire
-        // (the rate-limit middleware sets the header only for the
-        // 429s it sends itself). 60 seconds is the conservative
-        // default; desain-auth.md 6.1 requires Retry-After on the
-        // 503 fail-closed answer for a database failure.
+      // DA-03-F14 + DA-06-10: a thrown 429 or 503 carries Retry-After
+      // here, because the global handler is its only path to the wire
+      // (the rate-limit middleware sets the header only for the
+      // 429s it sends itself). 60 seconds is the conservative
+      // default; desain-auth.md 6.1 requires Retry-After on the
+      // 503 fail-closed answer for a database failure. A header set
+      // earlier is left alone (same probe as the DA-06-10 block
+      // above: reply.getHeader, never the reply.header setter).
+      if (
+        (statusCode === 429 || statusCode === 503) &&
+        reply.getHeader('Retry-After') === undefined
+      ) {
         reply.header('Retry-After', '60');
       }
       reply.code(statusCode).send(envelope);
