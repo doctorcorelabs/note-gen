@@ -29,13 +29,15 @@
 // DATABASE_URL is configured (the records/reconcile pattern), and
 // its close step is appended to the shared close registry. When no
 // URL is configured the resolver stays absent and every mkdir,
-// move, and trash route answers 503 (fail-closed). Move
-// idempotency is NOT wired here: no idempotency store is passed,
-// so Idempotency-Key headers on move requests are accepted and
-// ignored, exactly as the registrar behaves with that dep
-// omitted. Wiring a durable move idempotency store is a
-// follow-up; the in-memory store used by the move spec is
-// test-only and must never be wired into production.
+// move, and trash route answers 503 (fail-closed). S-P0-14 wires
+// the trash routes with the same shared resolver
+// (createDrizzleWorkspaceIdentityResolver, reconcile-index-pg.ts),
+// not a second handle. Move idempotency is NOT wired here: no
+// idempotency store is passed, so Idempotency-Key headers on move
+// requests are accepted and ignored, exactly as the registrar
+// behaves with that dep omitted. Wiring a durable move idempotency
+// store is a follow-up; the in-memory store used by the move spec
+// is test-only and must never be wired into production.
 
 import type { RegistrationContext } from '../registration/context.js';
 import { createDb } from '../db/index.js';

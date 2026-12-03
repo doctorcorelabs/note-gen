@@ -18,6 +18,18 @@
 // implementation. This is workspace FILE trash, not marks trash:
 // DELETE /api/marks/trash belongs to the records worker (AD-32).
 //
+// Isolation (S-P0-14, AD-1112 D2/D3/D5, desain-isolasi
+// 4.2): every handler resolves the caller's identity from the
+// session principal through the wired identity resolver before
+// touching the trash, and passes it to the engine, which only
+// ever operates inside the caller's per-workspace trash
+// directory. No resolver wired answers 503 (the capability is
+// absent, the reconcile precedent); a null identity answers the
+// generic 404 (AD-08: a missing workspace and a denied workspace
+// are indistinguishable). Entries owned by someone else answer
+// the same generic 404 on restore and purge, and never appear in
+// list or purgeAll.
+//
 // Authentication comes from the frozen global auth hook
 // (middleware/auth-hook.ts): these routes set requiresAuth true and
 // rely on the hook for the 401 session check plus the Origin and
@@ -43,14 +55,15 @@ import {
   createWorkspaceTrash,
   type WorkspaceTrashDeps,
 } from '../services/workspace/trash.js';
-import { requireWorkspaceIdentity } from '../services/workspace/roots.js';
 import type { WorkspaceIdentity, WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
 
 export interface WorkspaceTrashRouteDeps extends WorkspaceTrashDeps {
-  // Fase 2, S-P0-13 (AD-1112 D2): the session-to-workspace
-  // identity resolver. Absent means every trash route answers
-  // 503 (fail-closed: no trash operation may fall back to the
-  // parent root or the shared trash directory).
+  // Fase 2, S-P0-13/S-P0-14 (AD-1112 D2): the session-to-workspace
+  // identity resolver, wired by the registration adapter from the
+  // Drizzle handle when a database URL is configured. Absent means
+  // every trash route answers 503 (fail-closed: no trash operation
+  // may fall back to the parent root or the shared trash directory);
+  // a resolver that returns null answers the generic 404 (AD-08).
   resolveIdentity?: WorkspaceIdentityResolver;
 }
 
@@ -64,17 +77,6 @@ function queryRecord(request: FastifyRequest): Record<string, unknown> {
 
 function actorIdOf(request: FastifyRequest): string | undefined {
   return getPrincipal(request)?.userId;
-}
-
-// Fase 2, S-P0-13 (AD-1112 D2): the identity for one trash
-// request, resolved before any service call. A null identity
-// answers the generic 404 (AD-08); an unwired resolver answers
-// 503 (fail-closed).
-async function identityOf(
-  request: FastifyRequest,
-  resolveIdentity: WorkspaceIdentityResolver | undefined,
-): Promise<WorkspaceIdentity> {
-  return requireWorkspaceIdentity(getPrincipal(request), resolveIdentity);
 }
 
 // DELETE file/folder (desain 2.8): there is no one-step permanent
@@ -98,13 +100,30 @@ export async function registerWorkspaceTrashRoutes(
   app: FastifyInstance,
   deps: WorkspaceTrashRouteDeps,
 ): Promise<void> {
+  // The resolver stays at the route layer: the engine receives
+  // the resolved identity per call and never resolves it itself.
+  const { resolveIdentity, ...trashDeps } = deps;
   const trash = createWorkspaceTrash({
-    ...deps,
+    ...trashDeps,
     // DA-6 F4: surface per-item move failures in the server log.
     onWarn: deps.onWarn ?? ((message, details) => {
       app.log.warn(details, message);
     }),
   });
+
+  // Resolve the caller's trash identity for one request (S-P0-14).
+  // Authorization runs before any validation or disk access.
+  async function requireTrashIdentity(request: FastifyRequest): Promise<WorkspaceIdentity> {
+    const principal = getPrincipal(request);
+    if (principal === undefined || resolveIdentity === undefined) {
+      throw ApiError.serviceUnavailable();
+    }
+    const identity = await resolveIdentity(principal);
+    if (identity === null) {
+      throw ApiError.notFound();
+    }
+    return identity;
+  }
   // DA-6 F4: warn at boot when the trash root is not writable
   // instead of failing the first delete (UTANG-UJI-10 lesson).
   void trash.probeTrashRoot().then((writable) => {
@@ -120,9 +139,9 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/file',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
       rejectPermanentDelete(query);
-      const identity = await identityOf(request, deps.resolveIdentity);
       const result = await trash.moveToTrash(query['path'], {
         identity,
         expectedKind: 'file',
@@ -139,9 +158,9 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/folder',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
       rejectPermanentDelete(query);
-      const identity = await identityOf(request, deps.resolveIdentity);
       const result = await trash.moveToTrash(query['path'], {
         identity,
         expectedKind: 'folder',
@@ -156,9 +175,12 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const query = queryRecord(request);
-      const identity = await identityOf(request, deps.resolveIdentity);
-      const result = await trash.list({ cursor: query['cursor'], limit: query['limit'] }, identity);
+      const result = await trash.list(
+        { cursor: query['cursor'], limit: query['limit'] },
+        identity,
+      );
       return successEnvelope(result);
     },
   );
@@ -170,6 +192,7 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const body = requireJsonObject(request.body);
       rejectUnknownFields(body, ['paths']);
       const paths = body['paths'];
@@ -180,8 +203,8 @@ export async function registerWorkspaceTrashRoutes(
         throw fieldError('paths', `expected 1 to ${trash.maxBatchPaths} paths`);
       }
       const result = await trash.moveBatch(paths, {
-        identity: await identityOf(request, deps.resolveIdentity),
         actorId: actorIdOf(request),
+        identity,
       });
       return successEnvelope(result);
     },
@@ -193,6 +216,7 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash/:id/restore',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const params = request.params as { id?: unknown };
       const body = request.body === undefined ? {} : requireJsonObject(request.body);
       rejectUnknownFields(body, ['target']);
@@ -201,9 +225,9 @@ export async function registerWorkspaceTrashRoutes(
         throw fieldError('target', 'expected a string');
       }
       const result = await trash.restore(params.id, {
-        identity: await identityOf(request, deps.resolveIdentity),
         target: typeof target === 'string' ? target : undefined,
         actorId: actorIdOf(request),
+        identity,
       });
       return successEnvelope(result);
     },
@@ -214,8 +238,9 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash/:id',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       const params = request.params as { id?: unknown };
-      const result = await trash.purge(params.id, await identityOf(request, deps.resolveIdentity));
+      const result = await trash.purge(params.id, identity);
       return successEnvelope(result);
     },
   );
@@ -227,6 +252,7 @@ export async function registerWorkspaceTrashRoutes(
     '/api/workspace/trash',
     { config: { requiresAuth: true } },
     async (request: FastifyRequest) => {
+      const identity = await requireTrashIdentity(request);
       if (request.body === undefined) {
         throw new ApiError(400, 'confirm_required', 'Confirmation is required to empty the trash.');
       }
@@ -235,7 +261,7 @@ export async function registerWorkspaceTrashRoutes(
       if (body['confirm'] !== true) {
         throw new ApiError(400, 'confirm_required', 'Confirmation is required to empty the trash.');
       }
-      const result = await trash.purgeAll(await identityOf(request, deps.resolveIdentity));
+      const result = await trash.purgeAll(identity);
       return successEnvelope(result);
     },
   );

@@ -20,6 +20,18 @@
 // root path. An explicit trashRoot dep overrides the default (the
 // TRASH_ROOT deployment knob); it is rejected when it equals the
 // root or sits inside it. Trash stays on the same filesystem as the
+// Inside the parent, one directory per identity holds
+// that identity's entries:
+//
+//   <trash-parent>/<userId>/<workspaceId>/<uuid>/meta.json
+//   <trash-parent>/<userId>/<workspaceId>/<uuid>/blob
+//
+// Every operation resolves the caller's identity first and
+// only ever touches that identity's directory. Entries
+// whose deletedBy is not the caller's user id are
+// invisible: list skips them, restore and purge answer
+// the generic 404, purgeAll leaves them alone. A null
+// deletedBy never passes the ownership check (D5).
 // root when possible so moves are renames; a cross-filesystem move
 // falls back to copy plus verify plus remove, and a failed verify
 // leaves the source in place.
@@ -111,9 +123,9 @@ import {
   type ValidatedWorkspacePath,
 } from '../../lib/paths.js';
 import { buildRevision, contentHash } from '../../lib/revision.js';
+import type { WorkspaceIdentity } from './write-ports.js';
 import { parseLimit } from './read.js';
 import { ensureWorkspaceRoot, trashParentRootFor, trashRootFor } from './roots.js';
-import type { WorkspaceIdentity } from './write-ports.js';
 
 export const DEFAULT_TRASH_LIMIT = 50;
 export const MAX_TRASH_LIMIT = 200;
@@ -1119,6 +1131,10 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     if (validated.hidden) {
       throw ApiError.invalidPath();
     }
+    // The restore target is the workspace root as wired (S-P0-13
+    // moves the root itself per identity; until it lands, the root
+    // here is still the shared one, so full end-to-end isolation
+    // needs S-P0-13 merged alongside this slice).
     const targetFs = join(rootReal, ...validated.segments);
     const existing = await lstat(targetFs).catch(() => null);
     if (existing !== null) {

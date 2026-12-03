@@ -36,7 +36,11 @@ const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 
 function requireUuidSegment(value: string): void {
   if (!UUID_PATTERN.test(value)) {
-    throw new Error('workspaceRootFor: identity segments must be UUIDs');
+    // Merge S-P0-13/S-P0-14 (K-17): a corrupt identity segment is a
+    // server fault, answered fail-closed 503 (ApiError), never a
+    // plain Error that surfaces as 500. The header comment of this
+    // file already documents this as a server fault.
+    throw ApiError.serviceUnavailable();
   }
 }
 
