@@ -293,7 +293,9 @@ class WsConnection implements HubConnection {
           this.send(buildPong(new Date(this.#clock()).toISOString()));
           return;
         }
-        const replay = this.#hub.buffer.replay(parsed.message.sinceSeq);
+        // DA-22-09: resync hanya mengembalikan event milik pengguna
+        // koneksi ini, sama seperti pengiriman live di hub.
+        const replay = this.#hub.buffer.replay(parsed.message.sinceSeq, this.userId);
         if (replay.outcome === 'resync-required') {
           this.send(buildResyncRequired(replay.lastSeq));
           return;

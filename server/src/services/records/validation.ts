@@ -35,6 +35,7 @@ import {
   requireJsonObject,
 } from '../workspace/write-guards.js';
 import { normalizeTagName, TAG_NAME_MAX_LENGTH } from '../db/tags-create.js';
+import { validateIdempotencyKey } from '../db/validation.js';
 
 export type RecordType = 'scan' | 'text' | 'image' | 'link' | 'file' | 'recording' | 'todo';
 
@@ -286,8 +287,13 @@ export function parseCreateBody(
     desc = '';
   }
   validateUrlShape(type, url);
+  // Kontrak 1.6: kunci Idempotency-Key dari header mengikuti aturan yang
+  // sama dengan validateIdempotencyKey (header ganda dan kunci di atas 128
+  // karakter ditolak 400 validation_failed); string kosong atau hanya
+  // spasi dianggap tidak ada, sama seperti sourceId kosong dari body.
+  const validatedHeaderKey = validateIdempotencyKey(idempotencyKeyHeader);
   const headerKey =
-    typeof idempotencyKeyHeader === 'string' ? idempotencyKeyHeader : undefined;
+    validatedHeaderKey !== null && validatedHeaderKey.trim() !== '' ? validatedHeaderKey : undefined;
   return { type, content, desc, url, tagId, tagIds, sourceId: resolveSourceId(rawSourceId, headerKey) };
 }
 
@@ -554,13 +560,19 @@ export function parseListQuery(query: unknown): ListQuery {
   const rawLimit = singleQueryValue(record['limit']);
   let limit = LIST_DEFAULT_LIMIT;
   if (rawLimit !== undefined && rawLimit.trim() !== '') {
-    if (!/^\d+$/.test(rawLimit.trim())) {
+    // Kontrak 1.4 (V1-09): limit di atas maksimum di-clamp ke maksimum,
+    // bukan error; hanya bukan-angka atau kurang dari 1 yang 400
+    // invalid_limit. BigInt agar digit jauh di atas safe-integer tetap
+    // di-clamp, sama seperti parseLimit di services/workspace/read.ts.
+    const digits = rawLimit.trim();
+    if (!/^\d+$/.test(digits)) {
       throw invalidLimit();
     }
-    limit = Number(rawLimit.trim());
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > LIST_MAX_LIMIT) {
+    const value = BigInt(digits);
+    if (value < BigInt(1)) {
       throw invalidLimit();
     }
+    limit = value > BigInt(LIST_MAX_LIMIT) ? LIST_MAX_LIMIT : Number(value);
   }
   const rawCursor = singleQueryValue(record['cursor']);
   const cursor = rawCursor !== undefined && rawCursor !== '' ? rawCursor : undefined;

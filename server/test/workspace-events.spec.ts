@@ -511,6 +511,53 @@ describe('workspace events protocol', () => {
     const ok = await client.readMessage();
     expect(ok).toEqual({ type: 'resync-ok', lastSeq: 1 });
   });
+
+  it('does not replay another user events on resync (DA-22-09)', async () => {
+    const fixture = await setupStandalone(stubVerifier);
+    await fixture.handle.hub.publish('user-2', {
+      kind: 'created',
+      path: 'notes/other.md',
+      previousPath: null,
+      workspaceRoot: 'default',
+      revision: 'r1',
+      modifiedAt: '2026-11-17T14:00:00.000Z',
+      isDirectory: false,
+      actor: 'system',
+      originConnectionId: null,
+    });
+    const client = await openClient(fixture, 'good-session');
+    const hello = await client.readMessage();
+    expect(hello['lastSeq']).toBe(1);
+    client.sendText(JSON.stringify({ type: 'resync', sinceSeq: 0 }));
+    const ok = await client.readMessage();
+    expect(ok).toEqual({ type: 'resync-ok', lastSeq: 1 });
+  });
+
+  it('replays only the requesting user events when the buffer is mixed (DA-22-09)', async () => {
+    const fixture = await setupStandalone(stubVerifier);
+    const draft = (path: string) => ({
+      kind: 'created' as const,
+      path,
+      previousPath: null,
+      workspaceRoot: 'default',
+      revision: 'r1',
+      modifiedAt: '2026-11-17T14:00:00.000Z',
+      isDirectory: false,
+      actor: 'system' as const,
+      originConnectionId: null,
+    });
+    await fixture.handle.hub.publish('user-1', draft('notes/a.md'));
+    await fixture.handle.hub.publish('user-2', draft('notes/b.md'));
+    await fixture.handle.hub.publish('user-1', draft('notes/c.md'));
+    const client = await openClient(fixture, 'good-session');
+    await client.readMessage();
+    client.sendText(JSON.stringify({ type: 'resync', sinceSeq: 0 }));
+    const batch = await client.readMessage();
+    expect(batch['type']).toBe('batch');
+    expect((batch['events'] as { seq: number }[]).map((event) => event.seq)).toEqual([1, 3]);
+    const ok = await client.readMessage();
+    expect(ok).toEqual({ type: 'resync-ok', lastSeq: 3 });
+  });
 });
 
 describe('workspace events through buildApp (adapter rank 160)', () => {

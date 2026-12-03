@@ -710,7 +710,11 @@ export type ReplayResult =
  * instead of a false up-to-date (A-W5). */
 export class EventRingBuffer {
   private readonly capacity: number;
-  private readonly events: WorkspaceFileChangedMessage[] = [];
+  // Entri buffer membawa pemiliknya: replay yang difilter per pengguna
+  // (DA-22-09) hanya mengembalikan event milik pengguna itu. Entri tanpa
+  // pemilik (append tanpa ownerUserId) tidak pernah dikembalikan pada
+  // replay terfilter: pemilik yang tidak diketahui gagal tertutup.
+  private readonly entries: { event: WorkspaceFileChangedMessage; ownerUserId: string | undefined }[] = [];
   private readonly startingSeq: number;
 
   constructor(options: { capacity?: number; startingSeq?: number } = {}) {
@@ -726,45 +730,54 @@ export class EventRingBuffer {
     this.startingSeq = startingSeq;
   }
 
-  append(event: WorkspaceFileChangedMessage): void {
+  append(event: WorkspaceFileChangedMessage, ownerUserId?: string): void {
     if (event.seq <= this.lastSeq) {
       throw new WatcherProtocolError(
         `seq must increase monotonically: ${event.seq} <= ${this.lastSeq}`,
       );
     }
-    this.events.push(event);
-    while (this.events.length > this.capacity) {
-      this.events.shift();
+    this.entries.push({ event, ownerUserId });
+    while (this.entries.length > this.capacity) {
+      this.entries.shift();
     }
   }
 
   get lastSeq(): number {
-    const last = this.events[this.events.length - 1];
-    return last === undefined ? this.startingSeq : last.seq;
+    const last = this.entries[this.entries.length - 1];
+    return last === undefined ? this.startingSeq : last.event.seq;
   }
 
   get size(): number {
-    return this.events.length;
+    return this.entries.length;
   }
 
   /** Replay the events above sinceSeq, or require a snapshot resync
    * when the buffer has rotated past it (desain 9.4). A sinceSeq on
-   * a sequence gap replays what exists above it (A-W7). */
-  replay(sinceSeq: number): ReplayResult {
+   * a sequence gap replays what exists above it (A-W7). Bila userId
+   * diisi, hanya event milik pengguna itu yang dikembalikan (DA-22-09);
+   * batas resync tetap memakai event tertua global karena seq bersifat
+   * global dan buffer menyimpan sufiks yang bersambung. */
+  replay(sinceSeq: number, userId?: string): ReplayResult {
     if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) {
       throw new WatcherProtocolError('replay sinceSeq must be a safe integer >= 0');
     }
     if (sinceSeq >= this.lastSeq) {
       return { outcome: 'ok', events: [] };
     }
-    const oldest = this.events[0];
+    const oldest = this.entries[0];
     if (oldest === undefined) {
       return { outcome: 'resync-required', lastSeq: this.lastSeq };
     }
-    if (sinceSeq < oldest.seq - 1) {
+    if (sinceSeq < oldest.event.seq - 1) {
       return { outcome: 'resync-required', lastSeq: this.lastSeq };
     }
-    return { outcome: 'ok', events: this.events.filter((event) => event.seq > sinceSeq) };
+    const visible =
+      userId === undefined
+        ? this.entries.map((entry) => entry.event)
+        : this.entries
+            .filter((entry) => entry.ownerUserId === userId)
+            .map((entry) => entry.event);
+    return { outcome: 'ok', events: visible.filter((event) => event.seq > sinceSeq) };
   }
 }
 
