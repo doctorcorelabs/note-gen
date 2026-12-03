@@ -435,7 +435,7 @@ describe.skipIf(LIVE_DATABASE_URL === undefined)(
       close = handle.close;
       const inserted = await db
         .insert(users)
-        .values({ email: `v3b-25f-${Date.now()}`, passwordHash: 'test-only-not-a-secret' })
+        .values({ email: `v3b-25f-${Date.now()}@example.invalid`, passwordHash: 'test-only-not-a-secret' })
         .returning({ id: users.id });
       userId = inserted[0].id;
     }, 120_000);

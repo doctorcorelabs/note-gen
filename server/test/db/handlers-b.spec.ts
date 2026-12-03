@@ -138,7 +138,7 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
     close = handle.close;
     const inserted = await db
       .insert(users)
-      .values({ email: `v3-13cr2-${Date.now()}`, passwordHash: 'test-only-not-a-secret' })
+      .values({ email: `v3-13cr2-${Date.now()}@example.invalid`, passwordHash: 'test-only-not-a-secret' })
       .returning({ id: users.id });
     userId = inserted[0].id;
   }, 120_000);

@@ -182,7 +182,7 @@ dbDescribe('marks read handlers against Postgres', () => {
     const suffix = randomUUID();
     const userRows = await db
       .insert(users)
-      .values({ email: `v3b25a-${suffix}`, passwordHash: 'test-hash' })
+      .values({ email: `v3b25a-${suffix}@example.invalid`, passwordHash: 'test-hash' })
       .returning({ id: users.id });
     userId = userRows[0]?.id as string;
     const wsRows = await db

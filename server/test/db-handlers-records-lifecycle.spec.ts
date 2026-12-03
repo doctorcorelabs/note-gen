@@ -122,7 +122,7 @@ dbDescribe('marks lifecycle handlers against Postgres', () => {
     db = handle.db;
     const userRows = await db
       .insert(users)
-      .values({ email: `v3b25c-${randomUUID()}`, passwordHash: 'test-hash' })
+      .values({ email: `v3b25c-${randomUUID()}@example.invalid`, passwordHash: 'test-hash' })
       .returning({ id: users.id });
     userId = userRows[0]?.id as string;
     const wsRows = await db
