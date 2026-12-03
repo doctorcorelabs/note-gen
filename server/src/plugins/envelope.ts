@@ -320,9 +320,9 @@ export class ApiError extends Error {
   }
 
   // 429 is retryable, and the response must also carry a Retry-After
-  // header. The header is the rate-limit middleware's job: this factory
-  // only builds the error, and the middleware sets the header before
-  // the error reaches the global handler.
+  // header. The rate-limit middleware sets the precise value for the
+  // 429s it sends itself; a thrown rateLimited error gets the
+  // conservative default from the global error handler (DA-03-F14).
   static rateLimited(message = 'Too many requests.'): ApiError {
     return new ApiError(429, 'rate_limited', message, { retryable: true });
   }

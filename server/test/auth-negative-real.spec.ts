@@ -381,7 +381,7 @@ class FakeAuthStore {
   async replaceUserPassword(
     userId: string,
     input: { passwordHash: string; passwordChangedAt: Date },
-    audit?: Record<string, unknown>,
+    options?: { audit?: Record<string, unknown>; clearLockout?: boolean },
   ): Promise<number> {
     const user = this.users.get(userId);
     if (user === undefined) {
@@ -392,8 +392,8 @@ class FakeAuthStore {
     user.credentialEpoch += 1;
     user.updatedAt = input.passwordChangedAt;
     await this.deleteSessionsByUser(userId);
-    if (audit !== undefined) {
-      await this.insertAuditEvent(audit as unknown as Parameters<FakeAuthStore['insertAuditEvent']>[0]);
+    if (options?.audit !== undefined) {
+      await this.insertAuditEvent(options.audit as unknown as Parameters<FakeAuthStore['insertAuditEvent']>[0]);
     }
     return user.credentialEpoch;
   }

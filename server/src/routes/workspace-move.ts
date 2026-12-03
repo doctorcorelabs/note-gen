@@ -78,12 +78,12 @@ import {
   type ConflictState,
 } from '../services/workspace/write-guards.js';
 import {
-  IDEMPOTENCY_KEY_MAX_LENGTH,
   IDEMPOTENCY_SCOPE,
   hashBytes,
   hashIdempotencyRequest,
   stableStringify,
 } from '../services/workspace/write-idempotency.js';
+import { parseIdempotencyKey } from '../lib/idempotency.js';
 import type {
   IdempotencyPort,
   StoredIdempotentResponse,
@@ -573,24 +573,6 @@ export async function rewriteWorkspaceLinks(options: {
   return { rewrittenFiles, skipped, pending };
 }
 
-function readIdempotencyKey(request: FastifyRequest): string | undefined {
-  const raw = request.headers['idempotency-key'];
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (Array.isArray(raw)) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must appear once' }],
-    });
-  }
-  if (raw === '' || raw.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
-    throw ApiError.validation('Request validation failed.', {
-      fields: [{ field: 'Idempotency-Key', issue: 'must be 1 to 128 characters' }],
-    });
-  }
-  return raw;
-}
-
 export async function registerWorkspaceMoveRoutes(
   app: FastifyInstance,
   deps: WorkspaceMoveRouteDeps,
@@ -649,7 +631,7 @@ export async function registerWorkspaceMoveRoutes(
       // and a reused key with a different request answers 409
       // before the move is judged. Only successes are stored, so a
       // corrected retry after an error is always possible.
-      const idempotencyKey = readIdempotencyKey(request);
+      const idempotencyKey = parseIdempotencyKey(request.headers['idempotency-key']) ?? undefined;
       let identity: WorkspaceIdentity | null = null;
       if (deps.idempotency !== undefined) {
         const principal = getPrincipal(request);

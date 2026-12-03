@@ -74,6 +74,7 @@ class FakeAdminStore implements AdminAccountStore {
   users = new Map<string, FakeUser>();
   sessions = new Map<string, AccountSessionRow>();
   audits: AdminAuditEventInput[] = [];
+  lockouts = new Set<string>();
   failNext = false;
 
   constructor() {
@@ -140,6 +141,9 @@ class FakeAdminStore implements AdminAccountStore {
     user.status = input.status;
     user.credentialEpoch += 1;
     user.disabledAt = input.status === 'disabled' ? input.now : null;
+    if (input.status === 'active') {
+      this.lockouts.delete(input.userId);
+    }
     for (const [sessionId, session] of [...this.sessions]) {
       if (session.userId === input.userId) {
         this.sessions.delete(sessionId);
@@ -339,6 +343,26 @@ describe('admin routes', () => {
       expect(noCsrf.statusCode).toBe(403);
       expect(bodyOf(noCsrf).error?.code).toBe('csrf_invalid');
       expect(store.users.get(USER_ID)?.status).toBe('active');
+    });
+
+    it('rejects a body that carries fields, accepts an empty body (DA-04-F08)', async () => {
+      const rejected = await app.inject({
+        method: 'POST',
+        url: `/api/admin/users/${USER_ID}/disable`,
+        headers: { ...mutationHeaders(ADMIN_COOKIE), 'content-type': 'application/json' },
+        payload: JSON.stringify({ reason: 'x' }),
+      });
+      expect(rejected.statusCode).toBe(400);
+      expect(bodyOf(rejected).error?.code).toBe('validation_failed');
+      expect(store.users.get(USER_ID)?.status).toBe('active');
+      expect(store.audits).toHaveLength(0);
+      const empty = await app.inject({
+        method: 'POST',
+        url: `/api/admin/users/${USER_ID}/disable`,
+        headers: { ...mutationHeaders(ADMIN_COOKIE), 'content-type': 'application/json' },
+        payload: JSON.stringify({}),
+      });
+      expect(empty.statusCode).toBe(200);
     });
   });
 

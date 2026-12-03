@@ -78,12 +78,14 @@ import { deriveSealKey, deriveTotpSealKeys, sealTotpSecret, TOTP_SEAL_KEY_VERSIO
 import { normalizeRecoveryCode } from '../auth/totp-verify.js';
 import {
   optionalString,
+  rejectNonEmptyBody,
   requireBodyObject,
   requiredString,
   throwIfIssues,
   unknownFieldIssues,
   type FieldIssue,
 } from '../auth/validation.js';
+import type { AuditEventType } from '../auth/values.js';
 import {
   buildOtpauthUrl,
   generateTotpSecret,
@@ -190,7 +192,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   const auditTotpEvent = async (
     request: FastifyRequest,
     userId: string,
-    eventType: typeof TOTP_ENROLLED_EVENT,
+    eventType: AuditEventType,
   ): Promise<void> => {
     const store = requireStore(auth);
     await recordAudit(
@@ -208,8 +210,9 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   };
 
   // POST /api/auth/totp/enroll/start: stage a fresh sealed secret
-  // and show it once as an otpauth URL plus its Base32 string. The
-  // body, if any, is ignored, like logout. The stage lives in
+  // and show it once as an otpauth URL plus its Base32 string. A
+  // body with any field is rejected (DA-04-F08); a missing body or
+  // an empty object is accepted. The stage lives in
   // totp_enrollment_stages, apart from the live credential row, so
   // a re-enrollment never disturbs TOTP login until confirm
   // promotes the stage; a user who abandons a re-enrollment keeps
@@ -217,6 +220,7 @@ export async function registerAuthTotpRoutes(app: FastifyInstance, deps: AuthTot
   // requires a fresh start.
   app.post('/api/auth/totp/enroll/start', sessionRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
     const loaded = await loadSteppedUp(request);
+    rejectNonEmptyBody(request.body);
     const key = sealKeyOr503();
     const secret = generateTotpSecret();
     const sealed = sealTotpSecret(secret, key);

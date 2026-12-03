@@ -198,11 +198,16 @@ describe('validateDbOperations', () => {
 describe('validateIdempotencyKey', () => {
   it('returns null when no key is sent', () => {
     expect(validateIdempotencyKey(undefined)).toBeNull();
-    expect(validateIdempotencyKey('')).toBeNull();
   });
 
-  it('returns the key unchanged when valid', () => {
+  it('rejects an empty or whitespace-only key (DA-05-07: shared parser, strict branch)', () => {
+    expect(() => validateIdempotencyKey('')).toThrowError(ApiError);
+    expect(() => validateIdempotencyKey('   ')).toThrowError(ApiError);
+  });
+
+  it('returns the trimmed key when valid', () => {
     expect(validateIdempotencyKey('key-abc')).toBe('key-abc');
+    expect(validateIdempotencyKey('  key-abc  ')).toBe('key-abc');
     expect(validateIdempotencyKey('k'.repeat(128))).toBe('k'.repeat(128));
   });
 

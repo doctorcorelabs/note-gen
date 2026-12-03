@@ -331,6 +331,27 @@ describe('workspace read routes', () => {
     }
   });
 
+  it('HEAD with a matching If-None-Match answers 304 with the same headers (DA-05-05)', async () => {
+    const revision = expectedRevision('read.md', 'line one\nline two\n');
+    for (const header of [`"${revision}"`, revision, `W/"${revision}"`, '*']) {
+      const res = await app.inject({
+        method: 'HEAD',
+        url: `/api/workspace/file${q({ path: 'read.md' })}`,
+        headers: { cookie: VALID_COOKIE, 'if-none-match': header },
+      });
+      expect(res.statusCode).toBe(304);
+      expect(res.body).toBe('');
+      expect(res.headers['etag']).toBe(`"${revision}"`);
+      expect(res.headers['content-type']).toBe('text/markdown; charset=utf-8');
+    }
+    const miss = await app.inject({
+      method: 'HEAD',
+      url: `/api/workspace/file${q({ path: 'read.md' })}`,
+      headers: { cookie: VALID_COOKIE, 'if-none-match': '"sha256:other"' },
+    });
+    expect(miss.statusCode).toBe(200);
+  });
+
   it('HEAD missing file returns 404', async () => {
     const res = await app.inject({
       method: 'HEAD',

@@ -153,7 +153,7 @@ export class FakeAuthStore implements AuthStore {
   async replaceUserPassword(
     userId: string,
     input: { passwordHash: string; passwordChangedAt: Date },
-    audit?: AuditEventInput,
+    options?: { audit?: AuditEventInput; clearLockout?: boolean },
   ): Promise<number> {
     const user = this.users.get(userId);
     if (user === undefined) {
@@ -166,9 +166,13 @@ export class FakeAuthStore implements AuthStore {
     await this.deleteSessionsByUser(userId);
     // DA-02-F19: see DrizzleAuthStore.replaceUserPassword.
     this.deletePreSessionCredentials(userId);
+    // DA-03-F13: clear the lockout in the same step when asked.
+    if (options?.clearLockout === true) {
+      this.lockouts.delete(userId);
+    }
     // DA-02-K08: the audit event rides inside the same step.
-    if (audit !== undefined) {
-      this.auditEvents.push(audit);
+    if (options?.audit !== undefined) {
+      this.auditEvents.push(options.audit);
     }
     return user.credentialEpoch;
   }

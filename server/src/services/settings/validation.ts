@@ -23,6 +23,7 @@
 
 import { createHash } from 'node:crypto';
 import { ApiError } from '../../plugins/envelope.js';
+import { parseIdempotencyKey as sharedParseIdempotencyKey } from '../../lib/idempotency.js';
 import { SECRET_BUNDLE_FIELDS, type SecretBundleField } from './crypto-seam.js';
 
 export interface FieldIssue {
@@ -124,25 +125,13 @@ export function idempotencyRequestHash(method: string, path: string, body: unkno
   return sha256Hex(stableStringify({ body, method, path }));
 }
 
-// Parse the Idempotency-Key header. Returns null when absent or
-// empty. Duplicated headers and over-long keys are validation
-// failures; the canonical name only is read (the route passes this
-// header and no alias).
+// Parse the Idempotency-Key header. Delegates to the shared parser
+// in lib/idempotency.ts (DA-05-07): returns null when absent, trims
+// the value, and rejects an empty-after-trim, duplicated, or
+// over-long key with 400 validation_failed. The canonical name only
+// is read (the route passes this header and no alias).
 export function parseIdempotencyKey(header: string | string[] | undefined): string | null {
-  if (header === undefined) {
-    return null;
-  }
-  if (Array.isArray(header)) {
-    throw validationError([{ field: 'Idempotency-Key', issue: 'must appear at most once' }]);
-  }
-  const key = header.trim();
-  if (key === '') {
-    return null;
-  }
-  if (key.length > 128) {
-    throw validationError([{ field: 'Idempotency-Key', issue: 'must be at most 128 characters' }]);
-  }
-  return key;
+  return sharedParseIdempotencyKey(header);
 }
 
 export interface PatchSettingsBody {

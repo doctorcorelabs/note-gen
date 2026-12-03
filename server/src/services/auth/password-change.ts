@@ -100,7 +100,7 @@ export async function changePassword(
     store.replaceUserPassword(
       input.user.id,
       { passwordHash: newHash, passwordChangedAt: input.now },
-      input.audit,
+      { audit: input.audit },
     ),
   );
   const created = await createSessionForLogin(

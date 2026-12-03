@@ -127,10 +127,18 @@ export interface AuthStore {
   findUserById(id: string): Promise<AuthUserRow | null>;
   updateUserPasswordHash(userId: string, passwordHash: string): Promise<void>;
   updateUserLastLogin(userId: string, at: Date): Promise<void>;
+  // P-04 reconciliation of the w1-a/b audit slot (DA-02-K08) with
+  // the w1-c lockout option (DA-03-F13): one options object carries
+  // both. When audit is supplied it is written inside the same
+  // transaction; when clearLockout is set, the account_lockouts row
+  // is deleted inside the same transaction (a successful password
+  // reset proves email ownership, so the owner must not stay locked
+  // out until the lockout expires). The change-password path passes
+  // only audit and keeps its behavior.
   replaceUserPassword(
     userId: string,
     input: { passwordHash: string; passwordChangedAt: Date },
-    audit?: AuditEventInput,
+    options?: { audit?: AuditEventInput; clearLockout?: boolean },
   ): Promise<number>;
   // When an audit event is supplied it is written inside the same
   // transaction, so a failed audit write fails the revocation
@@ -311,7 +319,7 @@ export class DrizzleAuthStore implements AuthStore {
   async replaceUserPassword(
     userId: string,
     input: { passwordHash: string; passwordChangedAt: Date },
-    audit?: AuditEventInput,
+    options?: { audit?: AuditEventInput; clearLockout?: boolean },
   ): Promise<number> {
     return this.db.transaction(async (tx) => {
       const rows = await tx
@@ -341,12 +349,17 @@ export class DrizzleAuthStore implements AuthStore {
             eq(accountActionTokens.purpose, 'reset_password'),
           ),
         );
+      // DA-03-F13: clear the lockout in the same transaction when
+      // asked (password reset proves email ownership).
+      if (options?.clearLockout === true) {
+        await tx.delete(accountLockouts).where(eq(accountLockouts.userId, userId));
+      }
       // DA-02-K08: the audit event rides inside the transaction
       // when the caller supplies one, so a failed audit write
       // fails the credential change instead of standing beside it
       // best-effort.
-      if (audit !== undefined) {
-        await tx.insert(auditEvents).values(audit);
+      if (options?.audit !== undefined) {
+        await tx.insert(auditEvents).values(options.audit);
       }
       return epoch;
     });
