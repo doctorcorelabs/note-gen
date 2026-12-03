@@ -30,7 +30,7 @@ import { makeTestAuth, testConfig } from './auth/helpers.js';
 // Increment 1 (adapters 60/70/80): workspace structure (10),
 // reconcile (2), media wildcard (2).
 // Increment 2 (adapter 130): record assets (2).
-// Increment 3 (adapter 120): search (2, fuzzy stub included).
+// Increment 3 (adapter 120): search (2, fuzzy endpoint included).
 // Increment 4 (adapter 110): records marks (9) and tags (5).
 // Concrete ids stand in for :id segments; the wildcard probe
 // uses a nested media path.

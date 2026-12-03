@@ -4,13 +4,25 @@
 
 // Tests for the search routes (V3-27 skeleton, Fase 1 wave 3B
 // overlap): GET /api/search keyword search through the fake index
-// port, and the POST /api/search/fuzzy explicit 501 stub.
+// port, and POST /api/search/fuzzy (Fase 2, G-F2-4).
 //
 // What is pinned here:
-// - The fuzzy stub answers 501 fuzzy_search_unavailable only after
-//   session, Origin, and CSRF checks pass; malformed bodies answer
-//   400 validation_failed before the rejection; the stub never
-//   calls the search port and has no side effects.
+// - The fuzzy endpoint answers 200 with score-descending
+//   results and ranges for a well-formed body, after session,
+//   Origin, and CSRF checks pass; malformed bodies answer 400
+//   validation_failed before scoring; a principal with no
+//   accessible workspace answers 404; an exhausted rate limit
+//   answers 429 with Retry-After; the endpoint never calls the
+//   keyword search port and has no side effects.
+// - Keyword search answers the kontrak 3.9 shape (query, scope,
+//   results, nextCursor, hasMore, fuzzy block, degraded false)
+//   through the port interface; q is required and 1-200 chars,
+//   scope defaults to all, mode is rejected, tagId and type
+//   cannot combine with scope=files, limit defaults to 50 and
+//   clamps to 200, and cursors are opaque and bound to their
+//   query. Matching is all-term case-insensitive over name and
+//   content, trash is never returned, and snippets stay within
+//   200 characters with offsets inside the snippet.
 // - Keyword search answers the kontrak 3.9 shape (query, scope,
 //   results, nextCursor, hasMore, fuzzy block, degraded false)
 //   through the port interface; q is required and 1-200 chars,
@@ -40,6 +52,7 @@ import {
   type SessionPrincipal,
 } from '../src/middleware/auth-hook.js';
 import { ApiError } from '../src/plugins/envelope.js';
+import type { RateLimitDecision } from '../src/middleware/rate-limit.js';
 import { registerErrorHandling } from '../src/plugins/error-handler.js';
 import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
 import {
@@ -49,6 +62,7 @@ import {
   SEARCH_PATH,
   validateFuzzyRequestBody,
 } from '../src/routes/search.js';
+import type { FuzzySearchPort } from '../src/services/search/fuzzy.js';
 import {
   createFakeKeywordSearchPort,
   type FakeSearchItem,
@@ -161,7 +175,7 @@ function countingPort(items: readonly FakeSearchItem[]): CountingPort {
   };
 }
 
-async function searchApp(counter: CountingPort): Promise<FastifyInstance> {
+async function searchApp(counter: CountingPort, fuzzyDeps: FuzzyTestDeps = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -176,9 +190,22 @@ async function searchApp(counter: CountingPort): Promise<FastifyInstance> {
     verifyOrigin: defaultVerifyOrigin,
     canonicalOrigin: TEST_ORIGIN,
   });
-  await registerSearchRoutes(app, { search: counter.port });
+  await registerSearchRoutes(app, {
+    search: counter.port,
+    fuzzy: fuzzyDeps.fuzzy,
+    resolveWorkspaceId: fuzzyDeps.resolveWorkspaceId,
+    rateLimit: fuzzyDeps.rateLimit,
+  });
   return app;
 }
+
+interface FuzzyTestDeps {
+  fuzzy?: FuzzySearchPort;
+  resolveWorkspaceId?: (principal: SessionPrincipal) => Promise<string | null>;
+  rateLimit?: (input: { principal: SessionPrincipal; nowMs: number }) => Promise<RateLimitDecision>;
+}
+
+const workspaceResolver = async (): Promise<string | null> => 'workspace-1';
 
 interface ErrorEnvelopeBody {
   ok: false;
@@ -188,6 +215,21 @@ interface ErrorEnvelopeBody {
     requestId: string;
     retryable: boolean;
     details: Record<string, unknown>;
+  };
+}
+
+interface FuzzyResultItem {
+  id: string;
+  score: number;
+  ranges: Array<{ key: string; start: number; end: number }>;
+}
+
+interface FuzzyEnvelopeBody {
+  ok: true;
+  data: {
+    query: string;
+    results: FuzzyResultItem[];
+    degraded: boolean;
   };
 }
 
@@ -258,42 +300,180 @@ function thrownApiError(fn: () => unknown): ApiError {
   throw new Error('Expected the function to throw an ApiError.');
 }
 
-describe('fuzzy stub', () => {
-  it('answers 501 fuzzy_search_unavailable for a well-formed body', async () => {
+describe('fuzzy search endpoint', () => {
+  it('answers 200 with score-descending results and ranges for a well-formed body', async () => {
     const counter = countingPort(fixtureItems());
-    const app = await searchApp(counter);
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
     const res = await postFuzzy(app, validFuzzyBody());
-    expect(res.statusCode).toBe(501);
-    const body = res.json();
-    assertErrorBody(body, 'fuzzy_search_unavailable');
-    expect(body.error.details).toEqual({});
-    expect(body.error.message).toMatch(/keyword search/i);
-    expect(res.headers['x-request-id']).toBe(body.error.requestId);
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as FuzzyEnvelopeBody;
+    expect(body.ok).toBe(true);
+    expect(body.data.query).toBe('ggl jnt');
+    expect(body.data.degraded).toBe(false);
+    // Only record:42 matches: record:43 has no 'g' in either key.
+    expect(body.data.results.map((result) => result.id)).toEqual(['record:42']);
+    const first = body.data.results[0] as FuzzyResultItem;
+    expect(typeof first.score).toBe('number');
+    expect(first.ranges.length).toBeGreaterThan(0);
+    for (const range of first.ranges) {
+      expect(['title', 'body']).toContain(range.key);
+      expect(range.start).toBeGreaterThanOrEqual(0);
+      expect(range.end).toBeGreaterThanOrEqual(range.start);
+    }
     expect(counter.calls).toEqual([]);
     await app.close();
   });
 
-  it('answers the same 501 on repeat calls without touching the search port', async () => {
+  it('answers the same 200 on repeat calls without touching the search port', async () => {
     const counter = countingPort(fixtureItems());
-    const app = await searchApp(counter);
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
     const first = await postFuzzy(app, validFuzzyBody());
     const second = await postFuzzy(app, validFuzzyBody());
-    expect(first.statusCode).toBe(501);
-    expect(second.statusCode).toBe(501);
-    expect(first.json().error.code).toBe(second.json().error.code);
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(first.json()).toEqual(second.json());
     expect(counter.calls).toEqual([]);
     await app.close();
   });
 
-  it('answers 501 without the optional threshold and limit fields', async () => {
+  it('answers 200 without the optional threshold and limit fields', async () => {
     const counter = countingPort(fixtureItems());
-    const app = await searchApp(counter);
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
     const body = validFuzzyBody();
     delete body['threshold'];
     delete body['limit'];
     const res = await postFuzzy(app, body);
-    expect(res.statusCode).toBe(501);
-    assertErrorBody(res.json(), 'fuzzy_search_unavailable');
+    expect(res.statusCode).toBe(200);
+    const data = (res.json() as FuzzyEnvelopeBody).data;
+    expect(data.results.map((result) => result.id)).toEqual(['record:42']);
+    await app.close();
+  });
+
+  it('scores the hand-traced golden cases exactly', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
+    const one = await postFuzzy(app, {
+      query: 'ab',
+      items: [{ id: 'a', keys: { title: 'ab' } }],
+      keys: ['title'],
+    });
+    expect(one.statusCode).toBe(200);
+    expect((one.json() as FuzzyEnvelopeBody).data.results).toEqual([
+      { id: 'a', score: 51, ranges: [{ key: 'title', start: 0, end: 1 }] },
+    ]);
+    const two = await postFuzzy(app, {
+      query: 'abc',
+      items: [{ id: 'a', keys: { title: 'axbycz' } }],
+      keys: ['title'],
+    });
+    expect((two.json() as FuzzyEnvelopeBody).data.results).toEqual([
+      {
+        id: 'a',
+        score: 55,
+        ranges: [
+          { key: 'title', start: 0, end: 0 },
+          { key: 'title', start: 2, end: 2 },
+          { key: 'title', start: 4, end: 4 },
+        ],
+      },
+    ]);
+    await app.close();
+  });
+
+  it('treats a missing item key as an empty string, not an error', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
+    const res = await postFuzzy(app, {
+      query: 'ab',
+      items: [{ id: 'a', keys: { title: 'ab' } }],
+      keys: ['title', 'body'],
+    });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as FuzzyEnvelopeBody).data.results).toEqual([
+      { id: 'a', score: 51, ranges: [{ key: 'title', start: 0, end: 1 }] },
+    ]);
+    await app.close();
+  });
+
+  it('filters by threshold on the normalized score', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
+    const res = await postFuzzy(app, { ...validFuzzyBody(), threshold: 100 });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as FuzzyEnvelopeBody).data.results).toEqual([]);
+    await app.close();
+  });
+
+  it('applies the limit after sorting, keeping input order on ties', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: workspaceResolver });
+    const res = await postFuzzy(app, {
+      query: 'ggl jnt',
+      items: [
+        { id: 'a', keys: { title: 'gagal jantung' } },
+        { id: 'b', keys: { title: 'gagal jantung' } },
+      ],
+      keys: ['title'],
+      limit: 1,
+    });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as FuzzyEnvelopeBody).data.results.map((result) => result.id)).toEqual(['a']);
+    await app.close();
+  });
+
+  it('answers 404 when the principal has no accessible workspace', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, { resolveWorkspaceId: async () => null });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(404);
+    assertErrorBody(res.json(), 'not_found');
+    await app.close();
+  });
+
+  it('answers 503 when no workspace resolver is wired', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter);
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(503);
+    const body = res.json() as ErrorEnvelopeBody;
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('service_unavailable');
+    expect(body.error.retryable).toBe(true);
+    await app.close();
+  });
+
+  it('answers 429 with Retry-After when the rate limit denies', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, {
+      resolveWorkspaceId: workspaceResolver,
+      rateLimit: async () => ({ allowed: false, retryAfterSeconds: 30 }),
+    });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['retry-after']).toBe('30');
+    const body = res.json() as ErrorEnvelopeBody;
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryable).toBe(true);
+    await app.close();
+  });
+
+  it('answers 503 when the injected scorer is unavailable', async () => {
+    const counter = countingPort(fixtureItems());
+    const app = await searchApp(counter, {
+      resolveWorkspaceId: workspaceResolver,
+      fuzzy: {
+        score: () => {
+          throw ApiError.serviceUnavailable('The service is temporarily unavailable.');
+        },
+      },
+    });
+    const res = await postFuzzy(app, validFuzzyBody());
+    expect(res.statusCode).toBe(503);
+    const body = res.json() as ErrorEnvelopeBody;
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('service_unavailable');
+    expect(body.error.retryable).toBe(true);
     await app.close();
   });
 
@@ -1160,3 +1340,4 @@ describe('fake keyword search port', () => {
     }
   });
 });
+

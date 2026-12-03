@@ -51,6 +51,7 @@ export const API_ACCOUNT_SCOPE = 'api:account';
 export const API_IP_SCOPE = 'api:ip';
 export const AGENT_TOKEN_SCOPE = 'agent:token';
 export const AGENT_ACCOUNT_SCOPE = 'agent:account';
+export const FUZZY_ACCOUNT_SCOPE = 'fuzzy:account';
 
 // Fixed-window start: now rounded down to a multiple of the window
 // length (UTC epoch math, no timezone involved).
@@ -336,6 +337,41 @@ export async function checkAndCountAgentRequest(input: {
   });
   return {
     allowed: tokenHits <= limit && accountHits <= limit,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
+// Fuzzy search limit (Fase 2, G-F2-4; desain-auth.md section
+// 6.5 and sizing D.7): every authenticated fuzzy request counts
+// against one per-account bucket, capped at the general API
+// account limit per minute. No new number is invented: the cap
+// is the decided general account limit. The same atomic
+// increment-and-check discipline as the setup and agent scopes,
+// so concurrent requests cannot overshoot by more than the
+// increment race the store already accepts. A missing store or
+// secret fails closed with 503, mirroring the session verifier.
+export async function checkAndCountFuzzyRequest(input: {
+  store: AuthStore | null;
+  userId: string;
+  authSecret: string | undefined;
+  nowMs: number;
+  limitPerMinute?: number;
+}): Promise<RateLimitDecision> {
+  if (input.store === null) {
+    throw ApiError.serviceUnavailable('The service is temporarily unavailable.');
+  }
+  const limit = input.limitPerMinute ?? API_GENERAL_ACCOUNT_LIMIT_PER_MINUTE;
+  const windowMs = 60 * 1000;
+  const hits = await recordFailureBucket({
+    store: input.store,
+    scope: FUZZY_ACCOUNT_SCOPE,
+    rawKey: input.userId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed: hits <= limit,
     retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
   };
 }
