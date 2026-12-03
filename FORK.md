@@ -56,6 +56,37 @@ call site G5.
 | Tangkap layar desktop dan pin | Rute desktop; flag `screenshot`. Salin gambar memakai `ClipboardAdapter.writeImage` dengan bytes PNG langsung. | Rute `/screenshot` dan `/screenshot-pin` menampilkan pemberitahuan nonaktif di web dan tidak memulai sesi desktop. |
 | Eksekusi terminal plugin | Tanpa adapter; dihapus permanen tanpa padanan web (AD-14). Koreksi atas klaim lama bahwa izin `terminal.open` "tidak ada di fork web": klaim itu SALAH pada trunk gelombang 3, karena 11 literal masih ada di `src/` (AD-109). Gelombang 4 (W4-SEC) menghapus ke-11 literal itu: izin dihapus dari skema manifest (manifest yang mendeklarasikannya gagal validasi `InvalidManifest`), modul capability frame menjadi no-op tanpa jalur invoke, dan job grep CI + aturan eslint menegakkan 0 literal di `src/`. Backend Rust `src-tauri/src/plugin_terminal.rs` masih ada di tree tetapi tidak punya jalur invoke dari `src/` dan tidak ikut build web; tidak ada padanan server yang boleh dibuat. | Tidak ada permukaan UI; dialog izin tidak pernah menampilkan izin terminal, dan embedded view plugin hanya tampil tanpa capability. |
 
+## Dependensi desktop-only di package.json web (F07)
+
+Paket `@tauri-apps/*` di `dependencies` (15 paket: `@tauri-apps/api` 2.11.1
+plus 14 plugin `plugin-autostart`, `plugin-clipboard-manager`, `plugin-dialog`,
+`plugin-fs`, `plugin-global-shortcut`, `plugin-http`, `plugin-notification`,
+`plugin-opener`, `plugin-os`, `plugin-process`, `plugin-shell`, `plugin-sql`,
+`plugin-store`, `plugin-updater`) adalah desktop-only dan implementasi
+referensi. Paket-paket ini SENGAJA dipertahankan di web dan BUKAN bagian dari
+graf runtime web. Jangan hapus pada Fase 1: penghapusan ceroboh memecahkan
+jalur desktop dan implementasi referensi `.tauri.ts`.
+
+Bukti (diverifikasi ulang pada trunk 296acbee, 2 Des 2026, DA-27-F07):
+
+- 0 impor `from '@tauri-apps/api...'` di `src/` di luar berkas `*.tauri.ts`,
+  spec, dan komentar.
+- 7 berkas `*.tauri.ts` di `src/lib/platform/` tidak diimpor berkas produksi
+  mana pun; satu-satunya pengimpor adalah spec mereka sendiri dan satu
+  komentar di `src/lib/platform/store/interface.ts:48`.
+- 8 penyebutan `@tauri-apps/` lain di `src/` semuanya komentar, termasuk
+  penjaga "must never import `@tauri-apps/*`" di berkas `*.web.ts`.
+- Cek bundle pada artefak `out/` lokal yang tersedia (dibangun 1 Des 2026
+  18:21 WIB, 512 chunk): 0 chunk mengandung string `plugin:store`,
+  `plugin:fs`, atau `tauri-apps`. Catatan: commit sumber artefak itu tidak
+  tercatat, jadi grep ulang pada build produksi trunk-final (296acbee)
+  tetap terutang di mesin yang dapat menyelesaikan `next build`.
+
+Arah jangka panjang (AD-139 butir 4): pemisahan workspace web/desktop atau
+`optionalDependencies`, agar install web tidak membawa 14 plugin desktop.
+Lihat juga seksi "Fitur nonaktif di web (G5)" di atas dan catatan
+`src-tauri/` dipertahankan pada seksi "Cara kerja fork".
+
 ## Branch
 
 - dev: cermin pristine upstream. Selalu sama dengan upstream/dev setelah sync. Tidak pernah berisi commit fork.
