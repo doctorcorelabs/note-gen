@@ -120,6 +120,16 @@ export type VerifyAgentTokenFn = (input: AgentVerificationInput) => Promise<Agen
 // bucket is exhausted.
 export type AgentGuardFn = (request: FastifyRequest, principal: AgentPrincipal) => Promise<void>;
 
+// AD-1188: counter for a request whose session fails
+// verification. Returns true when the request is within the IP
+// bucket (60/min), false when the bucket is exhausted. The hook
+// invokes it only when a session cookie was present but did not
+// verify; requests without a cookie were already counted by the
+// IP hook before this hook runs, so exactly one bucket applies
+// per request. A missing counter means no counting (the
+// pre-amendment behavior).
+export type CountUnverifiedSessionFn = (request: FastifyRequest) => Promise<boolean>;
+
 export interface SessionVerificationInput {
   request: FastifyRequest;
   sessionId: string | undefined;
@@ -155,6 +165,10 @@ export interface AuthHookDeps {
   verifyAgentToken?: VerifyAgentTokenFn;
   agentGuard?: AgentGuardFn;
   canonicalOrigin?: string | undefined;
+  // AD-1188: count requests whose session cookie fails
+  // verification into the IP bucket (60/min). See
+  // CountUnverifiedSessionFn.
+  countUnverifiedSession?: CountUnverifiedSessionFn;
   // DA-02-F07: the cookie name the running configuration expects
   // (__Host- prefix exactly when Secure is on). When set, the hook
   // accepts only that name; the development name is ignored in
@@ -388,6 +402,9 @@ export function createAuthPreHandler(deps: AuthHookDeps = {}) {
   const verifyCsrf = deps.verifyCsrf ?? denyByDefaultVerifyCsrf;
   const verifyAgentToken = deps.verifyAgentToken ?? denyByDefaultVerifyAgentToken;
   const agentGuard = deps.agentGuard;
+  // AD-1188: optional counter for unverifiable sessions (undefined
+  // means no counting, the pre-amendment behavior).
+  const countUnverifiedSession = deps.countUnverifiedSession;
   const canonicalOrigin = deps.canonicalOrigin;
   // DA-02-F07: the single cookie name this configuration sets.
   // Undefined when the caller does not know the configuration, in
@@ -444,6 +461,24 @@ export function createAuthPreHandler(deps: AuthHookDeps = {}) {
 
     const principal = await verifySession({ request, sessionId: parseSessionCookieId(request, expectedCookieName) });
     if (principal === null) {
+      // AD-1188: a request carrying a session cookie that does
+      // not verify is counted exactly once, into the IP bucket
+      // (60/min). The cookie check uses the legacy fall-through
+      // (both names), matching the IP hook's skip in
+      // general-rate-limit.ts, so the two hooks are exact
+      // complements: the IP hook already counted every request
+      // without a cookie before this hook runs, and this hook
+      // counts every request with a cookie that fails
+      // verification. When the bucket is exhausted the request
+      // is answered 429, like any other sessionless request over
+      // the IP limit. A counting failure fails closed with 503
+      // through the counter, the same as the IP hook.
+      if (countUnverifiedSession !== undefined && parseSessionCookieId(request) !== undefined) {
+        const allowed = await countUnverifiedSession(request);
+        if (!allowed) {
+          throw ApiError.rateLimited();
+        }
+      }
       throw ApiError.unauthenticated();
     }
     setPrincipal(request, principal);

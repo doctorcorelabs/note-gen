@@ -71,6 +71,7 @@ import { createCsrfVerifier } from './middleware/csrf.js';
 import {
   createGeneralApiAccountRateLimitPreHandler,
   createGeneralApiIpRateLimitPreHandler,
+  createUnverifiedSessionIpCounter,
 } from './middleware/general-rate-limit.js';
 import { createSessionVerifier } from './middleware/session.js';
 import { registerErrorHandling } from './plugins/error-handler.js';
@@ -171,6 +172,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     verifyAgentToken,
     agentGuard,
     canonicalOrigin: deps.config.publicBaseUrl,
+    // AD-1188: count requests whose session cookie fails
+    // verification into the IP bucket (60/min), so exactly one
+    // bucket applies per request. Installed only when an auth
+    // context is injected, like the other two hooks.
+    countUnverifiedSession:
+      deps.auth === undefined ? undefined : createUnverifiedSessionIpCounter({ auth: deps.auth }),
     // DA-02-F07: the hook accepts only the cookie name this
     // configuration sets.
     cookieSecure: deps.auth?.cookieSecure,

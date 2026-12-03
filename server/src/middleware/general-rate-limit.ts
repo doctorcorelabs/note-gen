@@ -25,17 +25,17 @@
 //    the account bucket when the session hook set a principal, and
 //    skips everything else (including agent principals, whose
 //    limits the agent guard already enforced).
-//
-// Known gap, recorded deliberately: a request carrying a session
-// cookie that does not verify (expired, revoked, forged) is
-// counted by NEITHER bucket: the IP hook skips it because a cookie
-// is present, and the account hook never runs because the session
-// hook already answered 401. Such a request only ever receives a
-// cheap 401, and the sensitive surfaces (login, setup, reset,
-// step-up, password change) have their own buckets that count
-// regardless of cookies, so the gap buys no credential guessing.
-// Closing it would require counting inside the frozen session hook;
-// that is a design decision for a later AD, not this wiring.
+// 3. Unverified-session counting (AD-1188, amending AD-40): the
+//    session hook counts a request carrying a session cookie that
+//    does not verify into the IP bucket, through
+//    createUnverifiedSessionIpCounter wired in app.ts. The former
+//    gap (such a request counted by NEITHER bucket) is closed:
+//    the IP hook counts requests without a cookie, the session
+//    hook counts requests with an unverifiable cookie, and the
+//    account hook counts requests with a verified principal, so
+//    exactly one bucket applies per request. When the IP bucket
+//    is full such a request is answered 429, like any other
+//    sessionless request over the limit.
 //
 // Upload (20/min per account) and export/backup (5/10 min per
 // account) limits from section 6.5 have constants in values.ts
@@ -102,8 +102,8 @@ export function createGeneralApiIpRateLimitPreHandler(deps: GeneralRateLimitDeps
     }
     if (parseSessionCookieId(request) !== undefined) {
       // A cookie is present: the account hook counts this request
-      // when the session verifies. See the module header for the
-      // known gap when it does not verify.
+      // when the session verifies, and the session hook counts it
+      // into the IP bucket when it does not verify (AD-1188).
       return;
     }
     const decision = await checkAndCountGeneralApiLimit({
@@ -116,6 +116,36 @@ export function createGeneralApiIpRateLimitPreHandler(deps: GeneralRateLimitDeps
     if (!decision.allowed) {
       sendRateLimited(reply, request.id, decision.retryAfterSeconds);
     }
+  };
+}
+
+// AD-1188 counter for the session hook: count a request whose
+// session cookie fails verification into the IP bucket (60/min).
+// Returns true when the request is within the bucket, false when
+// the bucket is exhausted (the session hook then answers 429
+// instead of 401). The session hook invokes it only when a
+// session cookie was present but did not verify; requests
+// without a cookie were already counted by the IP hook, so
+// exactly one bucket applies per request. A missing store means
+// no counting and no blocking (the IP hook's store-null
+// behavior); a missing secret or database failure fails closed
+// with 503 through checkAndCountGeneralApiLimit, the same as
+// the IP hook.
+export function createUnverifiedSessionIpCounter(deps: GeneralRateLimitDeps) {
+  const { auth } = deps;
+  return async (request: FastifyRequest): Promise<boolean> => {
+    const store = storeOf(auth);
+    if (store === null) {
+      return true;
+    }
+    const decision = await checkAndCountGeneralApiLimit({
+      store,
+      userId: undefined,
+      ip: clientIp(request, auth.trustProxy),
+      authSecret: auth.authSecret,
+      nowMs: auth.clock(),
+    });
+    return decision.allowed;
   };
 }
 
