@@ -348,3 +348,13 @@ untuk operator runbook.
   tidak menduplikasi aturan itu. Bila berkas token tidak ada
   atau formatnya salah, watchdog tunnel gagal bersih tanpa
   probe; itu masalah kredensial, bukan masalah tunnel.
+
+## Utang terbuka: prosedur rotasi kunci (G-F2-6 W10, 2 Des 2026)
+
+Prosedur rotasi kunci langkah-demi-langkah BELUM ADA di runbook ini
+(trunk 296acbee: grep `rotasi` = 0 hit). Prosedur itu DITUNTUT oleh
+DEP-08 seksi 3 dan DEP-19 R-03 SEBELUM rotasi pertama. Status: UTANG
+TERBUKA, pemilik: auth. JANGAN lakukan rotasi apa pun tanpa prosedur
+tertulis. Kontrak BACKUP_ENCRYPTION_KEY + format `.ngwbackup` adalah
+DESAIN-SAJA (DEP-09) sampai endpoint backup dibangun; 0 rujukan di
+kode trunk 296acbee.
