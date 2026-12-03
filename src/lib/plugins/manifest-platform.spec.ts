@@ -96,7 +96,7 @@ describe('assertPluginCompatibility (DA14-N06)', () => {
     ).toThrowError(PluginError)
     expect(() =>
       assertPluginCompatibility(parsed, { appVersion: '0.39.2', platform: 'web' }),
-    ).toThrowError(/does not declare a platform/)
+    ).toThrowError(/does not support web/)
   })
 
   it('still enforces the minimum app version and API range', () => {

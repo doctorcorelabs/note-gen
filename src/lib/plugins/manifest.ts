@@ -1,5 +1,5 @@
 import { getCodeBlockRenderers } from './code-block-contract'
-import { manifestDeclaresExecutionPlatform, type ForkPluginPlatform } from './plugin-platform'
+import { type ForkPluginPlatform } from './plugin-platform'
 import { validatePluginResources } from '@notegen/plugin-api'
 import { z } from 'zod/v3'
 import {
@@ -163,7 +163,7 @@ const manifestSchema = z.object({
   // is fork data read from a file, so the fork schema lists all four
   // spellings. A plugin that declares only 'ios' or 'android' still
   // parses here; activation rejects it through
-  // manifestDeclaresExecutionPlatform.
+  // assertPluginCompatibility (manifestSupportsPlatform).
   platforms: z.array(z.enum(['desktop', 'ios', 'android', 'web'])).min(1).max(4),
   resources: z.unknown().optional().superRefine((value, ctx) => {
     if (value === undefined) return
@@ -489,8 +489,8 @@ export function parsePluginManifest(value: unknown): PluginManifestV1 {
   }
   if (manifest.resources?.documentPreviews?.length && !manifest.permissions['attachments.read']) throw new PluginError('InvalidManifest', 'Previews require attachments.read')
   if ((manifest.resources as unknown as { embeddedViews?: unknown[] } | undefined)?.embeddedViews?.length
-    && !manifest.platforms.includes('desktop')) {
-    throw new PluginError('InvalidManifest', 'Embedded views require desktop support')
+    && !manifest.platforms.includes('desktop') && !manifest.platforms.includes('web' as PluginPlatform)) {
+    throw new PluginError('InvalidManifest', 'Embedded views require desktop or web support')
   }
   validatePermissionScopes(manifest)
   validateContributions(manifest)
@@ -501,12 +501,20 @@ export function parsePluginManifest(value: unknown): PluginManifestV1 {
 /**
  * Validate a manifest for activation against the host runtime.
  *
- * DA14-N06: the platform check is now manifestDeclaresExecutionPlatform:
- * the plugin must declare at least one platform the fork runtime can
- * execute on ('desktop' or 'web'). The host platform value itself is
- * a ForkPluginPlatform ('web' in the web build), because the SDK
+ * DA14-N06: the platform check is manifestSupportsPlatform, the
+ * platform-specific rule: a web host accepts a plugin that declares
+ * 'desktop' or 'web' (F8 section 3.1: the web plugin host runs
+ * desktop plugins that do not need a native shell); any other host
+ * platform requires an exact match. The host platform value itself
+ * is a ForkPluginPlatform ('web' in the web build), because the SDK
  * PluginPlatform type cannot spell 'web'. A manifest that declares
- * only 'ios' or 'android' fails here with 'Incompatible'.
+ * only 'ios' or 'android' fails here with 'Incompatible'. On the web
+ * host this rule agrees exactly with manifestDeclaresExecutionPlatform;
+ * the single wrapper keeps the stricter, platform-specific form so a
+ * web-only plugin cannot pass on a desktop host. This is the only
+ * compatibility wrapper (Tahap0 P-03 merge decision: the W6-B fork
+ * wrapper was removed; its stated reason, that this function took the
+ * SDK PluginPlatform type, no longer holds).
  */
 export function assertPluginCompatibility(
   manifest: PluginManifestV1,
@@ -516,8 +524,8 @@ export function assertPluginCompatibility(
     apiVersion?: string
   },
 ): void {
-  if (!manifestDeclaresExecutionPlatform(manifest.platforms)) {
-    throw new PluginError('Incompatible', `Plugin does not declare a platform this runtime can execute (declared: ${manifest.platforms.join(', ')})`)
+  if (!manifestSupportsPlatform(manifest.platforms, options.platform)) {
+    throw new PluginError('Incompatible', `Plugin does not support ${options.platform}`)
   }
   if (compareSemver(options.appVersion, manifest.minAppVersion) < 0) {
     throw new PluginError('Incompatible', `Plugin requires NoteGen ${manifest.minAppVersion} or newer`)
@@ -525,6 +533,22 @@ export function assertPluginCompatibility(
   if (!satisfiesSemverRange(options.apiVersion ?? PLUGIN_API_VERSION, manifest.apiVersion)) {
     throw new PluginError('Incompatible', `Plugin API ${manifest.apiVersion} is not supported`)
   }
+}
+
+/**
+ * Whether a manifest's platform list accepts a platform. A web host
+ * accepts a plugin that declares 'desktop' or 'web' (F8 section 3.1:
+ * the web plugin host runs desktop plugins that do not need a native
+ * shell); every other platform requires an exact match. The platforms
+ * array is read as strings because a parsed manifest may carry 'web',
+ * which the SDK static type does not know.
+ */
+export function manifestSupportsPlatform(
+  platforms: readonly string[],
+  platform: ForkPluginPlatform,
+): boolean {
+  if (platform === 'web') return platforms.includes('desktop') || platforms.includes('web')
+  return platforms.includes(platform)
 }
 
 export function getManifestTranslationKeys(manifest: PluginManifestV1): string[] {

@@ -78,6 +78,10 @@ export function LeftSidebar() {
   ]
   const activeTabAvailable = allTabs.some((tab) => tab.id === leftSidebarTab)
 
+  // DA13-N04: same OFF branch as the settings dialog. When the kill
+  // switch is active the plugin store never initializes in web, so
+  // waiting for pluginsInitialized would leave a stale plugin tab
+  // selected with no fallback to 'files'.
   useEffect(() => {
     if (shouldFallBackFromUnavailablePluginTab({
       settingsReady,

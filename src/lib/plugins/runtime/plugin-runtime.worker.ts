@@ -768,6 +768,9 @@ async function initialize(message: Extract<PluginHostToWorkerMessage, { type: 'i
   const readyToken = createReadyToken()
   installHostBridge(context, readyToken)
 
+  // DA13-N03: use the host-computed capabilities when present (same
+  // source as the broker); fall back to the surface default only for
+  // initialize messages from an older host that did not send the field.
   const metadata = {
     plugin: {
       id: message.manifest.id,

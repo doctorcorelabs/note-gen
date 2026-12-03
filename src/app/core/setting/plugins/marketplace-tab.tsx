@@ -52,7 +52,8 @@ import type { PluginMarketEntry } from '@/lib/plugins/types'
 import { compareSemver } from '@/lib/plugins/manifest'
 import { usePluginStore } from '@/stores/plugins'
 import useSettingStore from '@/stores/setting'
-import { formatPluginDate, getLatestDesktopRelease, getPluginDownloads, getPluginMarketText, getPluginUpdatedAt } from './plugin-display'
+import { formatPluginDate, getLatestDesktopRelease, getLatestWebRelease, getPluginDownloads, getPluginMarketText, getPluginUpdatedAt } from './plugin-display'
+import { isTauri } from '@/lib/platform/detect'
 
 const sortOptions = ['downloads', 'updated', 'name'] as const
 type MarketSort = typeof sortOptions[number]
@@ -93,6 +94,13 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
   const statisticsError = usePluginStore((state) => state.statisticsError)
   const operationPluginId = usePluginStore((state) => state.operationPluginId)
   const appVersion = useSettingStore((state) => state.version)
+  // DA14-K03: in web mode the tab offers web releases only and badges
+  // entries without one. The settings page itself is gated in web MVP,
+  // so this renders only once the market opens for a phase.
+  const isWeb = !isTauri()
+  const platformRelease = (entry: PluginMarketEntry) => isWeb
+    ? getLatestWebRelease(entry, appVersion)
+    : getLatestDesktopRelease(entry, appVersion)
   const refreshMarket = usePluginStore((state) => state.refreshMarket)
   const installFromMarket = usePluginStore((state) => state.installFromMarket)
   const [operationError, setOperationError] = useState<string | null>(null)
@@ -134,13 +142,13 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
       .sort((left, right) => {
         const byName = left.name.localeCompare(right.name, locale) || left.id.localeCompare(right.id)
         if (sort === 'downloads') return (getPluginDownloads(right, statistics) ?? -1) - (getPluginDownloads(left, statistics) ?? -1) || byName
-        if (sort === 'updated') return getPluginUpdatedAt(right) - getPluginUpdatedAt(left) || byName
+        if (sort === 'updated') return getPluginUpdatedAt(right, isWeb ? 'web' : 'desktop') - getPluginUpdatedAt(left, isWeb ? 'web' : 'desktop') || byName
         return byName
       })
-  }, [catalog?.plugins, query, locale, activeCategory, sort, statistics, t])
+  }, [catalog?.plugins, query, locale, activeCategory, sort, statistics, t, isWeb])
 
   async function handleInstall(entry: PluginMarketEntry) {
-    const release = getLatestDesktopRelease(entry, appVersion)
+    const release = platformRelease(entry)
     if (!release || catalog?.stale) return
     setOperationError(null)
     try {
@@ -151,7 +159,7 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
     }
   }
 
-  const reviewRelease = reviewEntry ? getLatestDesktopRelease(reviewEntry, appVersion) : undefined
+  const reviewRelease = reviewEntry ? platformRelease(reviewEntry) : undefined
   const reviewPermissions = reviewRelease?.permissions ?? reviewEntry?.permissions ?? []
   const reviewPublisher = reviewEntry
     ? catalog?.publishers.find((publisher) => publisher.id === reviewEntry.publisherId)
@@ -160,7 +168,7 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
   useEffect(() => {
     if (!installPluginId || marketLoading) return
     const entry = catalog?.plugins.find((plugin) => plugin.id === installPluginId)
-    if (catalog && entry && getLatestDesktopRelease(entry, appVersion) && !catalog.stale && !installedById.has(entry.id)) setReviewEntry(entry)
+    if (catalog && entry && platformRelease(entry) && !catalog.stale && !installedById.has(entry.id)) setReviewEntry(entry)
     onInstallRequestHandled?.()
   }, [appVersion, catalog, installPluginId, installedById, marketLoading, onInstallRequestHandled])
 
@@ -241,9 +249,11 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
       ) : plugins.length > 0 ? (
         <ItemGroup>
           {plugins.map((entry) => {
-            const release = getLatestDesktopRelease(entry, appVersion)
+            const release = platformRelease(entry)
             const displayedRelease = release ?? [...entry.releases]
-              .filter(candidate => candidate.revoked === undefined && candidate.platforms.includes('desktop'))
+              .filter(candidate => candidate.revoked === undefined && (isWeb
+                ? (candidate.platforms as readonly string[]).includes('web')
+                : candidate.platforms.includes('desktop')))
               .sort((left, right) => compareSemver(right.version, left.version))[0]
             const installedPlugin = installedById.get(entry.id)
             const busy = operationPluginId === entry.id
@@ -258,6 +268,7 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
                     <span className="truncate">{entry.name}</span>
                     {entry.official ? <Badge variant="secondary"><BadgeCheck />{t('labels.official')}</Badge> : null}
                     {entry.featured ? <Badge variant="outline"><Star />{t('labels.featured')}</Badge> : null}
+                    {isWeb && !release ? <Badge variant="outline">{t('market.webIncompatible')}</Badge> : null}
                   </ItemTitle>
                   <ItemDescription>{entry.description}</ItemDescription>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">

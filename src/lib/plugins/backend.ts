@@ -81,7 +81,9 @@ export async function getAppVersion(): Promise<string> {
   // DA14-N06: the web build reports the fork version from the OS
   // adapter (FORK_APP_VERSION, "0.39.2"), not the '0.0.0'
   // placeholder the old web branch returned. The adapter is the
-  // single seam for the version in both builds.
+  // single seam for the version in both builds. There is still no
+  // fork version of its own (AD-03 not landed), so the upstream base
+  // version is what compatibility checks compare against.
   return platform.os.getAppVersion()
 }
 

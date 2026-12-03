@@ -22,8 +22,8 @@ import {
 import { hasActiveMarkdownPluginEditor, onDidChangeActivePluginEditor } from '@/lib/plugins/editor-bridge'
 import { getAppVersion, getPluginPlatform, readPluginEntry } from '@/lib/plugins/backend'
 import { assertPluginsEnabled, isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
-import { assertPluginCompatibility } from '@/lib/plugins/manifest'
-import { manifestDeclaresExecutionPlatform, type ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
+import { assertPluginCompatibility, manifestSupportsPlatform } from '@/lib/plugins/manifest'
+import { type ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
 import { loadPluginMessages } from '@/lib/plugins/localization'
 import { CommunityPluginRuntime } from '@/lib/plugins/runtime/community-runtime'
 import {
@@ -44,6 +44,24 @@ interface ActiveRuntime {
 }
 
 export type PluginHostSurface = 'main' | 'editor-window'
+
+/**
+ * Market refresh pulls the desktop market catalog. The web market is
+ * off (AD-14) and has no refreshable catalog, so only desktop refreshes.
+ * Named predicate so the exclusion of web is a documented decision,
+ * not a silent platform comparison. DA14-N05.
+ */
+function platformSupportsMarketRefresh(platform: ForkPluginPlatform): boolean {
+  return platform === 'desktop'
+}
+
+/**
+ * Development auto-reload watches the local plugin directory on disk;
+ * there is no web equivalent, so only desktop auto-reloads. DA14-N05.
+ */
+function platformSupportsDevelopmentAutoReload(platform: ForkPluginPlatform): boolean {
+  return platform === 'desktop'
+}
 
 function settingsFor(plugin: InstalledPlugin): Record<string, PluginSettingValue> {
   return Object.fromEntries(
@@ -147,13 +165,13 @@ export class PluginHost {
     }
 
     this.initialized = true
-    if (this.platform === 'desktop') {
+    if (platformSupportsMarketRefresh(this.platform)) {
       void usePluginStore.getState().refreshMarket(true)
       this.marketRefreshTimer = setInterval(() => {
         if (!usePluginStore.getState().marketLoading) void usePluginStore.getState().refreshMarket(true)
       }, 30 * 60 * 1_000)
     }
-    if (this.surface === 'main' && this.platform === 'desktop') this.stopDevelopmentReload = startDevelopmentAutoReload()
+    if (this.surface === 'main' && platformSupportsDevelopmentAutoReload(this.platform)) this.stopDevelopmentReload = startDevelopmentAutoReload()
     setPluginActivationResolver((pluginId, commandId) => this.activate(pluginId, `onCommand:${commandId}`))
     setPluginViewActivationResolver(pluginId => this.activate(pluginId))
     this.editorSubscription = onDidChangeActivePluginEditor((event) => {
@@ -531,11 +549,7 @@ export class PluginHost {
       store.installed
         .filter((plugin) => (
           store.isEnabled(plugin.manifest.id)
-          // DA14-N05: the execution-platform check, not a desktop
-          // rule. The kill switch already gates this path: reconcile
-          // only runs after initialize(), which returns early while
-          // the kill switch is active.
-          && manifestDeclaresExecutionPlatform(plugin.manifest.platforms)
+          && manifestSupportsPlatform(plugin.manifest.platforms, this.platform)
           && (plugin.source !== 'development' || developerMode)
           && this.supportsCurrentSurface(plugin)
         ))
@@ -647,9 +661,7 @@ export class PluginHost {
     const plugins = store.installed.filter((plugin) => (
       store.isEnabled(plugin.manifest.id)
       && plugin.manifest.activationEvents.includes('onEditor:markdown')
-      // DA14-N05: the execution-platform check, not a desktop rule.
-      // The kill switch already gates this path (see reconcileNow).
-      && manifestDeclaresExecutionPlatform(plugin.manifest.platforms)
+      && manifestSupportsPlatform(plugin.manifest.platforms, this.platform)
       && (plugin.source !== 'development' || useSettingStore.getState().developerMode)
       && this.supportsCurrentSurface(plugin)
     ))

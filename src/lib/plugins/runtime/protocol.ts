@@ -3,6 +3,7 @@ import type {
   EditorContentChangeEvent,
   NoteChangeEvent,
   WorkspaceChangeEvent,
+  PluginCapability,
   PluginCommandArgument,
   PluginErrorCode,
   PluginJsonValue,
@@ -98,6 +99,13 @@ export type PluginHostToWorkerMessage =
       locale: string
       messages: Record<string, string>
       settings: Record<string, PluginSettingValue>
+      /**
+       * Capabilities computed by the host from the effective phase
+       * (DA13-N03). The worker uses them when present and falls back to
+       * its surface default when absent (older host). Optional so the
+       * message stays backward compatible.
+       */
+      capabilities?: readonly PluginCapability[]
     }
   | {
       type: 'execute-command'
