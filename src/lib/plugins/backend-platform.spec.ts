@@ -17,16 +17,15 @@
 
 import { describe, expect, it } from "vitest";
 
-import { registerPlatformAdapter } from "../platform/registry";
-import { createWebOsAdapter } from "../platform/os/os.web";
+import { registerWebAdapters } from "../platform/wiring";
 
 import { getAppVersion, getPluginPlatform } from "./backend";
 
 // The unit project does not run the app boot wiring, so the platform
-// adapters are unregistered here. Register the web OS adapter exactly
-// as wiring.ts does, so getAppVersion() reads the real build version
+// adapters are unregistered here. Register the web adapters exactly
+// as boot does, so getAppVersion() reads the real build version
 // through the same seam the app uses.
-registerPlatformAdapter("os", createWebOsAdapter(), ["web"]);
+registerWebAdapters();
 
 describe("web plugin platform and app version", () => {
   it("reports the web platform in a non-Tauri runtime", async () => {

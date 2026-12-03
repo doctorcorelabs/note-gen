@@ -892,20 +892,6 @@ interface SearchItem {
 }
 
 /**
- * fuzzy_search返回的结果结构
- */
-interface FuzzySearchResult {
-  item: SearchItem;
-  refindex: number;
-  score: number;
-  matches: {
-    key: string;
-    indices: [number, number][];
-    value: string;
-  }[];
-}
-
-/**
  * 从工作区中收集所有Markdown文件内容，用于模糊搜索
  */
 async function collectMarkdownContents(scope: RetrievalScope = {}): Promise<SearchItem[]> {

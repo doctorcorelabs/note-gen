@@ -58,6 +58,18 @@ function collectMatches(
   }
 }
 
+function findClosestAncestor(
+  start: FakeElement,
+  selector: string,
+): FakeElement | null {
+  let current: FakeElement | FakeFragment | null = start
+  while (current instanceof FakeElement) {
+    if (current.tagName.toLowerCase() === selector.toLowerCase()) return current
+    current = current.parent
+  }
+  return null
+}
+
 class FakeElement {
   readonly tagName: string
   readonly attributes: FakeAttribute[] = []
@@ -69,12 +81,7 @@ class FakeElement {
   }
 
   closest(selector: string): FakeElement | null {
-    let current: FakeElement | FakeFragment | null = this
-    while (current instanceof FakeElement) {
-      if (current.tagName.toLowerCase() === selector.toLowerCase()) return current
-      current = current.parent
-    }
-    return null
+    return findClosestAncestor(this, selector)
   }
 
   remove(): void {

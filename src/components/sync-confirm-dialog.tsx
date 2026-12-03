@@ -48,7 +48,6 @@ export function SyncConfirmDialog() {
   const {
     isOpen,
     dialogType,
-    fileName,
     commitInfo,
     localSha,
     remoteSha,

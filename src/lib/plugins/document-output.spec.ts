@@ -15,8 +15,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const platformMocks = vi.hoisted(() => ({
-  clipboardWriteText: vi.fn(async (_text: string) => {}),
-  clipboardWriteHtml: vi.fn(async (_html: string, _text: string) => {}),
+  clipboardWriteText: vi.fn(async (text: string) => { void text }),
+  clipboardWriteHtml: vi.fn(async (html: string, text: string) => { void html; void text }),
   dialogSave: vi.fn(async () => null as string | null),
   fsWriteFile: vi.fn(async () => {}),
 }))

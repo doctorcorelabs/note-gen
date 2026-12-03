@@ -8,11 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import {
-  __resetPlatformForTests,
-  registerPlatformAdapter,
-} from '@/lib/platform'
-import { createWebOsAdapter } from '@/lib/platform/os/os.web'
+import { __resetPlatformForTests } from '@/lib/platform'
+import { registerWebAdapters } from '@/lib/platform/wiring'
 
 import { getAppVersion, getPluginPlatform } from './backend'
 
@@ -25,7 +22,7 @@ describe('getPluginPlatform (DA14-N05)', () => {
 describe('getAppVersion (DA14-N06)', () => {
   beforeEach(() => {
     __resetPlatformForTests()
-    registerPlatformAdapter('os', createWebOsAdapter(), ['web'])
+    registerWebAdapters()
   })
 
   afterEach(() => {
