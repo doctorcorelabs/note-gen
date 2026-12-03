@@ -157,7 +157,7 @@ export function requireStore(context: AuthContext): AuthStore {
 }
 
 // SETUP_TOKEN boot prerequisite (V2-02 handoff, desain-auth.md
-// section 2.1): when the database holds no accounts, boot must
+// section 2.2): when the database holds no accounts, boot must
 // refuse unless a setup token of sufficient length is configured.
 // Returns 'ok' or 'refused'; database errors propagate so the caller
 // (server.ts) can warn and continue when migrations have not run
