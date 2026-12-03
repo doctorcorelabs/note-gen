@@ -1489,4 +1489,60 @@ describe('fake keyword search port', () => {
       expect(page.results[0].title).toBe('gagal jantung content without a desc');
     }
   });
+
+  it('carries the primary tag id on record results (DA11-18)', async () => {
+    const fake = createFakeKeywordSearchPort([
+      {
+        kind: 'record',
+        id: 42,
+        title: 'gagal jantung',
+        content: 'gagal jantung content',
+        fileName: '',
+        type: 'text',
+        // The primary tag is 7 even though tagIds leads with 3.
+        tagId: 7,
+        tagIds: [3, 7],
+        url: '',
+        updatedAt: 1000,
+        createdAt: 900,
+      },
+      {
+        kind: 'record',
+        id: 43,
+        title: 'gagal ginjal',
+        content: 'gagal ginjal content',
+        fileName: '',
+        type: 'text',
+        // No explicit primary tag: the engine falls back to the
+        // first tag id, keeping fixtures that only list tagIds
+        // working.
+        tagIds: [5, 9],
+        url: '',
+        updatedAt: 1000,
+        createdAt: 900,
+      },
+    ]);
+    const page = await fake.search({
+      principal: PRINCIPAL,
+      query: 'gagal',
+      scope: 'records',
+      tagId: undefined,
+      type: undefined,
+      cursor: undefined,
+      limit: 50,
+    });
+    expect(page.results).toHaveLength(2);
+    if (page.results[0]?.kind === 'record') {
+      expect(page.results[0].tagId).toBe(7);
+      expect(page.results[0].tagIds).toEqual([3, 7]);
+    } else {
+      expect.unreachable('first result is a record');
+    }
+    if (page.results[1]?.kind === 'record') {
+      expect(page.results[1].tagId).toBe(5);
+      expect(page.results[1].tagIds).toEqual([5, 9]);
+    } else {
+      expect.unreachable('second result is a record');
+    }
+  });
 });

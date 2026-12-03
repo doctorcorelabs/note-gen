@@ -489,6 +489,48 @@ describe("KindRecordsApi behavior gate: five records, two tags", () => {
   });
 });
 
+/** Minimal adapter whose marks.list never ends, for the DA11-23 paging guards. */
+function loopingKindSql(advance: boolean): {
+  sql: KindSqlAdapter;
+  calls: () => number;
+} {
+  let calls = 0;
+  const row = (createdAt: number, id: number): SqlMarkRow => ({
+    id,
+    tagId: 1,
+    tagIds: [1],
+    tagUpdatedAt: 0,
+    type: "text",
+    content: "loop",
+    desc: "",
+    url: "",
+    deleted: false,
+    createdAt,
+    updatedAt: createdAt,
+    version: 1,
+    sourceId: null,
+  });
+  const sql = {
+    query: async (op: DbReadOperation) => {
+      calls += 1;
+      if (op.kind !== "marks.list") throw new Error("unexpected kind");
+      // One row past the 50-row page so hasMore stays true; the
+      // last kept row sets the next cursor. With advance, each
+      // page moves the cursor forward; without it, every page
+      // answers the same cursor.
+      const base = advance
+        ? 1_700_000_000_000 + calls * 1000
+        : 1_700_000_000_000;
+      return Array.from({ length: 51 }, (_, i) => row(base - i, 100 + i));
+    },
+    queryOne: async () => null,
+    execute: async () => {
+      throw new Error("unused");
+    },
+  } as unknown as KindSqlAdapter;
+  return { sql, calls: () => calls };
+}
+
 describe("KindRecordsApi list", () => {
   it("pages in created-descending order with a derived cursor", async () => {
     const { api } = makeApi();
@@ -505,6 +547,37 @@ describe("KindRecordsApi list", () => {
     expect(second.nextCursor).toBeNull();
     const all = await api.listAllRecords({});
     expect(all.map((item) => item.content)).toEqual(["three", "two", "one"]);
+  });
+
+  it("refuses a repeated list cursor instead of paging forever (DA11-23)", async () => {
+    const { sql } = loopingKindSql(false);
+    const api = new KindRecordsApi({
+      sql,
+      assets: {
+        uploadAsset: async () => {
+          throw new Error("unused");
+        },
+      },
+    });
+    await expect(api.listAllRecords({})).rejects.toThrow(
+      "listAllRecords: cursor 1699999999951:149 repeated",
+    );
+  });
+
+  it("refuses to page past the page cap (DA11-23)", async () => {
+    const { sql, calls } = loopingKindSql(true);
+    const api = new KindRecordsApi({
+      sql,
+      assets: {
+        uploadAsset: async () => {
+          throw new Error("unused");
+        },
+      },
+    });
+    await expect(api.listAllRecords({})).rejects.toThrow(
+      "listAllRecords: page cap 50 reached",
+    );
+    expect(calls()).toBe(50);
   });
 
   it("filters trash and all through the deleted filter", async () => {

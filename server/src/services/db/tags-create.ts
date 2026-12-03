@@ -90,6 +90,11 @@ function validateName(value: unknown): string {
   if (CONTROL_CHARS.test(value)) {
     throw validationIssue('name', 'must not contain control characters');
   }
+  // DA11-25: a comma inside a name splits it in two when list
+  // queries join tag names with commas.
+  if (value.includes(',')) {
+    throw validationIssue('name', 'must not contain commas');
+  }
   const normalized = normalizeTagName(value);
   if (normalized === null) {
     throw validationIssue('name', 'must have non-empty segments');

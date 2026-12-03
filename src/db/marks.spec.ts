@@ -642,6 +642,51 @@ describe("reads", () => {
     expect(listOps[1].limit).toBe(200);
   });
 
+  it("getMarks refuses a repeated list cursor instead of paging forever (DA11-23)", async () => {
+    // A server that answers the same full page twice would loop
+    // forever without the repeated-cursor guard.
+    const page: SqlMarkRow[] = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 1,
+      tagId: 2,
+      tagIds: [2],
+      tagUpdatedAt: 0,
+      type: "text" as const,
+      content: `row-${index}`,
+      desc: "",
+      url: "",
+      deleted: false,
+      createdAt: 1199 - index,
+      updatedAt: 1199 - index,
+      version: 1,
+      sourceId: null,
+    }));
+    const looping = {
+      mode: "web" as const,
+      query: async () => page.map((row) => ({ ...row, tagIds: [...row.tagIds] })),
+      queryOne: async () => null,
+      execute: async () => {
+        throw new Error("unused");
+      },
+    } as unknown as SqlAdapter;
+    registerPlatformAdapter("sql", looping, ["web"]);
+    await expect(getMarks(2)).rejects.toThrow(
+      "listAllMarkRowsByTag: cursor 1000:200 repeated",
+    );
+  });
+
+  it("getMarks refuses to page past the page cap (DA11-23)", async () => {
+    for (let index = 0; index < 10_001; index += 1) {
+      fakeSql.seedMark({ tagId: 2, content: `row-${index}`, createdAt: 1000 + index });
+    }
+    await expect(getMarks(2)).rejects.toThrow(
+      "listAllMarkRowsByTag: page cap 50 reached",
+    );
+    const listOps = fakeSql.ops.filter(
+      (op) => (op as { kind: string }).kind === "marks.listByTag",
+    );
+    expect(listOps).toHaveLength(50);
+  });
+
   it("getMarkById returns undefined for a missing row and reads deleted rows", async () => {
     const kept = fakeSql.seedMark({ tagId: 2, content: "kept" });
     fakeSql.seedMark({ tagId: 2, content: "gone", deleted: true });

@@ -5128,6 +5128,9 @@
         },
         "create": {
           "title": "New record",
+          "discardDraftTitle": "Discard this draft?",
+          "discardDraftDescription": "Your unsaved draft will be lost.",
+          "discardDraftAction": "Discard draft",
           "textTitle": "New text record",
           "linkTitle": "New link record",
           "imageTitle": "New image record",
@@ -5163,6 +5166,7 @@
         },
         "detail": {
           "notFound": "This record no longer exists.",
+          "untitled": "Untitled record",
           "noExtractedContent": "No extracted content yet. Enrichment is not available in this version.",
           "edit": "Edit",
           "saveEdit": "Save changes",
@@ -5198,6 +5202,7 @@
           "tagLocked": "This tag is locked and cannot be changed.",
           "tagNameTooLong": "Tag names can be at most 100 characters.",
           "tagNameInvalid": "Tag names cannot contain control characters.",
+          "tagNameComma": "Tag names cannot contain commas.",
           "deleteTagAffected": "{count} records use this tag.",
           "deleteTagAffectedDirect": "{records} record(s) and {notes} note(s) use this tag directly.",
           "deleteUnavailable": "Tag deletion is not available yet."

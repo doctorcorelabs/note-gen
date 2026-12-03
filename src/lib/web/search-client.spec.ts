@@ -115,6 +115,7 @@ function keywordData(overrides: Record<string, unknown> = {}): Record<string, un
         snippetMatches: [{ start: 9, end: 24 }],
         score: 12.5,
         type: "text",
+        tagId: 3,
         tagIds: [3],
         url: "",
         updatedAt: 1794660000000,
@@ -151,6 +152,7 @@ function recordResult(overrides: Partial<KeywordSearchRecordResult> = {}): Keywo
     snippetMatches: [],
     score: 1,
     type: "text",
+    tagId: 3,
     tagIds: [3, 7],
     url: "",
     updatedAt: 10,
@@ -367,6 +369,62 @@ describe("parseKeywordSearchResponse", () => {
     });
   });
 
+  it("keeps the primary tag id on a parsed record result (DA11-18)", () => {
+    const response = parseKeywordSearchResponse(
+      keywordData({
+        results: [
+          {
+            kind: "record",
+            id: 42,
+            title: "x",
+            snippet: "",
+            snippetField: "content",
+            snippetMatches: [],
+            score: 1,
+            type: "text",
+            tagId: 7,
+            tagIds: [3, 7],
+            url: "",
+            updatedAt: 1,
+            createdAt: 1,
+          },
+        ],
+      }),
+    );
+    const [hit] = response.results;
+    assert.equal(hit?.kind, "record");
+    if (hit?.kind === "record") {
+      assert.equal(hit.tagId, 7);
+      assert.deepEqual(hit.tagIds, [3, 7]);
+      assert.equal(recordResultTagId(hit), 7);
+    }
+  });
+
+  it("fails closed when a record result misses its primary tag id (DA11-18)", () => {
+    const bad = keywordData({
+      results: [
+        {
+          kind: "record",
+          id: 42,
+          title: "x",
+          snippet: "",
+          snippetField: "content",
+          snippetMatches: [],
+          score: 1,
+          type: "text",
+          tagIds: [3],
+          url: "",
+          updatedAt: 1,
+          createdAt: 1,
+        },
+      ],
+    });
+    assert.throws(() => parseKeywordSearchResponse(bad), (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      return true;
+    });
+  });
+
   it("passes a future fuzzy-available block through unchanged", () => {
     const response = parseKeywordSearchResponse(
       keywordData({ fuzzy: { available: true, reason: "ready", message: "Fuzzy matching is available." } }),
@@ -569,9 +627,19 @@ describe("search result helpers", () => {
     );
   });
 
-  it("takes the first tag id as the navigation hint", () => {
+  it("takes the primary tag id as the navigation hint, not the first tag id", () => {
     assert.equal(recordResultTagId(recordResult()), 3);
-    assert.equal(recordResultTagId(recordResult({ tagIds: [] })), undefined);
+    // DA11-18: the primary tag may sit anywhere in tagIds; the
+    // explicit tagId wins over the smallest id.
+    assert.equal(
+      recordResultTagId(recordResult({ tagId: 7, tagIds: [3, 7] })),
+      7,
+    );
+    assert.equal(
+      recordResultTagId(recordResult({ tagId: null, tagIds: [3, 7] })),
+      3,
+    );
+    assert.equal(recordResultTagId(recordResult({ tagId: null, tagIds: [] })), undefined);
   });
 });
 
@@ -642,6 +710,7 @@ describe("mergeKeywordSearchPages", () => {
       snippetMatches: [],
       score: 1,
       type: "text",
+      tagId: null,
       tagIds: [],
       url: "",
       updatedAt: 1,

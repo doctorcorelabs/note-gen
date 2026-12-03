@@ -403,6 +403,11 @@ export function parseTagCreateBody(body: unknown): { name: string } {
   if (/[\x00-\x1F\x7F]/.test(raw)) {
     throw fieldError('name', 'must not contain control characters');
   }
+  // DA11-25: a comma inside a name splits it in two when list
+  // queries join tag names with commas.
+  if (raw.includes(',')) {
+    throw fieldError('name', 'must not contain commas');
+  }
   const normalized = normalizeTagName(raw);
   if (normalized === null) {
     throw fieldError('name', 'must have non-empty segments');
@@ -424,6 +429,11 @@ export function parseTagPatchBody(body: unknown): { name: string | undefined; pi
     }
     if (/[\x00-\x1F\x7F]/.test(rawName)) {
       throw fieldError('name', 'must not contain control characters');
+    }
+    // DA11-25: a comma inside a name splits it in two when list
+    // queries join tag names with commas.
+    if (rawName.includes(',')) {
+      throw fieldError('name', 'must not contain commas');
     }
     const normalized = normalizeTagName(rawName);
     if (normalized === null) {

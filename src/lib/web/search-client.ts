@@ -83,7 +83,9 @@ export interface SearchSnippetMatch {
 // One record hit (V1-14 8.2). Mirrors the server port type in
 // server/src/services/search/port.ts; the two shapes must stay in
 // sync through the contract, not through a shared import, because
-// the frontend bundle must not import server code.
+// the frontend bundle must not import server code. tagId is the
+// primary tag (DA11-18); tagIds is the full tag set, whose first
+// entry carries no primary guarantee.
 export interface KeywordSearchRecordResult {
   kind: "record";
   id: number;
@@ -93,6 +95,7 @@ export interface KeywordSearchRecordResult {
   snippetMatches: SearchSnippetMatch[];
   score: number;
   type: string;
+  tagId: number | null;
   tagIds: number[];
   url: string;
   updatedAt: number;
@@ -309,15 +312,15 @@ export function mergeKeywordSearchPages(
 }
 
 /**
- * First tag id of a record result, or undefined when the record has
- * no tags. The server returns a tag id array; the legacy inbox
- * navigation takes a single current tag, so the first entry is the
- * navigation hint only and never a claim about the record's tags.
+ * Primary tag id of a record result, or undefined when the record
+ * has no tags. The server carries the primary tag explicitly as
+ * `tagId` (DA11-18); the first tag id is only a fallback for a
+ * result that carries none, never a claim about the record's tags.
  */
 export function recordResultTagId(
   result: KeywordSearchRecordResult,
 ): number | undefined {
-  return result.tagIds[0];
+  return result.tagId ?? result.tagIds[0];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -372,6 +375,10 @@ function parseSearchResult(value: unknown): KeywordSearchResult | null {
       !isFiniteNumber(value.id) ||
       !Number.isSafeInteger(value.id) ||
       typeof value.type !== "string" ||
+      !(
+        value.tagId === null ||
+        (isFiniteNumber(value.tagId) && Number.isSafeInteger(value.tagId))
+      ) ||
       !Array.isArray(value.tagIds) ||
       value.tagIds.some((tagId) => !isFiniteNumber(tagId)) ||
       typeof value.url !== "string" ||
@@ -388,6 +395,7 @@ function parseSearchResult(value: unknown): KeywordSearchResult | null {
       snippetMatches,
       score: value.score,
       type: value.type,
+      tagId: value.tagId as number | null,
       tagIds: [...(value.tagIds as number[])],
       url: value.url,
       updatedAt: value.updatedAt,

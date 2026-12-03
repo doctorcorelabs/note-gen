@@ -66,6 +66,21 @@ describe("validateTagName", () => {
     });
   });
 
+  it("rejects a comma anywhere in the name (DA11-25)", () => {
+    expect(validateTagName("a,b")).toEqual({
+      ok: false,
+      reason: "comma",
+    });
+    expect(validateTagName("a, b")).toEqual({
+      ok: false,
+      reason: "comma",
+    });
+    expect(validateTagName(",a")).toEqual({
+      ok: false,
+      reason: "comma",
+    });
+  });
+
   it("reports control characters before length", () => {
     expect(validateTagName(`a\u0007${"b".repeat(100)}`)).toEqual({
       ok: false,

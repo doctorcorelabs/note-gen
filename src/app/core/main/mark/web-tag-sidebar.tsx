@@ -144,6 +144,7 @@ export function WebTagSidebar({
   function tagNameNotice(reason: TagNameProblem): string {
     if (reason === "tooLong") return t("tagNameTooLong");
     if (reason === "controlChars") return t("tagNameInvalid");
+    if (reason === "comma") return t("tagNameComma");
     return tList("errorGeneric");
   }
 
