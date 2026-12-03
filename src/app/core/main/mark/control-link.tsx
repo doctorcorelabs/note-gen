@@ -302,11 +302,11 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
       {isMobile ? (
         <Drawer open={open} onOpenChange={handleOpenChange}>
           <DrawerTrigger asChild>
-            <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link') || 'Link'} />
+            <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link')} />
           </DrawerTrigger>
           <DrawerContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
             <DrawerHeader>
-              <DrawerTitle>{t('record.mark.link.title') || 'Record Link'}</DrawerTitle>
+              <DrawerTitle>{t('record.mark.link.title')}</DrawerTitle>
               <DrawerDescription>
                 {isTauri() ? t('record.mark.link.description') : t('record.mark.link.descriptionWeb')}
               </DrawerDescription>
@@ -349,7 +349,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                   htmlFor="auto-read-clipboard-mobile"
                   className="text-sm cursor-pointer"
                 >
-                  {t('record.mark.link.autoReadClipboard') || 'Auto-read clipboard link'}
+                  {t('record.mark.link.autoReadClipboard')}
                 </Label>
               </div>
               <div className="flex items-center gap-4">
@@ -361,7 +361,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                   onClick={handleSuccess}
                   disabled={!url || loading || creatingTag}
                 >
-                  {loading ? t('record.mark.link.processing') : (t('record.mark.link.save') || 'Save')}
+                  {loading ? t('record.mark.link.processing') : t('record.mark.link.save')}
                 </Button>
               </div>
             </DrawerFooter>
@@ -389,12 +389,12 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
             </Tooltip>
           ) : (
             <DialogTrigger asChild>
-              <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link') || 'Link'} />
+              <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link')} />
             </DialogTrigger>
           )}
           <DialogContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }} className="min-w-full md:min-w-[500px]">
             <DialogHeader>
-              <DialogTitle>{t('record.mark.link.title') || 'Record Link'}</DialogTitle>
+              <DialogTitle>{t('record.mark.link.title')}</DialogTitle>
               <DialogDescription>
                 {isTauri() ? t('record.mark.link.description') : t('record.mark.link.descriptionWeb')}
               </DialogDescription>
@@ -435,7 +435,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                   htmlFor="auto-read-clipboard"
                   className="text-sm cursor-pointer"
                 >
-                  {t('record.mark.link.autoReadClipboard') || 'Auto-read clipboard link'}
+                  {t('record.mark.link.autoReadClipboard')}
                 </Label>
               </div>}
               <div className="ml-auto flex items-center gap-4">
@@ -447,7 +447,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                   onClick={handleSuccess}
                   disabled={!url || loading || creatingTag}
                 >
-                  {loading ? t('record.mark.link.processing') : (t('record.mark.link.save') || 'Save')}
+                  {loading ? t('record.mark.link.processing') : t('record.mark.link.save')}
                 </Button>
               </div>
             </DialogFooter>

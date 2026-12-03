@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useMemo } from 'react'
+import { useTranslations } from 'next-intl'
 import katex from 'katex'
 import { Sigma } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -29,8 +30,9 @@ export function MathEditorDialog({
   onInsert,
   initialLatex = '',
   type = 'inline',
-  title = 'Insert formula',
+  title,
 }: MathEditorDialogProps) {
+  const t = useTranslations('editor.mathEditor')
   const [latex, setLatex] = useState(initialLatex)
   const [error, setError] = useState<string | null>(null)
 
@@ -49,9 +51,9 @@ export function MathEditorDialog({
       })
     } catch (e) {
       setError((e as Error).message)
-      return `<span class="text-red-500">Invalid LaTeX</span>`
+      return `<span class="text-red-500">${t('invalidLatex')}</span>`
     }
-  }, [latex, type])
+  }, [latex, type, t])
 
   const handleInsert = () => {
     if (!latex.trim()) return
@@ -75,25 +77,25 @@ export function MathEditorDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sigma className="w-5 h-5" />
-            {title}
+            {title ?? t('title')}
           </DialogTitle>
         </DialogHeader>
 
         <div className="grid gap-4 py-4">
           <div>
-            <label className="text-sm font-medium mb-2 block">LaTeX formula</label>
+            <label className="text-sm font-medium mb-2 block">{t('formulaLabel')}</label>
             <Input
               value={latex}
               onChange={(e) => setLatex(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Enter a LaTeX formula, e.g. \frac{a}{b}"
+              placeholder={t('placeholder')}
               className="font-mono"
             />
             {error && <p className="text-red-500 text-xs mt-1">{error}</p>}
           </div>
 
           <div>
-            <label className="text-sm font-medium mb-2 block">Preview</label>
+            <label className="text-sm font-medium mb-2 block">{t('previewLabel')}</label>
             <div
               className={`min-h-[80px] p-4 rounded-lg border bg-muted/30 overflow-x-auto ${
                 type === 'block' ? 'text-center' : ''
@@ -103,26 +105,26 @@ export function MathEditorDialog({
           </div>
 
           <div className="text-xs text-muted-foreground">
-            <p>Common formula examples:</p>
+            <p>{t('examplesLabel')}</p>
             <ul className="list-disc list-inside mt-1 space-y-1">
-              <li>Fraction: <code>\frac&#123;a&#125;&#123;b&#125;</code></li>
-              <li>Superscript: <code>x^2</code></li>
-              <li>Subscript: <code>x_n</code></li>
-              <li>Square root: <code>\sqrt&#123;x&#125;</code></li>
-              <li>Summation: <code>\sum_&#123;i=1&#125;^n</code></li>
-              <li>Integral: <code>\int_a^b f(x) dx</code></li>
-              <li>Limit: <code>\lim_&#123;x \to \infty&#125;</code></li>
-              <li>Greek letters: <code>\alpha, \beta, \pi</code></li>
+              <li>{t('fraction')} <code>\frac&#123;a&#125;&#123;b&#125;</code></li>
+              <li>{t('superscript')} <code>x^2</code></li>
+              <li>{t('subscript')} <code>x_n</code></li>
+              <li>{t('squareRoot')} <code>\sqrt&#123;x&#125;</code></li>
+              <li>{t('summation')} <code>\sum_&#123;i=1&#125;^n</code></li>
+              <li>{t('integral')} <code>\int_a^b f(x) dx</code></li>
+              <li>{t('limit')} <code>\lim_&#123;x \to \infty&#125;</code></li>
+              <li>{t('greekLetters')} <code>\alpha, \beta, \pi</code></li>
             </ul>
           </div>
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t('cancel')}
           </Button>
           <Button onClick={handleInsert} disabled={!latex.trim()}>
-            Insert
+            {t('insert')}
           </Button>
         </DialogFooter>
       </DialogContent>

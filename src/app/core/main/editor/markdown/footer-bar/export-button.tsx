@@ -33,10 +33,10 @@ export function ExportButton({ editor, markdown, getMarkdown }: ExportButtonProp
 
   const showPdfExportStart = useCallback(() => {
     toast({
-      title: 'Preparing PDF',
-      description: 'In the system print window, choose "Save as PDF".',
+      title: t('pdfPreparing'),
+      description: t('pdfSaveHint'),
     })
-  }, [])
+  }, [t])
 
   const runExport = useCallback(async (format: MarkdownExportFormat) => {
     try {
@@ -96,12 +96,12 @@ export function ExportButton({ editor, markdown, getMarkdown }: ExportButtonProp
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          title="Export"
+          title={t('exportButton')}
           className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-0"
           disabled={exporting !== null}
         >
           <Download className="size-3" />
-          <span>Export</span>
+          <span>{t('exportButton')}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

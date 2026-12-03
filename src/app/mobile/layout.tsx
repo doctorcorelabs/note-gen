@@ -9,12 +9,7 @@ import { applyThemeColors } from "@/lib/theme-utils"
 import { applyAppFontFamily } from "@/lib/font-settings"
 import { platform } from "@/lib/platform"
 import { isTauri } from "@/lib/platform/detect"
-import dayjs from "dayjs"
-import zh from "dayjs/locale/zh-cn";
-import en from "dayjs/locale/en";
-import de from "dayjs/locale/de";
-import ja from "dayjs/locale/ja";
-import ptBR from "dayjs/locale/pt-br";
+import { applyDayjsLocale } from "@/lib/dayjs-locale"
 import { useI18n } from "@/hooks/useI18n"
 import useVectorStore from "@/stores/vector"
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -250,25 +245,7 @@ export default function RootLayout({
   }, [])
 
   useEffect(() => {
-    switch (currentLocale) {
-      case 'zh':
-        dayjs.locale(zh);
-        break;
-      case 'en':
-        dayjs.locale(en);
-        break;
-      case 'de':
-        dayjs.locale(de);
-        break;
-      case 'ja':
-        dayjs.locale(ja);
-        break;
-      case 'pt-BR':
-        dayjs.locale(ptBR);
-        break;
-      default:
-        break;
-    }
+    applyDayjsLocale(currentLocale)
   }, [currentLocale])
 
   // 应用自定义主题颜色

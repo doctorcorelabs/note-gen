@@ -3,6 +3,7 @@
 import { Editor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { useTranslations } from 'next-intl'
 import { Search, X, ChevronDown, ChevronUp, Replace, ReplaceAll } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -184,6 +185,8 @@ function clearSearch(editor: Editor) {
 }
 
 export function SearchReplacePanel({ editor, readOnly = false, open, focusRequest, onOpenChange }: SearchReplacePanelProps) {
+  const t = useTranslations('editor.searchReplace')
+  const ta = useTranslations('article.editor.search')
   const [searchText, setSearchText] = useState('')
   const [replaceText, setReplaceText] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
@@ -373,7 +376,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
             ref={searchInputRef}
-            placeholder="Search..."
+            placeholder={t('searchPlaceholder')}
             value={searchText}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={(e) => {
@@ -401,7 +404,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
           className="size-8"
           onClick={handlePrev}
           disabled={resultCount === 0}
-          title="Previous (Shift+Enter)"
+          title={t('previousTitle')}
         >
           <ChevronUp className="w-4 h-4" />
         </Button>
@@ -411,7 +414,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
           className="size-8"
           onClick={handleNext}
           disabled={resultCount === 0}
-          title="Next (Enter)"
+          title={t('nextTitle')}
         >
           <ChevronDown className="w-4 h-4" />
         </Button>
@@ -420,7 +423,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
           size="icon"
           className="size-8"
           onClick={handleClose}
-          title="Close (Esc)"
+          title={t('closeTitle')}
         >
           <X className="w-4 h-4" />
         </Button>
@@ -430,7 +433,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
         <div className="relative flex-1">
           <Replace className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
-            placeholder="Replace with..."
+            placeholder={t('replacePlaceholder')}
             disabled={readOnly}
             value={replaceText}
             onChange={(e) => handleReplaceChange(e.target.value)}
@@ -451,20 +454,20 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
           size="sm"
           onClick={handleReplace}
           disabled={readOnly || resultCount === 0}
-          title="Replace current (Enter)"
+          title={t('replaceCurrentTitle')}
         >
           <Replace className="w-3 h-3 mr-1" />
-          Replace
+          {ta('replace')}
         </Button>
         <Button
           variant="outline"
           size="sm"
           onClick={handleReplaceAll}
           disabled={readOnly || resultCount === 0}
-          title="Replace all (Shift+Enter)"
+          title={t('replaceAllTitle')}
         >
           <ReplaceAll className="w-3 h-3 mr-1" />
-          All
+          {t('replaceAll')}
         </Button>
       </div>
 
@@ -474,7 +477,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
             checked={caseSensitive}
             onCheckedChange={handleCaseSensitiveToggle}
           />
-          <span>Case sensitive</span>
+          <span>{ta('caseSensitive')}</span>
         </label>
       </div>
     </div>
@@ -489,7 +492,7 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
       >
         <DrawerContent className="max-h-[80vh]">
           <DrawerHeader>
-            <DrawerTitle>Search and Replace</DrawerTitle>
+            <DrawerTitle>{t('title')}</DrawerTitle>
           </DrawerHeader>
           <div className="px-4 pb-6">
             {panelContent}

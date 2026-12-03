@@ -117,7 +117,105 @@
   },
   "app": {
     "title": "NoteGen",
-    "description": "Capture first. Organize later."
+    "description": "Capture first. Organize later.",
+    "notFound": {
+      "title": "404 - Page Not Found",
+      "redirecting": "Redirecting to the {page} page in {seconds} seconds...",
+      "goNow": "Go to {page} Page Now",
+      "main": "Main",
+      "record": "Record"
+    },
+    "errorRecovery": {
+      "badge": "Recovery mode",
+      "title": "This page cannot be opened properly",
+      "errorDetails": "Error details",
+      "unknownError": "Unknown error",
+      "recoveryFailedTitle": "Recovery failed",
+      "recoveryFailed": "Recovery failed, please try again",
+      "actionCompleted": "Action completed",
+      "tryInOrder": "Try recovery in order",
+      "level": "Level {n}",
+      "level1Title": "Re-enter the app",
+      "level1Risk": "Nearly lossless",
+      "level2Title": "Clear cache and layout",
+      "level2Risk": "Low risk",
+      "level3Title": "Reset specific data",
+      "level3Risk": "Confirmation needed",
+      "level4Title": "Delete local database",
+      "level4Risk": "Irreversible",
+      "clearsTitle": "What this level clears",
+      "notClearsTitle": "What this level does not clear",
+      "permanentlyClearsTitle": "What this level permanently clears",
+      "level1Clears": "\"Reload\" clears nothing; \"Exit error page\" only clears the last opened page, active tabs, and file position state.",
+      "level1Keeps": "It will not delete notes, records, canvases, chats, the database, attachments, or app settings.",
+      "reloadPage": "Reload current page",
+      "exitPage": "Exit error page",
+      "level2ClearsWeb": "Clears interface layout saved in this browser, such as left/right sidebars, panel widths, and canvas list views. These can be regenerated. Thumbnails and temporary files live on the server and are not touched.",
+      "level2ClearsDesktop": "Clears canvas thumbnails, temporary screenshots, and interface layout caches such as left/right sidebars, panel widths, and canvas list views. These can be regenerated.",
+      "level2Keeps": "It will not delete note content, records, canvas items, chats, model settings, sync settings, or the database.",
+      "openDataDir": "Open data directory",
+      "dataDirWebOnly": "The data directory cannot be opened from a browser. This action is only available in the desktop app.",
+      "dataDirOpened": "The data directory has been opened in the file manager. Before modifying files, exit NoteGen and make a backup.",
+      "currentCanvasTitle": "Current broken canvas",
+      "currentCanvasDesc": "Only moves the current canvas to the canvas trash and deletes its thumbnail; other canvases, notes, records, and settings are unaffected.",
+      "allCanvases": "All canvases",
+      "allLocalCanvases": "All local canvases",
+      "allCanvasesDescWeb": "Permanently clears all canvas items and thumbnails stored in the server database; it will not delete Markdown notes, records, chats, settings, or other database content.",
+      "allCanvasesDescDesktop": "Permanently clears all local canvas items and thumbnails; it will not delete Markdown notes, records, chats, settings, or other database content.",
+      "appSettingsTitle": "App settings",
+      "appSettingsDescWeb": "Clears interface, model, sync, workspace, and startup settings stored on the server, including saved AI provider keys; it will not delete note files, record files, or canvas data.",
+      "appSettingsDescDesktop": "Clears interface, model, sync, workspace, and startup settings; it will not delete note files, record files, or the canvas database.",
+      "deleteCanvas": "Delete current broken canvas",
+      "deleteCanvasConfirmTitle": "Delete current broken canvas?",
+      "deleteCanvasConfirmWithTitle": "\"{title}\" will be moved to the canvas trash; other canvases and notes are unaffected.",
+      "deleteCanvasConfirm": "The current canvas will be moved to the canvas trash; other canvases and notes are unaffected.",
+      "moveToTrash": "Move to trash",
+      "clearAllConfirmTitle": "Clear all canvases?",
+      "clearAllLocalConfirmTitle": "Clear all local canvases?",
+      "clearAllDescWeb": "All canvases and thumbnails stored on the server will be permanently deleted; notes and records are unaffected. This cannot be undone.",
+      "clearAllDescDesktop": "All local canvases and thumbnails will be permanently deleted; notes and records are unaffected. This cannot be undone.",
+      "confirmClear": "Confirm clear",
+      "resetSettings": "Reset app settings",
+      "resetSettingsConfirmTitleWeb": "Reset server settings?",
+      "resetSettingsConfirmTitle": "Reset app settings?",
+      "resetSettingsDescWeb": "This will clear interface, model, sync, and workspace settings stored on the server, including saved AI provider keys. Notes, records, and canvases are not deleted. This cannot be undone.",
+      "resetSettingsDescDesktop": "This will clear interface, model, sync, and workspace settings, but will not delete local notes, records, or the canvas database.",
+      "settingsDeleteDesc": "Server settings, including saved AI provider keys. A transient server failure does not require this reset; try reloading first.",
+      "settingsAck": "I confirm that my server settings do not need to be kept",
+      "dbAck": "I confirm that important data does not need to be kept or has been backed up",
+      "typeToConfirm": "Type \"{phrase}\" to confirm",
+      "typeConfirmHint": "You must check the confirmation above and type the exact same text.",
+      "confirmReset": "Confirm reset",
+      "willDeleteTitle": "Will be permanently deleted",
+      "level4Clears": "Deletes local database content such as canvases, chats, record indexes, tags, vector data, memories, and activity records, and restarts NoteGen.",
+      "level4Keeps": "It will not delete Markdown files, the attachments directory, or the recordings directory.",
+      "exportBackup": "Export full data backup",
+      "exportDialogTitle": "Export full NoteGen data backup",
+      "goToDbDelete": "Go to database deletion confirmation",
+      "deleteDbConfirmTitle": "Permanently delete local database?",
+      "deleteDbConfirmDesc": "This is the last recovery level. NoteGen will close the database, delete the database file, and restart. This cannot be undone.",
+      "dbDeleteDesc": "Database content such as canvases, chats, record indexes, tags, vector data, memories, and activity records. Markdown files, attachments, and the recordings directory will not be deleted.",
+      "deleteAndRestart": "Permanently delete and restart",
+      "deleteDbWebOnly": "Deleting the database is not available in the browser. This action is only available in the desktop app.",
+      "exportWebOnly": "Exporting a full backup is not available in the browser. This action is only available in the desktop app.",
+      "backupExported": "Full data backup exported to: {path}",
+      "cacheClearedWeb": "Interface layout saved in this browser has been cleared. You can reload or return to the app.",
+      "cacheClearedDesktop": "Temporary cache and interface layout have been cleared. You can reload or return to the app.",
+      "copyFailed": "Cannot copy error info, please check clipboard permissions",
+      "copied": "Copied",
+      "copyErrorInfo": "Copy error info",
+      "reportIssue": "Report GitHub Issue",
+      "issueOpenedCopied": "The GitHub bug report page has been opened and the error info copied. Please paste it into the error log and add reproduction steps.",
+      "issueOpened": "The GitHub bug report page has been opened. Please add the error info and reproduction steps.",
+      "webOnlyTitle": "Desktop-only actions are not available here",
+      "webOnlyDesc": "Opening the data directory, exporting a full backup, and deleting the database need the desktop app, so they are hidden in the browser. If the app keeps failing after a reload, copy the error info below and report the issue.",
+      "detailsError": "Error: {message}",
+      "detailsErrorId": "Error ID: {id}",
+      "detailsAppVersion": "NoteGen：{version}",
+      "detailsSystem": "System: {system}",
+      "detailsPage": "Page: {page}",
+      "detailsTime": "Time: {time}"
+    }
   },
   "tray": {
     "quickRecord": "Quick Record",
@@ -3840,7 +3938,9 @@
       "modelBaseUrlDesc": "Include the version path required by your provider, for example: https://api.example.com/v1.",
       "modelDesc": "Some models support getting model list, if not supported please manually configure.",
       "temperatureDesc": "Controls randomness of output. Lower values make generated content more deterministic.",
+      "temperature": "Temperature",
       "topPDesc": "A nucleus sampling method, where the model considers the results of tokens with top_p probability mass. So 0.1 means only consider the top 10% probability mass. Usually we suggest to change this or temperature but not both.",
+      "topP": "Top P",
       "proxyModeTitle": "Network Proxy",
       "proxyModeDesc": "Choose how this model platform connects. Inherit uses the global proxy from Advanced Settings.",
       "proxyModeInherit": "Inherit global proxy",
@@ -4294,7 +4394,31 @@
         "logoutAllTitle": "Sign out everywhere?",
         "logoutAllDialogDesc": "Every session on every device will end, including this one. You will need to sign in again.",
         "logoutAllConfirm": "Sign out everywhere",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "menu": {
+          "title": "Sessions",
+          "accountAndSessions": "Account and sessions",
+          "reloadSessions": "Reload sessions",
+          "loading": "Loading...",
+          "expired": "Your session has expired. Sign in again to continue.",
+          "signIn": "Sign in",
+          "tryAgain": "Try again",
+          "signedInAs": "Signed in as {email}",
+          "adminSuffix": " (admin)",
+          "noOtherSessions": "No other sessions.",
+          "thisDeviceSuffix": " (this device)",
+          "lastSeen": "Last seen {date}",
+          "lastSeenFrom": "from {ip}",
+          "signOut": "Sign out",
+          "signOutThisDevice": "Sign out of this device",
+          "signOutAll": "Sign out of all devices",
+          "signOutAllConfirm": "Click again to sign out everywhere",
+          "loadError": "Could not load your sessions. Try again.",
+          "signOutError": "Could not sign out. Try again.",
+          "signOutAllStepUp": "Signing out everywhere needs a fresh password confirmation first.",
+          "signOutAllError": "Could not sign out everywhere. Try again.",
+          "revokeError": "Could not revoke that session. Try again."
+        }
       },
       "stepUp": {
         "title": "Confirm it is you",
@@ -5051,7 +5175,7 @@
           "tagsConflict": "Record tags changed. Reload the record and try again.",
           "tagsLabel": "Tags",
           "saveTags": "Save tags",
-        "tagsEmpty": "Select at least one tag.",
+          "tagsEmpty": "Select at least one tag.",
           "openLink": "Open link",
           "viewAsset": "Open file",
           "assetNotFound": "This image could not be loaded. The stored file may be missing.",
@@ -6442,7 +6566,10 @@
     "showRightSidebar": "Show Right Sidebar",
     "hideRightSidebar": "Hide Right Sidebar",
     "searchPlaceholder": "Search notes, records, or canvases...",
-    "navigate": "Navigate"
+    "navigate": "Navigate",
+    "sidebarTitle": "Sidebar",
+    "sidebarDescription": "Displays the mobile sidebar.",
+    "toggleSidebar": "Toggle Sidebar"
   },
   "activity": {
     "title": "Activity Calendar",
@@ -7868,6 +7995,7 @@
         "menuBlock": "Block",
         "menuMath": "Math",
         "menuDiagram": "Diagram",
+        "menuAi": "AI",
         "more": "More",
         "aiContinue": "Continue",
         "aiGenerateSection": "Generate section",
@@ -7949,7 +8077,8 @@
       "limit": "Limit:",
       "greekLetters": "Greek letters:",
       "cancel": "Cancel",
-      "insert": "Insert"
+      "insert": "Insert",
+      "invalidLatex": "Invalid LaTeX"
     },
     "remoteCursor": {
       "cursorLabel": "{label}'s cursor",
@@ -7967,7 +8096,22 @@
       "title": "Search and Replace"
     },
     "infographicLoading": "Loading Infographic...",
-    "infographicRenderFailed": "Infographic failed to render: {message}"
+    "infographicRenderFailed": "Infographic failed to render: {message}",
+    "footerBar": {
+      "vector": {
+        "aiEnabled": "AI completion enabled",
+        "aiDisabled": "AI completion disabled",
+        "recalculateTitle": "Click to recalculate vectors",
+        "knowledgeBase": "Knowledge base",
+        "calculating": "Calculating vectors...",
+        "lastUpdated": "Last updated: {time}",
+        "notProcessed": "Not processed",
+        "justNow": "Just now",
+        "minutesAgo": "{count} minutes ago",
+        "hoursAgo": "{count} hours ago",
+        "daysAgo": "{count} days ago"
+      }
+    }
   },
   "editorWindow": {
     "missing": "The editor window session does not exist or is closed",
@@ -8320,5 +8464,36 @@
       "scopeTitle": "Manage sources in their folders",
       "scopeDescription": "Include or exclude original material from Wiki in its folder details. This folder stores organized results and is never used as a source again."
     }
+  },
+  "webChrome": {
+    "aiChat": {
+      "unavailable": "AI chat is not available in this build. Your notes are never sent to a third-party AI provider."
+    },
+    "canvas": {
+      "unavailable": "Canvas is not available in this build. Your existing canvas files are kept unchanged."
+    },
+    "wiki": {
+      "unavailable": "Wiki generation is not available in this build. Existing wiki blocks in your notes are kept unchanged."
+    },
+    "collaboration": {
+      "label": "Collaboration",
+      "unavailable": "Collaboration is not available in this build. Editing is single-user; your changes save only to this workspace."
+    },
+    "imageHosting": {
+      "label": "Image hosting",
+      "unavailable": "Image hosting is not available in this build. Images are saved to your workspace instead."
+    },
+    "screenshotScan": {
+      "label": "Screenshot scan",
+      "unavailable": "Screenshot scan is not available in this build. Use your operating system screenshot tool, then paste the image into the editor."
+    },
+    "browserPanel": {
+      "label": "Browser panel",
+      "unavailable": "The browser panel is not available in this build. External links open in a new browser tab instead."
+    },
+    "plugins": {
+      "unavailable": "Plugins are not available in this build. No plugin can be installed, enabled, or run, and no plugin code is loaded."
+    },
+    "plannedFor": "Planned for {phase}."
   }
 }

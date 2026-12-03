@@ -30,6 +30,7 @@ import {
   Workflow,
 } from 'lucide-react'
 import { useState, type MouseEvent, type PointerEvent } from 'react'
+import { useTranslations } from 'next-intl'
 
 type MobileWritingToolbarMenu = 'root' | 'ai' | 'title' | 'list' | 'block' | 'math' | 'diagram'
 
@@ -79,73 +80,73 @@ type ToolbarItem =
   | {
       kind: 'menu'
       menu: Exclude<MobileWritingToolbarMenu, 'root'>
-      label: string
+      labelKey: string
       icon: typeof Plus
     }
   | {
       kind: 'action'
       action: MobileWritingToolbarAction
-      label: string
+      labelKey: string
       icon: typeof Plus
     }
 
 const ROOT_ITEMS: ToolbarItem[] = [
-  { kind: 'menu', menu: 'ai', label: 'AI', icon: Sparkles },
-  { kind: 'menu', menu: 'title', label: 'Heading', icon: Heading2 },
-  { kind: 'menu', menu: 'list', label: 'List', icon: List },
-  { kind: 'menu', menu: 'block', label: 'Block', icon: Quote },
-  { kind: 'menu', menu: 'math', label: 'Math', icon: Sigma },
-  { kind: 'menu', menu: 'diagram', label: 'Diagram', icon: Workflow },
-  { kind: 'action', action: 'open-mobile-more', label: 'More', icon: MoreHorizontal },
+  { kind: 'menu', menu: 'ai', labelKey: 'menuAi', icon: Sparkles },
+  { kind: 'menu', menu: 'title', labelKey: 'menuTitle', icon: Heading2 },
+  { kind: 'menu', menu: 'list', labelKey: 'menuList', icon: List },
+  { kind: 'menu', menu: 'block', labelKey: 'menuBlock', icon: Quote },
+  { kind: 'menu', menu: 'math', labelKey: 'menuMath', icon: Sigma },
+  { kind: 'menu', menu: 'diagram', labelKey: 'menuDiagram', icon: Workflow },
+  { kind: 'action', action: 'open-mobile-more', labelKey: 'more', icon: MoreHorizontal },
 ]
 
-const MENU_LABELS: Record<Exclude<MobileWritingToolbarMenu, 'root'>, string> = {
-  ai: 'AI',
-  title: 'Heading',
-  list: 'List',
-  block: 'Block',
-  math: 'Math',
-  diagram: 'Diagram',
+const MENU_LABEL_KEYS: Record<Exclude<MobileWritingToolbarMenu, 'root'>, string> = {
+  ai: 'menuAi',
+  title: 'menuTitle',
+  list: 'menuList',
+  block: 'menuBlock',
+  math: 'menuMath',
+  diagram: 'menuDiagram',
 }
 
 const SECONDARY_ITEMS: Record<Exclude<MobileWritingToolbarMenu, 'root'>, ToolbarItem[]> = {
   ai: [
-    { kind: 'action', action: 'ai-continue', label: 'Continue', icon: Sparkles },
-    { kind: 'action', action: 'ai-generate-section', label: 'Generate section', icon: Sparkles },
-    { kind: 'action', action: 'ai-generate-summary', label: 'Summarize document', icon: Sparkles },
-    { kind: 'action', action: 'open-ai-custom', label: 'Custom', icon: Sparkles },
+    { kind: 'action', action: 'ai-continue', labelKey: 'aiContinue', icon: Sparkles },
+    { kind: 'action', action: 'ai-generate-section', labelKey: 'aiGenerateSection', icon: Sparkles },
+    { kind: 'action', action: 'ai-generate-summary', labelKey: 'aiSummarize', icon: Sparkles },
+    { kind: 'action', action: 'open-ai-custom', labelKey: 'aiCustom', icon: Sparkles },
   ],
   title: [
-    { kind: 'action', action: 'format-paragraph', label: 'Body text', icon: Pilcrow },
-    { kind: 'action', action: 'format-heading-1', label: 'Heading 1', icon: Heading1 },
-    { kind: 'action', action: 'format-heading-2', label: 'Heading 2', icon: Heading2 },
-    { kind: 'action', action: 'format-heading-3', label: 'Heading 3', icon: Heading3 },
+    { kind: 'action', action: 'format-paragraph', labelKey: 'formatParagraph', icon: Pilcrow },
+    { kind: 'action', action: 'format-heading-1', labelKey: 'formatHeading1', icon: Heading1 },
+    { kind: 'action', action: 'format-heading-2', labelKey: 'formatHeading2', icon: Heading2 },
+    { kind: 'action', action: 'format-heading-3', labelKey: 'formatHeading3', icon: Heading3 },
   ],
   list: [
-    { kind: 'action', action: 'insert-bullet-list', label: 'Bulleted list', icon: List },
-    { kind: 'action', action: 'insert-ordered-list', label: 'Ordered list', icon: ListOrdered },
-    { kind: 'action', action: 'insert-task-list', label: 'Task list', icon: CheckSquare },
+    { kind: 'action', action: 'insert-bullet-list', labelKey: 'insertBulletList', icon: List },
+    { kind: 'action', action: 'insert-ordered-list', labelKey: 'insertOrderedList', icon: ListOrdered },
+    { kind: 'action', action: 'insert-task-list', labelKey: 'insertTaskList', icon: CheckSquare },
   ],
   block: [
-    { kind: 'action', action: 'insert-blockquote', label: 'Quote', icon: Quote },
-    { kind: 'action', action: 'insert-code-block', label: 'Code block', icon: Code2 },
-    { kind: 'action', action: 'insert-horizontal-rule', label: 'Divider', icon: Minus },
-    { kind: 'action', action: 'insert-image', label: 'Image', icon: ImagePlus },
-    { kind: 'action', action: 'insert-table', label: 'Table', icon: Table2 },
+    { kind: 'action', action: 'insert-blockquote', labelKey: 'insertBlockquote', icon: Quote },
+    { kind: 'action', action: 'insert-code-block', labelKey: 'insertCodeBlock', icon: Code2 },
+    { kind: 'action', action: 'insert-horizontal-rule', labelKey: 'insertHorizontalRule', icon: Minus },
+    { kind: 'action', action: 'insert-image', labelKey: 'insertImage', icon: ImagePlus },
+    { kind: 'action', action: 'insert-table', labelKey: 'insertTable', icon: Table2 },
   ],
   math: [
-    { kind: 'action', action: 'insert-inline-math', label: 'Inline formula', icon: Sigma },
-    { kind: 'action', action: 'insert-block-math', label: 'Block formula', icon: Sigma },
+    { kind: 'action', action: 'insert-inline-math', labelKey: 'insertInlineMath', icon: Sigma },
+    { kind: 'action', action: 'insert-block-math', labelKey: 'insertBlockMath', icon: Sigma },
   ],
   diagram: [
-    { kind: 'action', action: 'insert-mermaid-flowchart', label: 'Flowchart', icon: GitBranch },
-    { kind: 'action', action: 'insert-mermaid-sequence', label: 'Sequence diagram', icon: GitCommit },
-    { kind: 'action', action: 'insert-mermaid-gantt', label: 'Gantt chart', icon: Calendar },
-    { kind: 'action', action: 'insert-mermaid-class', label: 'Class diagram', icon: Layers },
-    { kind: 'action', action: 'insert-mermaid-state', label: 'State diagram', icon: Workflow },
-    { kind: 'action', action: 'insert-mermaid-pie', label: 'Pie chart', icon: PieChart },
-    { kind: 'action', action: 'insert-mermaid-er', label: 'ER diagram', icon: Database },
-    { kind: 'action', action: 'insert-mermaid-journey', label: 'User journey', icon: Map },
+    { kind: 'action', action: 'insert-mermaid-flowchart', labelKey: 'mermaidFlowchart', icon: GitBranch },
+    { kind: 'action', action: 'insert-mermaid-sequence', labelKey: 'mermaidSequence', icon: GitCommit },
+    { kind: 'action', action: 'insert-mermaid-gantt', labelKey: 'mermaidGantt', icon: Calendar },
+    { kind: 'action', action: 'insert-mermaid-class', labelKey: 'mermaidClass', icon: Layers },
+    { kind: 'action', action: 'insert-mermaid-state', labelKey: 'mermaidState', icon: Workflow },
+    { kind: 'action', action: 'insert-mermaid-pie', labelKey: 'mermaidPie', icon: PieChart },
+    { kind: 'action', action: 'insert-mermaid-er', labelKey: 'mermaidEr', icon: Database },
+    { kind: 'action', action: 'insert-mermaid-journey', labelKey: 'mermaidJourney', icon: Map },
   ],
 }
 
@@ -153,6 +154,7 @@ export function MobileWritingToolbar({
   activeActions = [],
   onAction,
 }: MobileWritingToolbarProps) {
+  const t = useTranslations('editor.mobile.toolbar')
   const [activeMenu, setActiveMenu] = useState<MobileWritingToolbarMenu>('root')
   const items = activeMenu === 'root'
     ? ROOT_ITEMS
@@ -168,8 +170,8 @@ export function MobileWritingToolbar({
         {activeMenu !== 'root' && (
           <Button
             type="button"
-            aria-label="Back to main menu"
-            title="Back to main menu"
+            aria-label={t('backToRootMenu')}
+            title={t('backToRootMenu')}
             variant="default"
             size="sm"
             className="h-9 min-w-9 shrink-0 rounded-full px-2.5 text-xs"
@@ -178,20 +180,21 @@ export function MobileWritingToolbar({
             onClick={() => setActiveMenu('root')}
           >
             <ChevronLeft className="size-4" />
-            <span>{MENU_LABELS[activeMenu]}</span>
+            <span>{t(MENU_LABEL_KEYS[activeMenu])}</span>
           </Button>
         )}
 
         {items.map((item) => {
           const Icon = item.icon
           const isActive = item.kind === 'action' && activeActions.includes(item.action)
+          const label = t(item.labelKey)
 
           return (
             <Button
               key={item.kind === 'menu' ? item.menu : item.action}
               type="button"
-              aria-label={item.label}
-              title={item.label}
+              aria-label={label}
+              title={label}
               variant="ghost"
               size="sm"
               className={cn(
@@ -212,7 +215,7 @@ export function MobileWritingToolbar({
               }}
             >
               <Icon className="size-4" />
-              <span>{item.label}</span>
+              <span>{label}</span>
             </Button>
           )
         })}

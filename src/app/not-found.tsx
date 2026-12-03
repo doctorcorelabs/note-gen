@@ -2,15 +2,17 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { isMobileDevice } from '@/lib/check';
 import { platform } from '@/lib/platform';
 
 export default function NotFound() {
+  const t = useTranslations('app.notFound')
   const router = useRouter();
   const mobile = isMobileDevice()
   const fallbackPath = mobile ? '/mobile/record' : '/core/main'
-  const fallbackLabel = mobile ? 'Record' : 'Main'
+  const fallbackLabel = mobile ? t('record') : t('main')
   const [countdown, setCountdown] = useState(2);
 
   async function resetRouteStore() {
@@ -70,10 +72,10 @@ export default function NotFound() {
 
   return (
     <div className="flex flex-col items-center justify-center min-h-screen p-4">
-      <h1 className="text-3xl font-bold mb-4">404 - Page Not Found</h1>
+      <h1 className="text-3xl font-bold mb-4">{t('title')}</h1>
       <div className="text-center">
-        <p className="mb-6">Redirecting to the {fallbackLabel} page in {countdown} seconds...</p>
-        <Button onClick={() => void returnToFallback()}>Go to {fallbackLabel} Page Now</Button>
+        <p className="mb-6">{t('redirecting', { page: fallbackLabel, seconds: countdown })}</p>
+        <Button onClick={() => void returnToFallback()}>{t('goNow', { page: fallbackLabel })}</Button>
       </div>
     </div>
   );

@@ -500,7 +500,7 @@ export default function ModelCard({
                           </Field>
 
                           <Field>
-                            <FieldLabel>Temperature</FieldLabel>
+                            <FieldLabel>{t('temperature')}</FieldLabel>
                             <div className="flex items-center gap-3">
                               <Slider
                                 className="flex-1"
@@ -516,7 +516,7 @@ export default function ModelCard({
                           </Field>
 
                           <Field>
-                            <FieldLabel>Top P</FieldLabel>
+                            <FieldLabel>{t('topP')}</FieldLabel>
                             <div className="flex items-center gap-3">
                               <Slider
                                 className="flex-1"

@@ -47,6 +47,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { useTranslations } from 'next-intl'
 import { isMobileDevice } from '@/lib/check'
 
 type RecoveryAction =
@@ -139,6 +140,8 @@ export function ErrorRecovery({
   const [settingsResetOpen, setSettingsResetOpen] = useState(false)
   const [settingsResetAcknowledged, setSettingsResetAcknowledged] = useState(false)
   const [settingsResetPhrase, setSettingsResetPhrase] = useState('')
+  const t = useTranslations('app.errorRecovery')
+  const tc = useTranslations('common')
 
   // Web variant (DA28-14): in the browser there is no local
   // database file, no file manager, and no desktop save dialog.
@@ -205,7 +208,7 @@ export function ErrorRecovery({
       await task()
     } catch (recoveryError) {
       console.error('恢复操作失败:', recoveryError)
-      setActionError(recoveryError instanceof globalThis.Error ? recoveryError.message : 'Recovery failed, please try again')
+      setActionError(recoveryError instanceof globalThis.Error ? recoveryError.message : t('recoveryFailed'))
       setActiveAction(null)
     }
   }
@@ -241,9 +244,7 @@ export function ErrorRecovery({
           window.localStorage.removeItem(key)
         }
       }
-      setActionMessage(isWeb
-        ? 'Interface layout saved in this browser has been cleared. You can reload or return to the app.'
-        : 'Temporary cache and interface layout have been cleared. You can reload or return to the app.')
+      setActionMessage(isWeb ? t('cacheClearedWeb') : t('cacheClearedDesktop'))
       setActiveAction(null)
     })
   }
@@ -252,7 +253,7 @@ export function ErrorRecovery({
     // Structural guard: the button is hidden in web mode, and the
     // web opener always rejects this call. Never reach it.
     if (isWeb) {
-      setActionError('The data directory cannot be opened from a browser. This action is only available in the desktop app.')
+      setActionError(t('dataDirWebOnly'))
       return
     }
     void runRecovery('open-data', async () => {
@@ -263,7 +264,7 @@ export function ErrorRecovery({
       } else {
         await platform.opener.openPath(configDirectory)
       }
-      setActionMessage('The data directory has been opened in the file manager. Before modifying files, exit NoteGen and make a backup.')
+      setActionMessage(t('dataDirOpened'))
       setActiveAction(null)
     })
   }
@@ -317,7 +318,7 @@ export function ErrorRecovery({
     // delete_local_database command is rejected as desktop-only
     // by the web invoke router. Never reach the confirmation.
     if (isWeb) {
-      setActionError('Deleting the database is not available in the browser. This action is only available in the desktop app.')
+      setActionError(t('deleteDbWebOnly'))
       return
     }
     if (!databaseResetAcknowledged || databaseResetPhrase !== DATABASE_RESET_PHRASE) return
@@ -345,13 +346,13 @@ export function ErrorRecovery({
     // path-shaped save dialog always rejects in the browser.
     // Never reach it.
     if (isWeb) {
-      setActionError('Exporting a full backup is not available in the browser. This action is only available in the desktop app.')
+      setActionError(t('exportWebOnly'))
       return
     }
     void runRecovery('export-backup', async () => {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
       const outputPath = await platform.dialog.save({
-        title: 'Export full NoteGen data backup',
+        title: t('exportDialogTitle'),
         defaultPath: `note-gen-full-backup-${timestamp}.zip`,
         filters: [{
           name: 'ZIP Files',
@@ -365,7 +366,7 @@ export function ErrorRecovery({
       }
 
       const savedPath = await platform.invoke.invoke<string>('export_app_data', { outputPath })
-      setActionMessage(`Full data backup exported to: ${savedPath}`)
+      setActionMessage(t('backupExported', { path: savedPath }))
       setActiveAction(null)
     })
   }
@@ -388,12 +389,12 @@ export function ErrorRecovery({
 
   function getErrorDetails() {
     return [
-      `Error: ${error.message || 'Unknown error'}`,
-      error.digest ? `Error ID: ${error.digest}` : '',
-      diagnosticContext.appVersion ? `NoteGen：${diagnosticContext.appVersion}` : '',
-      diagnosticContext.platform ? `System: ${diagnosticContext.platform} ${diagnosticContext.osVersion || ''}`.trim() : '',
-      `Page: ${diagnosticContext.page || window.location.href}`,
-      `Time: ${new Date().toISOString()}`,
+      t('detailsError', { message: error.message || t('unknownError') }),
+      error.digest ? t('detailsErrorId', { id: error.digest }) : '',
+      diagnosticContext.appVersion ? t('detailsAppVersion', { version: diagnosticContext.appVersion }) : '',
+      diagnosticContext.platform ? t('detailsSystem', { system: `${diagnosticContext.platform} ${diagnosticContext.osVersion || ''}`.trim() }) : '',
+      t('detailsPage', { page: diagnosticContext.page || window.location.href }),
+      t('detailsTime', { time: new Date().toISOString() }),
       error.stack ? `\n${error.stack}` : '',
     ].filter(Boolean).join('\n')
   }
@@ -405,7 +406,7 @@ export function ErrorRecovery({
       window.setTimeout(() => setCopied(false), 2000)
     } catch (clipboardError) {
       console.error('复制错误信息失败:', clipboardError)
-      setActionError('Cannot copy error info, please check clipboard permissions')
+      setActionError(t('copyFailed'))
     }
   }
 
@@ -427,9 +428,7 @@ export function ErrorRecovery({
       issueUrl.searchParams.set('title', '[bug] App entered error recovery mode')
       await platform.opener.openUrl(issueUrl)
       setActionMessage(
-        diagnosticsCopied
-          ? 'The GitHub bug report page has been opened and the error info copied. Please paste it into the error log and add reproduction steps.'
-          : 'The GitHub bug report page has been opened. Please add the error info and reproduction steps.'
+        diagnosticsCopied ? t('issueOpenedCopied') : t('issueOpened')
       )
       setActiveAction(null)
     })
@@ -444,8 +443,8 @@ export function ErrorRecovery({
               <CircleAlertIcon />
             </div>
             <div className="flex min-w-0 flex-col gap-1">
-              <Badge variant="secondary" className="self-start">Recovery mode</Badge>
-              <CardTitle>This page cannot be opened properly</CardTitle>
+              <Badge variant="secondary" className="self-start">{t('badge')}</Badge>
+              <CardTitle>{t('title')}</CardTitle>
             </div>
           </div>
         </CardHeader>
@@ -453,16 +452,16 @@ export function ErrorRecovery({
         <CardContent className="flex flex-col gap-4">
           <Alert variant="destructive">
             <CircleAlertIcon />
-            <AlertTitle>Error details</AlertTitle>
+            <AlertTitle>{t('errorDetails')}</AlertTitle>
             <AlertDescription className="max-h-24 overflow-auto break-words font-mono text-xs">
-              {error.message || 'Unknown error'}
+              {error.message || t('unknownError')}
             </AlertDescription>
           </Alert>
 
           {actionError ? (
             <Alert variant="destructive">
               <CircleAlertIcon />
-              <AlertTitle>Recovery failed</AlertTitle>
+              <AlertTitle>{t('recoveryFailedTitle')}</AlertTitle>
               <AlertDescription>{actionError}</AlertDescription>
             </Alert>
           ) : null}
@@ -470,14 +469,14 @@ export function ErrorRecovery({
           {actionMessage ? (
             <Alert>
               <InfoIcon />
-              <AlertTitle>Action completed</AlertTitle>
+              <AlertTitle>{t('actionCompleted')}</AlertTitle>
               <AlertDescription>{actionMessage}</AlertDescription>
             </Alert>
           ) : null}
 
           <Card size="sm">
             <CardHeader>
-              <CardTitle>Try recovery in order</CardTitle>
+              <CardTitle>{t('tryInOrder')}</CardTitle>
             </CardHeader>
             <CardContent>
               <Accordion
@@ -489,36 +488,36 @@ export function ErrorRecovery({
                 <AccordionItem value="level-1">
                   <AccordionTrigger>
                     <span className="flex items-center gap-2">
-                      <Badge variant="secondary">Level 1</Badge>
-                      Re-enter the app
-                      <Badge variant="outline">Nearly lossless</Badge>
+                      <Badge variant="secondary">{t('level', { n: 1 })}</Badge>
+                      {t('level1Title')}
+                      <Badge variant="outline">{t('level1Risk')}</Badge>
                     </span>
                   </AccordionTrigger>
                   <AccordionContent className="flex flex-col gap-3">
                     <Alert>
                       <InfoIcon />
-                      <AlertTitle>What this level clears</AlertTitle>
+                      <AlertTitle>{t('clearsTitle')}</AlertTitle>
                       <AlertDescription>
-                        “Reload” clears nothing; “Exit error page” only clears the last opened page, active tabs, and file position state.
+                        {t('level1Clears')}
                       </AlertDescription>
                     </Alert>
                     <Alert>
                       <InfoIcon />
-                      <AlertTitle>What this level does not clear</AlertTitle>
+                      <AlertTitle>{t('notClearsTitle')}</AlertTitle>
                       <AlertDescription>
-                        It will not delete notes, records, canvases, chats, the database, attachments, or app settings.
+                        {t('level1Keeps')}
                       </AlertDescription>
                     </Alert>
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" onClick={reset} disabled={busy}>
                         <RefreshCwIcon data-icon="inline-start" />
-                        Reload current page
+                        {t('reloadPage')}
                       </Button>
                       <Button onClick={exitErrorPage} disabled={busy}>
                         {activeAction === 'exit'
                           ? <Spinner data-icon="inline-start" />
                           : <ArrowLeftIcon data-icon="inline-start" />}
-                        Exit error page
+                        {t('exitPage')}
                       </Button>
                     </div>
                   </AccordionContent>
@@ -527,26 +526,26 @@ export function ErrorRecovery({
                 <AccordionItem value="level-2">
                   <AccordionTrigger>
                     <span className="flex items-center gap-2">
-                      <Badge variant="secondary">Level 2</Badge>
-                      Clear cache and layout
-                      <Badge variant="outline">Low risk</Badge>
+                      <Badge variant="secondary">{t('level', { n: 2 })}</Badge>
+                      {t('level2Title')}
+                      <Badge variant="outline">{t('level2Risk')}</Badge>
                     </span>
                   </AccordionTrigger>
                   <AccordionContent className="flex flex-col gap-3">
                     <Alert>
                       <BrushCleaningIcon />
-                      <AlertTitle>What this level clears</AlertTitle>
+                      <AlertTitle>{t('clearsTitle')}</AlertTitle>
                       <AlertDescription>
                         {isWeb
-                          ? 'Clears interface layout saved in this browser, such as left/right sidebars, panel widths, and canvas list views. These can be regenerated. Thumbnails and temporary files live on the server and are not touched.'
-                          : 'Clears canvas thumbnails, temporary screenshots, and interface layout caches such as left/right sidebars, panel widths, and canvas list views. These can be regenerated.'}
+                          ? t('level2ClearsWeb')
+                          : t('level2ClearsDesktop')}
                       </AlertDescription>
                     </Alert>
                     <Alert>
                       <InfoIcon />
-                      <AlertTitle>What this level does not clear</AlertTitle>
+                      <AlertTitle>{t('notClearsTitle')}</AlertTitle>
                       <AlertDescription>
-                        It will not delete note content, records, canvas items, chats, model settings, sync settings, or the database.
+                        {t('level2Keeps')}
                       </AlertDescription>
                     </Alert>
                     <div className="flex flex-wrap gap-2">
@@ -554,14 +553,14 @@ export function ErrorRecovery({
                         {activeAction === 'clear-cache'
                           ? <Spinner data-icon="inline-start" />
                           : <BrushCleaningIcon data-icon="inline-start" />}
-                        Clear cache and layout
+                        {t('level2Title')}
                       </Button>
                       {!mobile && !isWeb ? (
                         <Button variant="ghost" onClick={openDataDirectory} disabled={busy}>
                           {activeAction === 'open-data'
                             ? <Spinner data-icon="inline-start" />
                             : <FolderOpenIcon data-icon="inline-start" />}
-                          Open data directory
+                          {t('openDataDir')}
                         </Button>
                       ) : null}
                     </div>
@@ -571,37 +570,37 @@ export function ErrorRecovery({
                 <AccordionItem value="level-3">
                   <AccordionTrigger>
                     <span className="flex items-center gap-2">
-                      <Badge variant="secondary">Level 3</Badge>
-                      Reset specific data
-                      <Badge variant="outline">Confirmation needed</Badge>
+                      <Badge variant="secondary">{t('level', { n: 3 })}</Badge>
+                      {t('level3Title')}
+                      <Badge variant="outline">{t('level3Risk')}</Badge>
                     </span>
                   </AccordionTrigger>
                   <AccordionContent className="flex flex-col gap-3">
                     {canvasContext ? (
                       <Alert>
                         <Trash2Icon />
-                        <AlertTitle>Current broken canvas</AlertTitle>
+                        <AlertTitle>{t('currentCanvasTitle')}</AlertTitle>
                         <AlertDescription>
-                          Only moves the current canvas to the canvas trash and deletes its thumbnail; other canvases, notes, records, and settings are unaffected.
+                          {t('currentCanvasDesc')}
                         </AlertDescription>
                       </Alert>
                     ) : null}
                     <Alert>
                       <DatabaseIcon />
-                      <AlertTitle>{isWeb ? 'All canvases' : 'All local canvases'}</AlertTitle>
+                      <AlertTitle>{isWeb ? t('allCanvases') : t('allLocalCanvases')}</AlertTitle>
                       <AlertDescription>
                         {isWeb
-                          ? 'Permanently clears all canvas items and thumbnails stored in the server database; it will not delete Markdown notes, records, chats, settings, or other database content.'
-                          : 'Permanently clears all local canvas items and thumbnails; it will not delete Markdown notes, records, chats, settings, or other database content.'}
+                          ? t('allCanvasesDescWeb')
+                          : t('allCanvasesDescDesktop')}
                       </AlertDescription>
                     </Alert>
                     <Alert>
                       <RotateCcwIcon />
-                      <AlertTitle>App settings</AlertTitle>
+                      <AlertTitle>{t('appSettingsTitle')}</AlertTitle>
                       <AlertDescription>
                         {isWeb
-                          ? 'Clears interface, model, sync, workspace, and startup settings stored on the server, including saved AI provider keys; it will not delete note files, record files, or canvas data.'
-                          : 'Clears interface, model, sync, workspace, and startup settings; it will not delete note files, record files, or the canvas database.'}
+                          ? t('appSettingsDescWeb')
+                          : t('appSettingsDescDesktop')}
                       </AlertDescription>
                     </Alert>
                     <div className="flex flex-wrap gap-2">
@@ -612,22 +611,22 @@ export function ErrorRecovery({
                               {activeAction === 'delete-canvas'
                                 ? <Spinner data-icon="inline-start" />
                                 : <Trash2Icon data-icon="inline-start" />}
-                              Delete current broken canvas
+                              {t('deleteCanvas')}
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
                             <AlertDialogHeader>
-                              <AlertDialogTitle>Delete current broken canvas?</AlertDialogTitle>
+                              <AlertDialogTitle>{t('deleteCanvasConfirmTitle')}</AlertDialogTitle>
                               <AlertDialogDescription>
                                 {canvasContext.title
-                                  ? `“${canvasContext.title}” will be moved to the canvas trash; other canvases and notes are unaffected.`
-                                  : 'The current canvas will be moved to the canvas trash; other canvases and notes are unaffected.'}
+                                  ? t('deleteCanvasConfirmWithTitle', { title: canvasContext.title })
+                                  : t('deleteCanvasConfirm')}
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
-                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogCancel>{tc('cancel')}</AlertDialogCancel>
                               <AlertDialogAction variant="destructive" onClick={deleteCurrentCanvas}>
-                                Move to trash
+                                {t('moveToTrash')}
                               </AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
@@ -640,22 +639,22 @@ export function ErrorRecovery({
                             {activeAction === 'clear-canvases'
                               ? <Spinner data-icon="inline-start" />
                               : <DatabaseIcon data-icon="inline-start" />}
-                            {isWeb ? 'Clear all canvases' : 'Clear all local canvases'}
+                            {isWeb ? t('allCanvases') : t('allLocalCanvases')}
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
-                            <AlertDialogTitle>{isWeb ? 'Clear all canvases?' : 'Clear all local canvases?'}</AlertDialogTitle>
+                            <AlertDialogTitle>{isWeb ? t('clearAllConfirmTitle') : t('clearAllLocalConfirmTitle')}</AlertDialogTitle>
                             <AlertDialogDescription>
                               {isWeb
-                                ? 'All canvases and thumbnails stored on the server will be permanently deleted; notes and records are unaffected. This cannot be undone.'
-                                : 'All local canvases and thumbnails will be permanently deleted; notes and records are unaffected. This cannot be undone.'}
+                                ? t('clearAllDescWeb')
+                                : t('clearAllDescDesktop')}
                             </AlertDialogDescription>
                           </AlertDialogHeader>
                           <AlertDialogFooter>
-                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogCancel>{tc('cancel')}</AlertDialogCancel>
                             <AlertDialogAction variant="destructive" onClick={clearAllCanvases}>
-                              Confirm clear
+                              {t('confirmClear')}
                             </AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>
@@ -667,16 +666,16 @@ export function ErrorRecovery({
                             {activeAction === 'reset-settings'
                               ? <Spinner data-icon="inline-start" />
                               : <RotateCcwIcon data-icon="inline-start" />}
-                            Reset app settings
+                            {t('resetSettings')}
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
-                            <AlertDialogTitle>{isWeb ? 'Reset server settings?' : 'Reset app settings?'}</AlertDialogTitle>
+                            <AlertDialogTitle>{isWeb ? t('resetSettingsConfirmTitleWeb') : t('resetSettingsConfirmTitle')}</AlertDialogTitle>
                             <AlertDialogDescription>
                               {isWeb
-                                ? 'This will clear interface, model, sync, and workspace settings stored on the server, including saved AI provider keys. Notes, records, and canvases are not deleted. This cannot be undone.'
-                                : 'This will clear interface, model, sync, and workspace settings, but will not delete local notes, records, or the canvas database.'}
+                                ? t('resetSettingsDescWeb')
+                                : t('resetSettingsDescDesktop')}
                             </AlertDialogDescription>
                           </AlertDialogHeader>
 
@@ -684,9 +683,9 @@ export function ErrorRecovery({
                             <>
                               <Alert variant="destructive">
                                 <CircleAlertIcon />
-                                <AlertTitle>Will be permanently deleted</AlertTitle>
+                                <AlertTitle>{t('willDeleteTitle')}</AlertTitle>
                                 <AlertDescription>
-                                  Server settings, including saved AI provider keys. A transient server failure does not require this reset; try reloading first.
+                                  {t('settingsDeleteDesc')}
                                 </AlertDescription>
                               </Alert>
 
@@ -697,13 +696,13 @@ export function ErrorRecovery({
                                   onCheckedChange={checked => setSettingsResetAcknowledged(checked === true)}
                                 />
                                 <FieldLabel htmlFor="settings-reset-acknowledgement">
-                                  I confirm that my server settings do not need to be kept
+                                  {t('settingsAck')}
                                 </FieldLabel>
                               </Field>
 
                               <Field>
                                 <FieldLabel htmlFor="settings-reset-phrase">
-                                  Type “{SETTINGS_RESET_PHRASE}” to confirm
+                                  {t('typeToConfirm', { phrase: SETTINGS_RESET_PHRASE })}
                                 </FieldLabel>
                                 <Input
                                   id="settings-reset-phrase"
@@ -713,20 +712,20 @@ export function ErrorRecovery({
                                   placeholder={SETTINGS_RESET_PHRASE}
                                 />
                                 <FieldDescription>
-                                  You must check the confirmation above and type the exact same text.
+                                  {t('typeConfirmHint')}
                                 </FieldDescription>
                               </Field>
                             </>
                           ) : null}
 
                           <AlertDialogFooter>
-                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogCancel>{tc('cancel')}</AlertDialogCancel>
                             <AlertDialogAction
                               variant="destructive"
                               disabled={isWeb && (!settingsResetAcknowledged || settingsResetPhrase !== SETTINGS_RESET_PHRASE)}
                               onClick={resetSettings}
                             >
-                              Confirm reset
+                              {t('confirmReset')}
                             </AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>
@@ -739,24 +738,24 @@ export function ErrorRecovery({
                   <AccordionItem value="level-4">
                     <AccordionTrigger>
                       <span className="flex items-center gap-2">
-                        <Badge variant="destructive">Level 4</Badge>
-                        Delete local database
-                        <Badge variant="destructive">Irreversible</Badge>
+                        <Badge variant="destructive">{t('level', { n: 4 })}</Badge>
+                        {t('level4Title')}
+                        <Badge variant="destructive">{t('level4Risk')}</Badge>
                       </span>
                     </AccordionTrigger>
                     <AccordionContent className="flex flex-col gap-3">
                       <Alert variant="destructive">
                         <CircleAlertIcon />
-                        <AlertTitle>What this level permanently clears</AlertTitle>
+                        <AlertTitle>{t('permanentlyClearsTitle')}</AlertTitle>
                         <AlertDescription>
-                          Deletes local database content such as canvases, chats, record indexes, tags, vector data, memories, and activity records, and restarts NoteGen.
+                          {t('level4Clears')}
                         </AlertDescription>
                       </Alert>
                       <Alert>
                         <InfoIcon />
-                        <AlertTitle>What this level does not clear</AlertTitle>
+                        <AlertTitle>{t('notClearsTitle')}</AlertTitle>
                         <AlertDescription>
-                          It will not delete Markdown files, the attachments directory, or the recordings directory.
+                          {t('level4Keeps')}
                         </AlertDescription>
                       </Alert>
                       <div className="flex flex-wrap gap-2">
@@ -764,7 +763,7 @@ export function ErrorRecovery({
                           {activeAction === 'export-backup'
                             ? <Spinner data-icon="inline-start" />
                             : <ArchiveIcon data-icon="inline-start" />}
-                          Export full data backup
+                          {t('exportBackup')}
                         </Button>
                         <AlertDialog open={databaseResetOpen} onOpenChange={handleDatabaseResetOpenChange}>
                           <AlertDialogTrigger asChild>
@@ -772,22 +771,22 @@ export function ErrorRecovery({
                               {activeAction === 'reset-database'
                                 ? <Spinner data-icon="inline-start" />
                                 : <DatabaseIcon data-icon="inline-start" />}
-                              Go to database deletion confirmation
+                              {t('goToDbDelete')}
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
                             <AlertDialogHeader>
-                              <AlertDialogTitle>Permanently delete local database?</AlertDialogTitle>
+                              <AlertDialogTitle>{t('deleteDbConfirmTitle')}</AlertDialogTitle>
                               <AlertDialogDescription>
-                                This is the last recovery level. NoteGen will close the database, delete the database file, and restart. This cannot be undone.
+                                {t('deleteDbConfirmDesc')}
                               </AlertDialogDescription>
                             </AlertDialogHeader>
 
                             <Alert variant="destructive">
                               <CircleAlertIcon />
-                              <AlertTitle>Will be permanently deleted</AlertTitle>
+                              <AlertTitle>{t('willDeleteTitle')}</AlertTitle>
                               <AlertDescription>
-                                Database content such as canvases, chats, record indexes, tags, vector data, memories, and activity records. Markdown files, attachments, and the recordings directory will not be deleted.
+                                {t('dbDeleteDesc')}
                               </AlertDescription>
                             </Alert>
 
@@ -798,13 +797,13 @@ export function ErrorRecovery({
                                 onCheckedChange={checked => setDatabaseResetAcknowledged(checked === true)}
                               />
                               <FieldLabel htmlFor="database-reset-acknowledgement">
-                                I confirm that important data does not need to be kept or has been backed up
+                                {t('dbAck')}
                               </FieldLabel>
                             </Field>
 
                             <Field>
                               <FieldLabel htmlFor="database-reset-phrase">
-                                Type “{DATABASE_RESET_PHRASE}” to confirm
+                                {t('typeToConfirm', { phrase: DATABASE_RESET_PHRASE })}
                               </FieldLabel>
                               <Input
                                 id="database-reset-phrase"
@@ -814,18 +813,18 @@ export function ErrorRecovery({
                                 placeholder={DATABASE_RESET_PHRASE}
                               />
                               <FieldDescription>
-                                You must check the confirmation above and type the exact same text.
+                                {t('typeConfirmHint')}
                               </FieldDescription>
                             </Field>
 
                             <AlertDialogFooter>
-                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogCancel>{tc('cancel')}</AlertDialogCancel>
                               <AlertDialogAction
                                 variant="destructive"
                                 disabled={!databaseResetAcknowledged || databaseResetPhrase !== DATABASE_RESET_PHRASE}
                                 onClick={resetLocalDatabase}
                               >
-                                Permanently delete and restart
+                                {t('deleteAndRestart')}
                               </AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
@@ -841,9 +840,9 @@ export function ErrorRecovery({
           {isWeb ? (
             <Alert>
               <InfoIcon />
-              <AlertTitle>Desktop-only actions are not available here</AlertTitle>
+              <AlertTitle>{t('webOnlyTitle')}</AlertTitle>
               <AlertDescription>
-                Opening the data directory, exporting a full backup, and deleting the database need the desktop app, so they are hidden in the browser. If the app keeps failing after a reload, copy the error info below and report the issue.
+                {t('webOnlyDesc')}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -853,13 +852,13 @@ export function ErrorRecovery({
           <div className="flex flex-wrap gap-2">
             <Button variant="ghost" size="sm" onClick={() => void copyErrorDetails()}>
               <ClipboardIcon data-icon="inline-start" />
-              {copied ? 'Copied' : 'Copy error info'}
+              {copied ? t('copied') : t('copyErrorInfo')}
             </Button>
             <Button variant="ghost" size="sm" onClick={reportGitHubIssue} disabled={busy}>
               {activeAction === 'report-issue'
                 ? <Spinner data-icon="inline-start" />
                 : <BugIcon data-icon="inline-start" />}
-              Report GitHub Issue
+              {t('reportIssue')}
             </Button>
           </div>
         </CardFooter>

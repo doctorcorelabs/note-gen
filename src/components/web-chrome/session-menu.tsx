@@ -4,6 +4,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
 import { LogOut, RefreshCw, User } from 'lucide-react'
 import { isTauri } from '@/lib/platform/detect'
@@ -34,11 +35,10 @@ type PanelState =
  * (V3-29) may offer the same list through the same auth-client
  * functions; this menu does not own settings.
  *
- * Strings are hardcoded in English, following the boot guard
- * precedent (src/lib/web/boot-guard.ts): the message catalog
- * namespace for new UI is undecided (Q8), and the guard must
- * render even when catalog keys do not exist. Moving these
- * strings to the catalog is a follow-up for the i18n owner.
+ * Strings live in the catalog (DA-16-04, G-F2-6 W8):
+ * settings.security.sessions.menu.* for menu-only strings, plus
+ * settings.security.sessions.revoke for the per-device revoke
+ * action, which reuses the settings page wording exactly.
  *
  * In the desktop (Tauri) shell this renders nothing: there is no
  * web session to manage there, and desktop behavior must not
@@ -47,6 +47,7 @@ type PanelState =
  * memory, both owned by src/lib/web/auth-client.ts.
  */
 export function SessionMenu() {
+  const t = useTranslations('settings.security.sessions')
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [panel, setPanel] = useState<PanelState>({ kind: 'idle' })
@@ -78,10 +79,10 @@ export function SessionMenu() {
       if (error instanceof ApiError && error.status === 401) {
         setPanel({ kind: 'expired' })
       } else {
-        setPanel({ kind: 'error', message: 'Could not load your sessions. Try again.' })
+        setPanel({ kind: 'error', message: t('menu.loadError') })
       }
     }
-  }, [])
+  }, [t])
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -104,14 +105,14 @@ export function SessionMenu() {
       router.push(SESSION_LOGIN_PATH)
     } catch {
       if (mountedRef.current) {
-        setActionError('Could not sign out. Try again.')
+        setActionError(t('menu.signOutError'))
       }
     } finally {
       if (mountedRef.current) {
         setBusyId(null)
       }
     }
-  }, [router])
+  }, [router, t])
 
   const handleLogoutAll = useCallback(async () => {
     if (!logoutAllArmed) {
@@ -129,16 +130,16 @@ export function SessionMenu() {
         return
       }
       if (error instanceof ApiError && error.code === 'step_up_required') {
-        setActionError('Signing out everywhere needs a fresh password confirmation first.')
+        setActionError(t('menu.signOutAllStepUp'))
       } else {
-        setActionError('Could not sign out everywhere. Try again.')
+        setActionError(t('menu.signOutAllError'))
       }
     } finally {
       if (mountedRef.current) {
         setBusyId(null)
       }
     }
-  }, [logoutAllArmed, router])
+  }, [logoutAllArmed, router, t])
 
   const handleRevoke = useCallback(
     async (entry: AuthSessionEntry) => {
@@ -164,7 +165,7 @@ export function SessionMenu() {
           // Already gone: refresh the list instead of alarming.
           await load()
         } else {
-          setActionError('Could not revoke that session. Try again.')
+          setActionError(t('menu.revokeError'))
         }
       } finally {
         if (mountedRef.current) {
@@ -172,7 +173,7 @@ export function SessionMenu() {
         }
       }
     },
-    [load, router],
+    [load, router, t],
   )
 
   if (isTauri()) {
@@ -184,23 +185,23 @@ export function SessionMenu() {
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Account and sessions">
+            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('menu.accountAndSessions')}>
               <User className="h-4 w-4" />
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="bottom">
-          <p>Account and sessions</p>
+          <p>{t('menu.accountAndSessions')}</p>
         </TooltipContent>
       </Tooltip>
       <PopoverContent align="end" className="w-80">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-sm font-semibold">Sessions</p>
+          <p className="text-sm font-semibold">{t('menu.title')}</p>
           <Button
             variant="ghost"
             size="icon"
             className="h-7 w-7"
-            aria-label="Reload sessions"
+            aria-label={t('menu.reloadSessions')}
             disabled={panel.kind === 'loading'}
             onClick={() => void load()}
           >
@@ -209,19 +210,19 @@ export function SessionMenu() {
         </div>
 
         {panel.kind === 'loading' || panel.kind === 'idle' ? (
-          <p className="mt-2 text-sm text-muted-foreground">Loading...</p>
+          <p className="mt-2 text-sm text-muted-foreground">{t('menu.loading')}</p>
         ) : null}
 
         {panel.kind === 'expired' ? (
           <div className="mt-2">
             <p className="text-sm text-muted-foreground">
-              Your session has expired. Sign in again to continue.
+              {t('menu.expired')}
             </p>
             <Button
               className="mt-3 w-full"
               onClick={() => router.push(SESSION_EXPIRED_LOGIN_PATH)}
             >
-              Sign in
+              {t('menu.signIn')}
             </Button>
           </div>
         ) : null}
@@ -230,7 +231,7 @@ export function SessionMenu() {
           <div className="mt-2">
             <p className="text-sm text-muted-foreground">{panel.message}</p>
             <Button className="mt-3 w-full" variant="outline" onClick={() => void load()}>
-              Try again
+              {t('menu.tryAgain')}
             </Button>
           </div>
         ) : null}
@@ -238,11 +239,11 @@ export function SessionMenu() {
         {panel.kind === 'loaded' ? (
           <div className="mt-2 flex flex-col gap-3">
             <p className="truncate text-sm text-muted-foreground" title={panel.me.email}>
-              Signed in as {panel.me.email}
-              {panel.me.role === 'admin' ? ' (admin)' : ''}
+              {t('menu.signedInAs', { email: panel.me.email })}
+              {panel.me.role === 'admin' ? t('menu.adminSuffix') : ''}
             </p>
             {panel.sessions.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No other sessions.</p>
+              <p className="text-sm text-muted-foreground">{t('menu.noOtherSessions')}</p>
             ) : (
               <ul className="flex max-h-64 flex-col gap-2 overflow-y-auto">
                 {panel.sessions.map((entry) => (
@@ -253,11 +254,11 @@ export function SessionMenu() {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">
                         {entry.deviceLabel}
-                        {entry.isCurrent ? ' (this device)' : ''}
+                        {entry.isCurrent ? t('menu.thisDeviceSuffix') : ''}
                       </p>
                       <p className="truncate text-xs text-muted-foreground">
-                        Last seen {formatSeenAt(entry.lastSeenAt)}
-                        {entry.lastSeenIp ? ` from ${entry.lastSeenIp}` : ''}
+                        {t('menu.lastSeen', { date: formatSeenAt(entry.lastSeenAt) })}
+                        {entry.lastSeenIp ? ` ${t('menu.lastSeenFrom', { ip: entry.lastSeenIp })}` : ''}
                       </p>
                     </div>
                     <Button
@@ -267,7 +268,7 @@ export function SessionMenu() {
                       disabled={busyId !== null}
                       onClick={() => void handleRevoke(entry)}
                     >
-                      {entry.isCurrent ? 'Sign out' : 'Revoke'}
+                      {entry.isCurrent ? t('menu.signOut') : t('revoke')}
                     </Button>
                   </li>
                 ))}
@@ -286,7 +287,7 @@ export function SessionMenu() {
                 onClick={() => void handleLogout()}
               >
                 <LogOut className="h-4 w-4" />
-                Sign out of this device
+                {t('menu.signOutThisDevice')}
               </Button>
               <Button
                 variant="outline"
@@ -296,8 +297,8 @@ export function SessionMenu() {
               >
                 <LogOut className="h-4 w-4" />
                 {logoutAllArmed
-                  ? 'Click again to sign out everywhere'
-                  : 'Sign out of all devices'}
+                  ? t('menu.signOutAllConfirm')
+                  : t('menu.signOutAll')}
               </Button>
             </div>
           </div>

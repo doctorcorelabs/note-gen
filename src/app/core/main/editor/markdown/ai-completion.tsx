@@ -4,6 +4,7 @@ import { Editor } from '@tiptap/core'
 import { ReactRenderer } from '@tiptap/react'
 import tippy from 'tippy.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { Sparkles, X, ChevronRight } from 'lucide-react'
 
 interface AICompletionProps {
@@ -23,6 +24,7 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
   onSelect: (item: SuggestionItem) => void
   onDismiss: () => void
 }) {
+  const t = useTranslations('editor.aiSuggestion')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -64,7 +66,7 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
     >
       <div className="flex items-center gap-2 px-3 py-2 bg-[hsl(var(--muted))] border-b border-[hsl(var(--border))]">
         <Sparkles size={14} className="text-[hsl(var(--primary))]" />
-        <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">AI suggestions</span>
+        <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">{t('header')}</span>
       </div>
       <div className="max-h-[200px] overflow-y-auto">
         {items.map((item, index) => (
@@ -84,7 +86,7 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
         ))}
       </div>
       <div className="flex items-center justify-between px-3 py-1.5 bg-[hsl(var(--muted))] border-t border-[hsl(var(--border))]">
-        <span className="text-xs text-[hsl(var(--muted-foreground))]">↑↓ Select</span>
+        <span className="text-xs text-[hsl(var(--muted-foreground))]">{t('selectHint')}</span>
         <button onClick={onDismiss} className="text-xs hover:text-[hsl(var(--foreground))]">
           <X size={12} />
         </button>

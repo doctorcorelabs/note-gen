@@ -117,7 +117,105 @@
   },
   "app": {
     "title": "NoteGen",
-    "description": "先记录，再整理。"
+    "description": "先记录，再整理。",
+    "notFound": {
+      "title": "404 - 页面未找到",
+      "redirecting": "{seconds} 秒后将重定向到{page}页面……",
+      "goNow": "立即前往{page}页面",
+      "main": "主页",
+      "record": "记录"
+    },
+    "errorRecovery": {
+      "badge": "恢复模式",
+      "title": "此页面无法正常打开",
+      "errorDetails": "错误详情",
+      "unknownError": "未知错误",
+      "recoveryFailedTitle": "恢复失败",
+      "recoveryFailed": "恢复失败，请重试",
+      "actionCompleted": "操作已完成",
+      "tryInOrder": "按顺序尝试恢复",
+      "level": "第 {n} 级",
+      "level1Title": "重新进入应用",
+      "level1Risk": "几乎无损",
+      "level2Title": "清除缓存和布局",
+      "level2Risk": "低风险",
+      "level3Title": "重置特定数据",
+      "level3Risk": "需要确认",
+      "level4Title": "删除本地数据库",
+      "level4Risk": "不可逆",
+      "clearsTitle": "此级别会清除什么",
+      "notClearsTitle": "此级别不会清除什么",
+      "permanentlyClearsTitle": "此级别会永久清除什么",
+      "level1Clears": "“重新加载”不清除任何内容；“退出错误页面”仅清除最后打开的页面、活动标签页和文件位置状态。",
+      "level1Keeps": "不会删除笔记、记录、画布、聊天、数据库、附件或应用设置。",
+      "reloadPage": "重新加载当前页面",
+      "exitPage": "退出错误页面",
+      "level2ClearsWeb": "清除保存在此浏览器中的界面布局，如左右侧边栏、面板宽度和画布列表视图。这些可以重新生成。缩略图和临时文件位于服务器上，不会被触及。",
+      "level2ClearsDesktop": "清除画布缩略图、临时截图和界面布局缓存，如左右侧边栏、面板宽度和画布列表视图。这些可以重新生成。",
+      "level2Keeps": "不会删除笔记内容、记录、画布内容、聊天、模型设置、同步设置或数据库。",
+      "openDataDir": "打开数据目录",
+      "dataDirWebOnly": "无法从浏览器打开数据目录。此操作仅在桌面应用中可用。",
+      "dataDirOpened": "数据目录已在文件管理器中打开。修改文件之前，请先退出 NoteGen 并备份。",
+      "currentCanvasTitle": "当前损坏的画布",
+      "currentCanvasDesc": "仅将当前画布移至画布回收站并删除其缩略图；其他画布、笔记、记录和设置不受影响。",
+      "allCanvases": "全部画布",
+      "allLocalCanvases": "全部本地画布",
+      "allCanvasesDescWeb": "永久清除存储在服务器数据库中的全部画布内容和缩略图；不会删除 Markdown 笔记、记录、聊天、设置或其他数据库内容。",
+      "allCanvasesDescDesktop": "永久清除全部本地画布内容和缩略图；不会删除 Markdown 笔记、记录、聊天、设置或其他数据库内容。",
+      "appSettingsTitle": "应用设置",
+      "appSettingsDescWeb": "清除存储在服务器上的界面、模型、同步、工作区和启动设置，包括已保存的 AI 服务商密钥；不会删除笔记文件、记录文件或画布数据。",
+      "appSettingsDescDesktop": "清除界面、模型、同步、工作区和启动设置；不会删除笔记文件、记录文件或画布数据库。",
+      "deleteCanvas": "删除当前损坏的画布",
+      "deleteCanvasConfirmTitle": "删除当前损坏的画布？",
+      "deleteCanvasConfirmWithTitle": "“{title}”将被移至画布回收站；其他画布和笔记不受影响。",
+      "deleteCanvasConfirm": "当前画布将被移至画布回收站；其他画布和笔记不受影响。",
+      "moveToTrash": "移至回收站",
+      "clearAllConfirmTitle": "清除全部画布？",
+      "clearAllLocalConfirmTitle": "清除全部本地画布？",
+      "clearAllDescWeb": "存储在服务器上的全部画布和缩略图将被永久删除；笔记和记录不受影响。此操作无法撤销。",
+      "clearAllDescDesktop": "全部本地画布和缩略图将被永久删除；笔记和记录不受影响。此操作无法撤销。",
+      "confirmClear": "确认清除",
+      "resetSettings": "重置应用设置",
+      "resetSettingsConfirmTitleWeb": "重置服务器设置？",
+      "resetSettingsConfirmTitle": "重置应用设置？",
+      "resetSettingsDescWeb": "这将清除存储在服务器上的界面、模型、同步和工作区设置，包括已保存的 AI 服务商密钥。笔记、记录和画布不会被删除。此操作无法撤销。",
+      "resetSettingsDescDesktop": "这将清除界面、模型、同步和工作区设置，但不会删除本地笔记、记录或画布数据库。",
+      "settingsDeleteDesc": "服务器设置，包括已保存的 AI 服务商密钥。短暂的服务器故障不需要此重置；请先尝试重新加载。",
+      "settingsAck": "我确认我的服务器设置无需保留",
+      "dbAck": "我确认重要数据无需保留或已备份",
+      "typeToConfirm": "输入“{phrase}”以确认",
+      "typeConfirmHint": "必须勾选上方确认并输入完全相同的文本。",
+      "confirmReset": "确认重置",
+      "willDeleteTitle": "将被永久删除",
+      "level4Clears": "删除本地数据库内容，如画布、聊天、记录索引、标签、向量数据、记忆和活动记录，并重启 NoteGen。",
+      "level4Keeps": "不会删除 Markdown 文件、附件目录或录音目录。",
+      "exportBackup": "导出完整数据备份",
+      "exportDialogTitle": "导出完整 NoteGen 数据备份",
+      "goToDbDelete": "前往数据库删除确认",
+      "deleteDbConfirmTitle": "永久删除本地数据库？",
+      "deleteDbConfirmDesc": "这是最后一级恢复。NoteGen 将关闭数据库、删除数据库文件并重启。此操作无法撤销。",
+      "dbDeleteDesc": "数据库内容，如画布、聊天、记录索引、标签、向量数据、记忆和活动记录。Markdown 文件、附件和录音目录不会被删除。",
+      "deleteAndRestart": "永久删除并重启",
+      "deleteDbWebOnly": "无法在浏览器中删除数据库。此操作仅在桌面应用中可用。",
+      "exportWebOnly": "无法在浏览器中导出完整备份。此操作仅在桌面应用中可用。",
+      "backupExported": "完整数据备份已导出到：{path}",
+      "cacheClearedWeb": "保存在此浏览器中的界面布局已清除。可以重新加载或返回应用。",
+      "cacheClearedDesktop": "临时缓存和界面布局已清除。可以重新加载或返回应用。",
+      "copyFailed": "无法复制错误信息，请检查剪贴板权限",
+      "copied": "已复制",
+      "copyErrorInfo": "复制错误信息",
+      "reportIssue": "报告 GitHub 问题",
+      "issueOpenedCopied": "GitHub 缺陷报告页面已打开，错误信息已复制。请将其粘贴到错误日志中并补充复现步骤。",
+      "issueOpened": "GitHub 缺陷报告页面已打开。请补充错误信息和复现步骤。",
+      "webOnlyTitle": "桌面端专属操作在此不可用",
+      "webOnlyDesc": "打开数据目录、导出完整备份和删除数据库需要桌面应用，因此在浏览器中隐藏。如果重新加载后应用仍然失败，请复制下方的错误信息并报告问题。",
+      "detailsError": "错误：{message}",
+      "detailsErrorId": "错误 ID：{id}",
+      "detailsAppVersion": "NoteGen：{version}",
+      "detailsSystem": "系统：{system}",
+      "detailsPage": "页面：{page}",
+      "detailsTime": "时间：{time}"
+    }
   },
   "tray": {
     "quickRecord": "快速记录",
@@ -552,8 +650,8 @@
       "settingsDesc": "通过调解参数，可以更加精确的控制知识库的检索效果。",
       "deleteVectorConfirm": "确定清空向量和 BM25 索引吗？笔记不会被删除，本地模糊检索仍然可用。",
       "deleteVectorSuccess": "检索索引已清空",
-      "deleteVectorFailed": "\u6e05\u9664\u68c0\u7d22\u7d22\u5f15\u5931\u8d25",
-      "knowledgeStatsFailed": "\u52a0\u8f7d\u77e5\u8bc6\u7d22\u5f15\u7edf\u8ba1\u5931\u8d25",
+      "deleteVectorFailed": "清除检索索引失败",
+      "knowledgeStatsFailed": "加载知识索引统计失败",
       "enable": "启用知识库检索",
       "enableDesc": "启用后，AI 将在回答问题时检索你的笔记内容，提供更准确的回答。",
       "topPDesc": "Top P 参数控制模型生成文本的多样性，值越小生成的文本越确定，值越大生成的文本越多样。",
@@ -3816,7 +3914,9 @@
       "modelBaseUrlDesc": "配置到服务商要求的版本路径即可，例如：https://api.example.com/v1。",
       "modelDesc": "部分模型支持获取模型列表，如果不支持请手动配置。",
       "temperatureDesc": "使用什么采样温度，介于 0 和 2 之间。较高的值（如 0.8）将使输出更加随机，而较低的值（如 0.2）将使输出更加集中和确定。 我们通常建议改变这个或top_p但不是两者。",
+      "temperature": "温度",
       "topPDesc": "一种替代温度采样的方法，称为核采样，其中模型考虑具有 top_p 概率质量的标记的结果。所以 0.1 意味着只考虑构成前 10% 概率质量的标记。 我们通常建议改变这个或temperature但不是两者。",
+      "topP": "Top P",
       "proxyModeTitle": "网络代理",
       "proxyModeDesc": "为当前模型平台选择代理方式。继承模式使用高级设置中的全局代理。",
       "proxyModeInherit": "继承全局代理",
@@ -4294,7 +4394,31 @@
         "logoutAllTitle": "要在所有设备上退出吗？",
         "logoutAllDialogDesc": "所有设备上的每个会话都会结束，包括当前会话，需要重新登录。",
         "logoutAllConfirm": "在所有设备上退出",
-        "cancel": "取消"
+        "cancel": "取消",
+        "menu": {
+          "title": "会话",
+          "accountAndSessions": "账户和会话",
+          "reloadSessions": "重新加载会话",
+          "loading": "加载中...",
+          "expired": "您的会话已过期，请重新登录以继续。",
+          "signIn": "登录",
+          "tryAgain": "重试",
+          "signedInAs": "登录身份：{email}",
+          "adminSuffix": "（管理员）",
+          "noOtherSessions": "没有其他会话。",
+          "thisDeviceSuffix": "（此设备）",
+          "lastSeen": "上次活动 {date}",
+          "lastSeenFrom": "来自 {ip}",
+          "signOut": "退出登录",
+          "signOutThisDevice": "退出当前设备",
+          "signOutAll": "退出所有设备",
+          "signOutAllConfirm": "再次点击以在所有设备上退出",
+          "loadError": "无法加载您的会话，请重试。",
+          "signOutError": "无法退出登录，请重试。",
+          "signOutAllStepUp": "在所有设备上退出需要先重新确认密码。",
+          "signOutAllError": "无法在所有设备上退出，请重试。",
+          "revokeError": "无法撤销该会话，请重试。"
+        }
       },
       "stepUp": {
         "title": "确认是本人操作",
@@ -4402,7 +4526,7 @@
       "records": "共 {count} 条记录可还原",
       "syncWarning": "该操作会同步到其他设备。",
       "empty": "清空",
-      "emptyFailed": "\u6e05\u7a7a\u56de\u6536\u7ad9\u5931\u8d25",
+      "emptyFailed": "清空回收站失败",
       "restoreAll": "全部还原",
       "close": "关闭回收站"
     },
@@ -5051,7 +5175,7 @@
           "tagsConflict": "记录标签已更改，请刷新记录后重试。",
           "tagsLabel": "标签",
           "saveTags": "保存标签",
-        "tagsEmpty": "Select at least one tag.",
+          "tagsEmpty": "Select at least one tag.",
           "openLink": "打开链接",
           "viewAsset": "打开文件",
           "assetNotFound": "This image could not be loaded. The stored file may be missing.",
@@ -6442,7 +6566,10 @@
     "showRightSidebar": "显示右侧边栏",
     "hideRightSidebar": "隐藏右侧边栏",
     "searchPlaceholder": "搜索笔记、记录或画布...",
-    "navigate": "导航"
+    "navigate": "导航",
+    "sidebarTitle": "侧边栏",
+    "sidebarDescription": "显示移动端侧边栏。",
+    "toggleSidebar": "切换侧边栏"
   },
   "activity": {
     "title": "活跃度日历",
@@ -7669,7 +7796,7 @@
       "imageUpload": {
         "success": "上传成功",
         "saveSuccess": "保存成功",
-        "savePath": "保存路径: __PATH__",
+        "savePath": "保存路径: {path}",
         "failed": "插入图片失败"
       },
       "fileInsert": {
@@ -7868,6 +7995,7 @@
         "menuBlock": "块级",
         "menuMath": "数学",
         "menuDiagram": "图表",
+        "menuAi": "AI",
         "more": "更多",
         "aiContinue": "续写",
         "aiGenerateSection": "生成章节",
@@ -7949,7 +8077,8 @@
       "limit": "极限:",
       "greekLetters": "希腊字母:",
       "cancel": "取消",
-      "insert": "插入"
+      "insert": "插入",
+      "invalidLatex": "LaTeX 无效"
     },
     "remoteCursor": {
       "cursorLabel": "{label} 的光标",
@@ -7967,7 +8096,22 @@
       "title": "搜索和替换"
     },
     "infographicLoading": "正在加载 Infographic...",
-    "infographicRenderFailed": "Infographic 渲染失败: {message}"
+    "infographicRenderFailed": "Infographic 渲染失败: {message}",
+    "footerBar": {
+      "vector": {
+        "aiEnabled": "AI 补全已启用",
+        "aiDisabled": "AI 补全已禁用",
+        "recalculateTitle": "点击重新计算向量",
+        "knowledgeBase": "知识库",
+        "calculating": "正在计算向量...",
+        "lastUpdated": "上次更新：{time}",
+        "notProcessed": "未处理",
+        "justNow": "刚刚",
+        "minutesAgo": "{count} 分钟前",
+        "hoursAgo": "{count} 小时前",
+        "daysAgo": "{count} 天前"
+      }
+    }
   },
   "editorWindow": {
     "missing": "编辑窗口会话不存在或已经关闭",
@@ -8320,5 +8464,36 @@
       "scopeTitle": "来源由文件夹管理",
       "scopeDescription": "在原始资料所在的文件夹详情中加入或移出 Wiki。此目录只保存整理结果，不会再次参与整理。"
     }
+  },
+  "webChrome": {
+    "aiChat": {
+      "unavailable": "此版本不支持 AI 对话。您的笔记绝不会发送给第三方 AI 服务商。"
+    },
+    "canvas": {
+      "unavailable": "此版本不支持画布。您现有的画布文件将保持不变。"
+    },
+    "wiki": {
+      "unavailable": "此版本不支持 Wiki 生成。笔记中现有的 Wiki 块将保持不变。"
+    },
+    "collaboration": {
+      "label": "协作",
+      "unavailable": "此版本不支持协作。编辑为单用户模式；您的更改仅保存到当前工作区。"
+    },
+    "imageHosting": {
+      "label": "图床",
+      "unavailable": "此版本不支持图床。图片将保存到您的工作区。"
+    },
+    "screenshotScan": {
+      "label": "截图扫描",
+      "unavailable": "此版本不支持截图扫描。请使用操作系统的截图工具，然后将图片粘贴到编辑器中。"
+    },
+    "browserPanel": {
+      "label": "浏览器面板",
+      "unavailable": "此版本不支持浏览器面板。外部链接将在新的浏览器标签页中打开。"
+    },
+    "plugins": {
+      "unavailable": "此版本不支持插件。无法安装、启用或运行任何插件，也不会加载任何插件代码。"
+    },
+    "plannedFor": "计划于 {phase}。"
   }
 }
