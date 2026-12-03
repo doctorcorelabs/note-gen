@@ -365,7 +365,7 @@ dbDescribe('tags write handlers against Postgres', () => {
   async function makeActivityEvent(ws: string, tagId: number): Promise<number> {
     const rows = await db
       .insert(activityEvents)
-      .values({ workspaceId: ws, tagId, source: 'tagswrite', title: 'tagged' })
+      .values({ workspaceId: ws, tagId, source: 'record', title: 'tagged' })
       .returning({ id: activityEvents.id });
     return rows[0]?.id as number;
   }

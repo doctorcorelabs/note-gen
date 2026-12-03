@@ -725,7 +725,7 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
         },
       ]);
       await db.insert(wikiPages).values([
-        { workspaceId: ws, contextId, id: 'p2', kind: 'topic', status: 'draft', payload: { id: 'p2', title: 'P2' } },
+        { workspaceId: ws, contextId, id: 'p2', kind: 'topic', status: 'stale', payload: { id: 'p2', title: 'P2' } },
         { workspaceId: ws, contextId, id: 'p1', kind: 'topic', status: 'ready', payload: { id: 'p1', title: 'P1' } },
       ]);
       await db.insert(wikiJobs).values([
