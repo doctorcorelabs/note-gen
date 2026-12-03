@@ -11,8 +11,8 @@ import type {
 import { compareSemver, satisfiesSemverRange } from '@/lib/plugins/manifest'
 import {
   manifestSupportsPlatform,
-  type ForkPluginPlatform,
 } from '@/lib/plugins/manifest'
+import type { ForkPluginPlatform } from '@/lib/plugins/plugin-platform'
 import { PLUGIN_API_VERSION } from '@/lib/plugins/types'
 
 export function normalizePluginLocale(locale: string): string {

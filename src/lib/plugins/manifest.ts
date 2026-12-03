@@ -8,6 +8,7 @@ import {
   PluginError,
   type PluginManifestV1,
   type PluginPermissionName,
+  type PluginPlatform,
 } from '@notegen/plugin-api'
 
 const PLUGIN_ID_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/

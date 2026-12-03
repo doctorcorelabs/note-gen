@@ -22,9 +22,8 @@ import {
   assertPluginCompatibility,
   manifestSupportsPlatform,
   parsePluginManifest,
-  type ForkPluginPlatform,
 } from "./manifest";
-import { manifestDeclaresExecutionPlatform } from "./plugin-platform";
+import { manifestDeclaresExecutionPlatform, type ForkPluginPlatform } from "./plugin-platform";
 
 function baseManifest(): Record<string, unknown> {
   return {
