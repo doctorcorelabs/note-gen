@@ -71,9 +71,14 @@ backendTest(
       before.revision,
       { [SETTINGS_SEED.key]: SETTINGS_SEED.value },
     )
-    expect(patched.revision, 'PATCH must advance the revision by exactly one').toBe(
-      before.revision + 1,
-    )
+    expect(
+      patched.baseRevision,
+      'the PATCH base may only move forward: boot writes can advance it past the read revision, never backwards',
+    ).toBeGreaterThanOrEqual(before.revision)
+    expect(
+      patched.revision,
+      'PATCH must advance the revision by exactly one from the base it patched against',
+    ).toBe(patched.baseRevision + 1)
     expect(patched.applied, 'darkMode must be in the applied list').toContain(SETTINGS_SEED.key)
     expect(patched.rejected, 'no key may be rejected').toEqual([])
 

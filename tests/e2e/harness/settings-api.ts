@@ -42,6 +42,8 @@ export interface PatchSettingsResult {
   revision: number
   applied: string[]
   rejected: Array<{ key: string; reason: string }>
+  /** The baseRevision the successful PATCH used. */
+  baseRevision: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,9 +95,18 @@ export async function getSettingsDocument(
  * Patch settings (PATCH /api/settings) with the baseRevision guard.
  * The caller supplies a fresh CSRF token (fetchCsrfToken in
  * ./seed-records.ts) and the baseRevision read from the document
- * being patched. Throws a named error on any non-200 response,
- * including 409 revision_conflict: a stale guard is a test failure
- * here, not a retry, because the flow owns the document.
+ * being patched.
+ *
+ * One 409 retry: the browser app shares this document and writes
+ * settings during boot (initSettingData hydration flushes defaults
+ * in several PATCHes over about 2.5 s), so the revision read before
+ * the PATCH may already be stale when the PATCH lands. A 409
+ * revision_conflict is therefore retried exactly once with the fresh
+ * revision carried in the 409 error details, mirroring the product
+ * client's patchWithConflictRetry (store.web.ts). Any other status,
+ * a 409 without a usable details revision, or a second 409 is a test
+ * failure, not a retry: the flow does not own the document, so the
+ * first attempt must never assume exclusive ownership.
  */
 export async function patchSettingsDocument(
   request: APIRequestContext,
@@ -104,6 +115,61 @@ export async function patchSettingsDocument(
   baseRevision: number,
   settings: Record<string, unknown>,
 ): Promise<PatchSettingsResult> {
+  const first = await tryPatchSettingsDocument(
+    request,
+    apiBaseUrl,
+    csrfToken,
+    baseRevision,
+    settings,
+  )
+  if (first.ok) {
+    return first.data
+  }
+  if (first.status !== 409) {
+    throw first.error
+  }
+  const currentRevision = currentRevisionOf(first.body)
+  if (currentRevision === null) {
+    throw first.error
+  }
+  const second = await tryPatchSettingsDocument(
+    request,
+    apiBaseUrl,
+    csrfToken,
+    currentRevision,
+    settings,
+  )
+  if (second.ok) {
+    return second.data
+  }
+  throw new Error(
+    `e2e settings patch failed after one 409 retry: PATCH /api/settings answered ${second.status} ` +
+      `(${errorCodeOf(second.body)}); expected 200 with an ok envelope. ` +
+      `The first attempt with baseRevision ${baseRevision} answered 409 (current revision ${currentRevision}); ` +
+      `the retry with baseRevision ${currentRevision} also failed.`,
+  )
+}
+
+/** The current server revision carried in a 409 details body, or null. */
+function currentRevisionOf(body: unknown): number | null {
+  if (!isRecord(body) || !isRecord(body.error) || !isRecord(body.error.details)) {
+    return null
+  }
+  const revision = body.error.details['revision']
+  return typeof revision === 'number' ? revision : null
+}
+
+type PatchAttempt =
+  | { ok: true; data: PatchSettingsResult }
+  | { ok: false; status: number; body: unknown; error: Error }
+
+async function tryPatchSettingsDocument(
+  request: APIRequestContext,
+  apiBaseUrl: string,
+  csrfToken: string,
+  baseRevision: number,
+  settings: Record<string, unknown>,
+): Promise<PatchAttempt> {
   let response
   try {
     response = await request.patch(`${apiBaseUrl}/api/settings`, {
@@ -115,18 +181,28 @@ export async function patchSettingsDocument(
       timeout: SETTINGS_TIMEOUT_MS,
     })
   } catch (error) {
-    throw new Error(
-      `e2e settings patch failed: PATCH /api/settings to ${apiBaseUrl} did not complete ` +
-        `(backend unreachable or hung): ${(error as Error).message}`,
-    )
+    return {
+      ok: false,
+      status: 0,
+      body: undefined,
+      error: new Error(
+        `e2e settings patch failed: PATCH /api/settings to ${apiBaseUrl} did not complete ` +
+          `(backend unreachable or hung): ${(error as Error).message}`,
+      ),
+    }
   }
   const body: unknown = await response.json().catch(() => undefined)
   if (response.status() !== 200 || !isRecord(body) || body.ok !== true || !isRecord(body.data)) {
-    throw new Error(
-      `e2e settings patch failed: PATCH /api/settings answered ${response.status()} ` +
-        `(${errorCodeOf(body)}); expected 200 with an ok envelope. ` +
-        'A 409 means the baseRevision guard fired on a stale revision.',
-    )
+    return {
+      ok: false,
+      status: response.status(),
+      body,
+      error: new Error(
+        `e2e settings patch failed: PATCH /api/settings answered ${response.status()} ` +
+          `(${errorCodeOf(body)}); expected 200 with an ok envelope. ` +
+          'A 409 means the baseRevision guard fired on a stale revision.',
+      ),
+    }
   }
   const data = body.data
   if (
@@ -134,21 +210,36 @@ export async function patchSettingsDocument(
     !Array.isArray(data.applied) ||
     !Array.isArray(data.rejected)
   ) {
-    throw new Error(
-      'e2e settings patch failed: 200 response carries no revision plus applied/rejected arrays.',
-    )
+    return {
+      ok: false,
+      status: response.status(),
+      body,
+      error: new Error(
+        'e2e settings patch failed: 200 response carries no revision plus applied/rejected arrays.',
+      ),
+    }
   }
   const applied = data.applied.filter((entry): entry is string => typeof entry === 'string')
   if (applied.length !== data.applied.length) {
-    throw new Error('e2e settings patch failed: applied array carries a non-string entry.')
+    return {
+      ok: false,
+      status: response.status(),
+      body,
+      error: new Error('e2e settings patch failed: applied array carries a non-string entry.'),
+    }
   }
   const rejected: Array<{ key: string; reason: string }> = []
   for (const entry of data.rejected) {
     if (isRecord(entry) && typeof entry.key === 'string' && typeof entry.reason === 'string') {
       rejected.push({ key: entry.key, reason: entry.reason })
     } else {
-      throw new Error('e2e settings patch failed: rejected array carries a malformed entry.')
+      return {
+        ok: false,
+        status: response.status(),
+        body,
+        error: new Error('e2e settings patch failed: rejected array carries a malformed entry.'),
+      }
     }
   }
-  return { revision: data.revision, applied, rejected }
+  return { ok: true, data: { revision: data.revision, applied, rejected, baseRevision } }
 }
