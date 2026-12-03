@@ -371,22 +371,24 @@ describePg('direct keyword search port over Postgres (live)', () => {
     }
   });
 
-  it('answers 404 for a principal with no workspace', async () => {
+  it('answers 404 for a principal with no workspace, for every scope', async () => {
     const { port } = livePort();
     const stranger: SessionPrincipal = {
       userId: '00000000-0000-4000-8000-000000000000',
       role: 'user',
       sessionId: 'sess-stranger',
     };
-    let caught: unknown;
-    try {
-      await port.search(searchInput({ principal: stranger, scope: 'records' }));
-    } catch (error) {
-      caught = error;
+    for (const scope of ['records', 'files', 'all'] as const) {
+      let caught: unknown;
+      try {
+        await port.search(searchInput({ principal: stranger, scope }));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ApiError);
+      expect((caught as ApiError).statusCode).toBe(404);
+      expect((caught as ApiError).code).toBe('not_found');
     }
-    expect(caught).toBeInstanceOf(ApiError);
-    expect((caught as ApiError).statusCode).toBe(404);
-    expect((caught as ApiError).code).toBe('not_found');
   });
 });
 
@@ -440,6 +442,65 @@ describe('direct keyword search port degradation (F-15-03)', () => {
     const page = await port.search(searchInput({ query: 'gagal jantung', scope: 'files' }));
     expect(page.degraded).toBe(true);
     expect(page.results.length).toBe(1);
+  });
+});
+
+describe('direct keyword search port identity gate (S-P0-15 / DA22-03)', () => {
+  let root: string;
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // A database handle is present (stub: never reached, because
+  // the identity gate answers before any database use), so the
+  // port must resolve identity for every scope before scanning.
+  function gatedPort(
+    resolveWorkspaceId: () => Promise<string | null>,
+    workspaceRoot: string | undefined,
+  ) {
+    return createDirectKeywordSearchPort({
+      workspaceRoot,
+      db: {} as never,
+      resolveWorkspaceId,
+    });
+  }
+
+  it('answers 404 for scope files when identity is null, without scanning', async () => {
+    root = await mkdtemp(join(tmpdir(), 'w4wire-search-gate-'));
+    await writeFile(join(root, 'jantung.md'), 'gagal jantung di berkas.\n');
+    const port = gatedPort(async () => null, root);
+    await expect(port.search(searchInput({ scope: 'files' }))).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'not_found',
+    });
+    await expect(port.search(searchInput({ scope: 'all' }))).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'not_found',
+    });
+    await expect(port.search(searchInput({ scope: 'records' }))).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'not_found',
+    });
+  });
+
+  it('answers 404 for scope files when identity is null even without a workspace root', async () => {
+    root = await mkdtemp(join(tmpdir(), 'w4wire-search-gate-'));
+    const port = gatedPort(async () => null, undefined);
+    await expect(port.search(searchInput({ scope: 'files' }))).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'not_found',
+    });
+  });
+
+  it('never swallows a resolution failure into a degraded scan', async () => {
+    root = await mkdtemp(join(tmpdir(), 'w4wire-search-gate-'));
+    await writeFile(join(root, 'jantung.md'), 'gagal jantung di berkas.\n');
+    const port = gatedPort(async () => {
+      throw new Error('identity down');
+    }, root);
+    await expect(port.search(searchInput({ scope: 'files' }))).rejects.toThrow('identity down');
+    await expect(port.search(searchInput({ scope: 'all' }))).rejects.toThrow('identity down');
   });
 });
 

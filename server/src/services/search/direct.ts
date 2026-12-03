@@ -13,17 +13,34 @@
 // index-agnostic.
 //
 // Scoping and failure behavior:
+// - S-P0-15 (DA22-03, desain isolasi 4.3): when a database handle
+//   is present, identity is resolved FIRST, for EVERY scope, before
+//   any record load or file scan, and a principal with no
+//   accessible workspace answers the generic 404 (AD-08), exactly
+//   like the records path does today. A resolution failure is
+//   never swallowed and scanning never continues past it.
 // - Records scope (and scope "all") requires a database handle:
 //   without one the port answers 503, because partial results
-//   that silently omit every record would mislead. A principal
-//   with no accessible workspace answers the generic 404
-//   (AD-08). Trash (deletedAt set) is never loaded.
+//   that silently omit every record would mislead. Trash
+//   (deletedAt set) is never loaded.
 // - Files scope requires a workspace root: without one it
 //   answers 503. File versions come from the files index when a
 //   database handle and a resolvable workspace are available;
 //   otherwise versions are 0 ("unknown"). A failed version
 //   lookup never fails a files search: the content comes from
 //   disk, and versions are auxiliary guard metadata.
+// - Without a database handle there is no identity to resolve,
+//   so the no-database fallback stays as documented in
+//   search.registration.ts: records scope answers 503, files
+//   scope is served from disk with unknown versions. That
+//   fallback is reachable only where no account system exists;
+//   the identity gate above applies in every deployment that
+//   has one.
+// - Scanning only the resolved workspace's own root waits for
+//   S-P0-13 (DA22-01, workspaceRootFor) to land: until then the
+//   walk still covers the shared root, but only for a principal
+//   whose identity resolved. The per-workspace root switch is
+//   the S-P0-13 follow-up, not this change.
 // - The walk follows the reconcile scanner's rules: dot-leading
 //   names and symlinks are skipped, `.md` files are read
 //   (case-sensitive, matching the read service), extensionless
@@ -292,15 +309,23 @@ export function createDirectKeywordSearchPort(
     async search(input: KeywordSearchInput): Promise<SearchPage> {
       const needsRecords = input.scope !== 'files';
       const needsFiles = input.scope !== 'records';
+      // S-P0-15 (DA22-03, desain isolasi 4.3): resolve identity
+      // FIRST, for every scope, before any record load or file
+      // scan. A null identity answers the generic 404, exactly
+      // like the records path does today; a resolution failure
+      // propagates and is never swallowed into a degraded scan.
+      // Without a database handle there is no identity to
+      // resolve, so only the records scope fails closed here
+      // (503); the files scope keeps its documented no-database
+      // fallback (served from disk, unknown versions).
       let workspaceId: string | null = null;
-      if (needsRecords) {
-        if (deps.db === undefined) {
-          throw ApiError.serviceUnavailable('The database is not available.');
-        }
+      if (deps.db !== undefined) {
         workspaceId = await deps.resolveWorkspaceId(input.principal);
         if (workspaceId === null) {
           throw ApiError.notFound();
         }
+      } else if (needsRecords) {
+        throw ApiError.serviceUnavailable('The database is not available.');
       }
       const items: FakeSearchItem[] = [];
       let degraded = false;
@@ -312,22 +337,12 @@ export function createDirectKeywordSearchPort(
           throw ApiError.serviceUnavailable('The workspace is not available.');
         }
         let versions: ReadonlyMap<string, number> = new Map();
-        if (deps.db !== undefined) {
-          if (workspaceId === null) {
-            try {
-              workspaceId = await deps.resolveWorkspaceId(input.principal);
-            } catch {
-              workspaceId = null;
-              degraded = true;
-            }
-          }
-          if (workspaceId !== null) {
-            try {
-              versions = await loadVersionMap(deps.db, workspaceId);
-            } catch {
-              versions = new Map();
-              degraded = true;
-            }
+        if (deps.db !== undefined && workspaceId !== null) {
+          try {
+            versions = await loadVersionMap(deps.db, workspaceId);
+          } catch {
+            versions = new Map();
+            degraded = true;
           }
         }
         const loaded = await loadFileItems(deps.workspaceRoot, versions);
