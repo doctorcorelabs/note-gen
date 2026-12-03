@@ -58,13 +58,15 @@ import { registerWorkspaceReadRoutes } from '../../src/routes/workspace-read.js'
 import { registerWorkspaceWriteRoutes } from '../../src/routes/workspace-write.js';
 import { AUTH_HEADERS, errorBody } from '../helpers/workspace-test-app.js';
 import { TEST_USER_ID, TEST_WORKSPACE_ID, type TestPortsBundle } from '../helpers/workspace-test-ports.js';
-import { createRealPortsBundle, REAL_WORKSPACE_KEY } from './real-ports.js';
+import { createRealPortsBundle } from './real-ports.js';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
 
 // Independent revision computation: the desain section 3.1 formula
 // recomputed here with node:crypto, never through buildRevision.
-function independentRevision(path: string, content: Buffer | string, key: string = REAL_WORKSPACE_KEY): string {
+// Fase 2, S-P0-13 (AD-1112): the key is the workspace UUID of the
+// resolved identity.
+function independentRevision(path: string, content: Buffer | string, key: string = TEST_WORKSPACE_ID): string {
   const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const digest = createHash('sha256')
     .update(key, 'utf8')
@@ -78,7 +80,11 @@ function independentRevision(path: string, content: Buffer | string, key: string
 
 interface Fixture {
   app: FastifyInstance;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): root is the resolved
+  // identity's directory, where tests seed files; parentRoot is
+  // the mkdtemp parent, removed in afterEach.
   root: string;
+  parentRoot: string;
   bundle: TestPortsBundle;
 }
 
@@ -102,18 +108,22 @@ async function buildCombinedApp(root: string, bundle: TestPortsBundle): Promise<
   });
   await registerWorkspaceReadRoutes(app, {
     workspaceRoot: root,
-    workspaceKey: REAL_WORKSPACE_KEY,
+    resolveIdentity: bundle.resolveIdentity,
     resolveVersion: (path) => bundle.index.currentVersion(TEST_WORKSPACE_ID, path),
   });
   await registerWorkspaceWriteRoutes(app, {
     ports: bundle.ports,
+    workspaceRoot: root,
     resolveIdentity: bundle.resolveIdentity,
   });
   await app.ready();
   return app;
 }
 
-async function buildReadOnlyApp(root: string): Promise<FastifyInstance> {
+async function buildReadOnlyApp(
+  root: string,
+  bundle: TestPortsBundle,
+): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -129,25 +139,30 @@ async function buildReadOnlyApp(root: string): Promise<FastifyInstance> {
     verifyOrigin: defaultVerifyOrigin,
     canonicalOrigin: TEST_ORIGIN,
   });
-  // No workspaceKey: the reader defaults to the resolved root path.
-  await registerWorkspaceReadRoutes(app, { workspaceRoot: root });
+  // Fase 2, S-P0-13 (AD-1112 D2): the read routes resolve the
+  // identity per request; the revision key is the workspace UUID.
+  await registerWorkspaceReadRoutes(app, {
+    workspaceRoot: root,
+    resolveIdentity: bundle.resolveIdentity,
+  });
   await app.ready();
   return app;
 }
 
 async function setup(): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), 'notegen-read-conformance-'));
-  const bundle = createRealPortsBundle(root);
-  const app = await buildCombinedApp(root, bundle);
-  fixture = { app, root, bundle };
+  const parentRoot = await mkdtemp(join(tmpdir(), 'notegen-read-conformance-'));
+  const bundle = createRealPortsBundle(parentRoot);
+  const app = await buildCombinedApp(parentRoot, bundle);
+  fixture = { app, root: bundle.workspaceRoot, parentRoot, bundle };
   return fixture;
 }
 
 async function setupReadOnly(): Promise<{ app: FastifyInstance; root: string }> {
-  const root = await mkdtemp(join(tmpdir(), 'notegen-read-conformance-'));
-  const app = await buildReadOnlyApp(root);
-  fixture = { app, root, bundle: createRealPortsBundle(root) };
-  return { app, root };
+  const parentRoot = await mkdtemp(join(tmpdir(), 'notegen-read-conformance-'));
+  const bundle = createRealPortsBundle(parentRoot);
+  const app = await buildReadOnlyApp(parentRoot, bundle);
+  fixture = { app, root: bundle.workspaceRoot, parentRoot, bundle };
+  return { app, root: bundle.workspaceRoot };
 }
 
 beforeEach(() => {
@@ -157,7 +172,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (fixture !== undefined) {
     await fixture.app.close();
-    await rm(fixture.root, { recursive: true, force: true });
+    await rm(fixture.parentRoot, { recursive: true, force: true });
     fixture = undefined;
   }
 });
@@ -271,13 +286,12 @@ describe('GET file: raw text with an independently recomputed revision', () => {
     expect(first.headers['x-revision']).not.toBe(second.headers['x-revision']);
   });
 
-  it('defaults the workspace key to the resolved root when no key is injected', async () => {
+  it('uses the workspace UUID as the revision key', async () => {
     const { app, root } = await setupReadOnly();
     await writeDisk(root, 'keyed.md', 'keyed');
     const res = await app.inject({ method: 'GET', url: fileUrl('keyed.md'), headers: { ...AUTH_HEADERS } });
     expect(res.statusCode).toBe(200);
-    const rootReal = await realpath(root);
-    expect(res.headers['x-revision']).toBe(independentRevision('keyed.md', 'keyed', rootReal));
+    expect(res.headers['x-revision']).toBe(independentRevision('keyed.md', 'keyed', TEST_WORKSPACE_ID));
   });
 });
 
@@ -920,6 +934,10 @@ describe('read-side path matrix: 400 for syntax, 404 for hidden and symlinks', (
     try {
       const target = join(outside, 'secret.md');
       await writeFile(target, 'outside');
+      // Fase 2, S-P0-13: root is the identity directory, created
+      // lazily by the first request; the test plants the symlinks
+      // itself, so it creates the directory first.
+      await mkdir(root, { recursive: true });
       await symlink(target, join(root, 'escape.md'));
       await symlink(outside, join(root, 'linked'));
       for (const path of ['escape.md', 'linked/secret.md']) {

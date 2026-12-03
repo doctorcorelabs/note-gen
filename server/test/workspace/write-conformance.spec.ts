@@ -38,7 +38,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AUTH_HEADERS, buildWriteTestApp, errorBody } from '../helpers/workspace-test-app.js';
 import { TEST_WORKSPACE_ID, type TestPortsBundle } from '../helpers/workspace-test-ports.js';
-import { createRealPortsBundle, REAL_WORKSPACE_KEY } from './real-ports.js';
+import { createRealPortsBundle } from './real-ports.js';
 
 const PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -46,10 +46,12 @@ const PNG_BYTES = Buffer.from([
 
 // Independent revision computation: the desain section 3.1 formula
 // recomputed here with node:crypto, never through buildRevision.
+// Fase 2, S-P0-13 (AD-1112): the key is the workspace UUID of the
+// resolved identity.
 function independentRevision(path: string, content: Buffer | string): string {
   const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const digest = createHash('sha256')
-    .update(REAL_WORKSPACE_KEY, 'utf8')
+    .update(TEST_WORKSPACE_ID, 'utf8')
     .update(Buffer.from([0]))
     .update(path, 'utf8')
     .update(Buffer.from([0]))
@@ -60,17 +62,21 @@ function independentRevision(path: string, content: Buffer | string): string {
 
 interface Fixture {
   app: FastifyInstance;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): root is the resolved
+  // identity's directory, where tests verify on-disk state;
+  // parentRoot is the mkdtemp parent, removed in afterEach.
   root: string;
+  parentRoot: string;
   bundle: TestPortsBundle;
 }
 
 let fixture: Fixture | undefined;
 
 async function setup(): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), 'notegen-write-conformance-'));
-  const bundle = createRealPortsBundle(root);
+  const parentRoot = await mkdtemp(join(tmpdir(), 'notegen-write-conformance-'));
+  const bundle = createRealPortsBundle(parentRoot);
   const app = await buildWriteTestApp(bundle);
-  fixture = { app, root, bundle };
+  fixture = { app, root: bundle.workspaceRoot, parentRoot, bundle };
   return fixture;
 }
 
@@ -81,7 +87,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (fixture !== undefined) {
     await fixture.app.close();
-    await rm(fixture.root, { recursive: true, force: true });
+    await rm(fixture.parentRoot, { recursive: true, force: true });
     fixture = undefined;
   }
 });
@@ -488,6 +494,10 @@ describe('path traversal and symlink refusal over HTTP', () => {
     'rejects traversal path %s with 400 invalid_path and writes nothing outside',
     async (path) => {
       const { app, root } = await setup();
+      // Fase 2, S-P0-13: root is the identity directory, created
+      // lazily by the first request; the before/after listing
+      // needs it to exist first.
+      await mkdir(root, { recursive: true });
       const before = await readdir(root);
       const res = await app.inject({
         method: 'PUT',
@@ -536,6 +546,10 @@ describe('path traversal and symlink refusal over HTTP', () => {
     try {
       const target = join(outside, 'secret.md');
       await writeFile(target, 'outside');
+      // Fase 2, S-P0-13: root is the identity directory, created
+      // lazily by the first write; the test plants the symlink
+      // itself, so it creates the directory first.
+      await mkdir(root, { recursive: true });
       await symlink(target, join(root, 'escape.md'));
       const res = await app.inject({
         method: 'PUT',
@@ -556,6 +570,10 @@ describe('path traversal and symlink refusal over HTTP', () => {
     const { app, root } = await setup();
     const outside = await mkdtemp(join(tmpdir(), 'notegen-outside-'));
     try {
+      // Fase 2, S-P0-13: root is the identity directory, created
+      // lazily by the first write; the test plants the symlinks
+      // itself, so it creates the directory first.
+      await mkdir(root, { recursive: true });
       await symlink(outside, join(root, 'linked'));
       await symlink(join(root, 'no-such-target.md'), join(root, 'broken.md'));
       for (const path of ['linked/note.md', 'broken.md']) {

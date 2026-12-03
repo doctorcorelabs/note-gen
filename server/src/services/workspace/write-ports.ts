@@ -52,19 +52,32 @@ export interface ResolvedWorkspacePath {
 }
 
 // Validates a client-supplied path for a WRITE operation and resolves
-// it inside the workspace root. Throws ApiError (invalid_path or
-// symlink_not_allowed) on rejection. The input is unknown because it
-// arrives from a query string or a JSON body; non-string input is a
-// rejection, never a coercion.
+// it inside the workspace root given per call. Throws ApiError
+// (invalid_path or symlink_not_allowed) on rejection. The input is
+// unknown because it arrives from a query string or a JSON body;
+// non-string input is a rejection, never a coercion.
+//
+// Fase 2, S-P0-13 (AD-1112 D1/D2): the root is the per-workspace
+// directory for the resolved identity, supplied per call by the
+// service (`workspaceRootFor` in services/workspace/roots.ts). The
+// port holds no root of its own, so one port serves every
+// workspace and no shared mutable root can leak across requests.
 export interface WorkspacePathPort {
-  resolveWritePath(input: unknown): Promise<ResolvedWorkspacePath>;
+  resolveWritePath(input: unknown, root: string): Promise<ResolvedWorkspacePath>;
 }
 
 // Computes the opaque revision string for file content at a
-// normalized path. Pure and synchronous: the same path and bytes
-// always yield the same revision.
+// normalized path. Pure and synchronous: the same path, key, and
+// bytes always yield the same revision.
+//
+// Fase 2, S-P0-13 (AD-1112): the key is the workspace UUID of the
+// resolved identity, supplied per call. A UUID key is stable across
+// the section-5 migration (the key does not depend on the
+// filesystem path), and the read side uses the same key, so a file
+// read and a file written under one identity always agree on the
+// revision. The old root-path key is gone with the global root.
 export interface RevisionPort {
-  compute(normalizedPath: string, content: Buffer): string;
+  compute(normalizedPath: string, content: Buffer, workspaceKey: string): string;
 }
 
 // Server-side identity for one authenticated request, resolved from

@@ -5,9 +5,10 @@
 // HTTP contract tests for the workspace trash routes (V3-05 part 3):
 // DELETE file/folder to trash, batch move to trash, list, restore,
 // purge one, and empty all
-// (kontrak 3.1, desain-workspace-api.md 2.8 and 5.2). The app is buildApp
-// with a temp workspace root; the trash routes arrive through the
-// workspace-structure registration adapter (rank 60, W4-WIRE), and
+// (kontrak 3.1, desain-workspace-api.md 2.8 and 5.2). The app is the
+// combined per-route app (read + write + trash) with a temp parent
+// workspace root and the test doubles (Fase 2, S-P0-13: buildApp
+// file routes now require a database-backed identity resolver);
 // this spec proves the routes behave end to end under the frozen
 // auth hook and envelope.
 //
@@ -19,15 +20,20 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import type { ServerConfig } from '../src/config.js';
 import {
   defaultVerifyOrigin,
   readCsrfTokenHeader,
+  registerAuthHooks,
   type SessionPrincipal,
 } from '../src/middleware/auth-hook.js';
+import { registerErrorHandling } from '../src/plugins/error-handler.js';
+import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
+import { registerWorkspaceReadRoutes } from '../src/routes/workspace-read.js';
+import { registerWorkspaceTrashRoutes } from '../src/routes/workspace-trash.js';
+import { registerWorkspaceWriteRoutes } from '../src/routes/workspace-write.js';
+import { createTestPorts, TEST_USER_ID, TEST_WORKSPACE_ID } from './helpers/workspace-test-ports.js';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
 const TEST_PRINCIPAL: SessionPrincipal = {
@@ -48,64 +54,70 @@ const READ_HEADERS = {
 
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 
-function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  return {
-    host: '127.0.0.1',
-    port: 3001,
-    databaseUrl: 'postgres://placeholder/placeholder',
-    workspaceRoot: '/tmp',
-    nodeEnv: 'development',
-    logLevel: 'silent',
-    checkTimeoutMs: 2000,
-    overallTimeoutMs: 5000,
-    warnings: [],
-    registrationMode: 'closed',
-    publicBaseUrl: TEST_ORIGIN,
-    trustProxy: false,
-    cookieSecure: true,
-    cfAccessEnabled: false,
-    cfAccessTeamDomain: undefined,
-    cfAccessAud: undefined,
-    cfAccessServiceAud: undefined,
-    cfAccessJwksCacheTtlSeconds: 3600,
-    jwtAudience: undefined,
-    authSecretConfigured: false,
-    authSecretLengthOk: false,
-    encryptionKeyConfigured: false,
-    setupTokenConfigured: false,
-    setupTokenLengthOk: false,
-    maxBodyBytes: 1048576,
-    ...overrides,
-  };
-}
-
 interface Fixture {
   app: FastifyInstance;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): root is the resolved
+  // identity's directory, where tests seed files and verify
+  // on-disk state; workspaceRoot is the parent root.
   root: string;
+  workspaceRoot: string;
   parent: string;
 }
 
 let fixture: Fixture | undefined;
 
+// Fase 2, S-P0-13 (AD-1112 D2): buildApp file routes now require
+// a database-backed identity resolver, so this spec builds the
+// combined per-route app (read + write + trash) with the test
+// doubles and the fake resolver, the same pattern the write
+// conformance specs use.
+async function buildTrashTestApp(
+  workspaceRoot: string,
+  trashRoot: string | undefined,
+): Promise<FastifyInstance> {
+  const bundle = createTestPorts(workspaceRoot);
+  const app = Fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: (request) => requestIdFromHeaders(request.headers),
+  });
+  registerRequestId(app);
+  registerErrorHandling(app, { version: 'test' });
+  registerAuthHooks(app, {
+    verifySession: async ({ sessionId }) => (sessionId === 'good-session' ? TEST_PRINCIPAL : null),
+    verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
+    verifyOrigin: defaultVerifyOrigin,
+    canonicalOrigin: TEST_ORIGIN,
+  });
+  await registerWorkspaceReadRoutes(app, {
+    workspaceRoot,
+    resolveIdentity: bundle.resolveIdentity,
+  });
+  await registerWorkspaceWriteRoutes(app, {
+    ports: bundle.ports,
+    workspaceRoot,
+    resolveIdentity: bundle.resolveIdentity,
+  });
+  await registerWorkspaceTrashRoutes(app, {
+    workspaceRoot,
+    ...(trashRoot === undefined ? {} : { trashRoot }),
+    resolveIdentity: bundle.resolveIdentity,
+  });
+  await app.ready();
+  return app;
+}
+
 async function setup(
   makeTrashRoot?: (parent: string, root: string) => Promise<string>,
 ): Promise<Fixture> {
   const parent = await realpath(await mkdtemp(join(tmpdir(), 'notegen-trash-')));
-  const root = join(parent, 'workspace');
+  const workspaceRoot = join(parent, 'workspace');
+  await mkdir(workspaceRoot, { recursive: true });
+  const root = join(workspaceRoot, TEST_USER_ID, TEST_WORKSPACE_ID);
   await mkdir(root, { recursive: true });
-  const trashRoot = makeTrashRoot === undefined ? undefined : await makeTrashRoot(parent, root);
-  const app = await buildApp({
-    config: testConfig({
-      workspaceRoot: root,
-      ...(trashRoot === undefined ? {} : { trashRoot }),
-    }),
-    pool: null,
-    version: 'test',
-    verifySession: async ({ sessionId }) => (sessionId === 'good-session' ? TEST_PRINCIPAL : null),
-    verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
-    verifyOrigin: defaultVerifyOrigin,
-  });
-  fixture = { app, root, parent };
+  const trashRoot = makeTrashRoot === undefined ? undefined : await makeTrashRoot(parent, workspaceRoot);
+  const app = await buildTrashTestApp(workspaceRoot, trashRoot);
+  fixture = { app, root, workspaceRoot, parent };
   return fixture;
 }
 
@@ -602,7 +614,7 @@ describe('POST /api/workspace/trash/:id/restore', () => {
     const listed = await listTrash(app);
     const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
     const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, entry['id'] as string, 'blob'), { recursive: true, force: true });
+    await rm(join(trashRoot, TEST_USER_ID, TEST_WORKSPACE_ID, entry['id'] as string, 'blob'), { recursive: true, force: true });
     const res = await app.inject({
       method: 'POST',
       url: `/api/workspace/trash/${entry['id'] as string}/restore`,
@@ -651,7 +663,7 @@ describe('DELETE /api/workspace/trash/:id', () => {
     expect(data['purged']).toBe(true);
     expect(typeof data['purgedAt']).toBe('string');
     const trashRoot = (await trashRootOf(parent)) as string;
-    expect(await exists(join(trashRoot, entry['id'] as string))).toBe(false);
+    expect(await exists(join(trashRoot, TEST_USER_ID, TEST_WORKSPACE_ID, entry['id'] as string))).toBe(false);
     expect((await listTrash(app))['totalCount']).toBe(0);
     const again = await app.inject({
       method: 'DELETE',
@@ -676,7 +688,7 @@ describe('DELETE /api/workspace/trash/:id', () => {
     const listed = await listTrash(app);
     const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
     const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, entry['id'] as string, 'blob'), { recursive: true, force: true });
+    await rm(join(trashRoot, TEST_USER_ID, TEST_WORKSPACE_ID, entry['id'] as string, 'blob'), { recursive: true, force: true });
     const missing = await app.inject({
       method: 'DELETE',
       url: `/api/workspace/trash/${entry['id'] as string}`,
@@ -760,7 +772,7 @@ describe('DELETE /api/workspace/trash', () => {
     const entries = listed['entries'] as Array<Record<string, unknown>>;
     const bad = entries.find((e) => e['originalPath'] === 'a.md') as Record<string, unknown>;
     const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, bad['id'] as string, 'blob'), { recursive: true, force: true });
+    await rm(join(trashRoot, TEST_USER_ID, TEST_WORKSPACE_ID, bad['id'] as string, 'blob'), { recursive: true, force: true });
     const res = await app.inject({
       method: 'DELETE',
       url: '/api/workspace/trash',

@@ -16,14 +16,17 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import type { ServerConfig } from '../src/config.js';
 import {
   defaultVerifyOrigin,
   readCsrfTokenHeader,
+  registerAuthHooks,
 } from '../src/middleware/auth-hook.js';
+import { registerErrorHandling } from '../src/plugins/error-handler.js';
+import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
+import { registerWorkspaceReadRoutes } from '../src/routes/workspace-read.js';
+import { registerWorkspaceWriteRoutes } from '../src/routes/workspace-write.js';
 import { AUTH_HEADERS, buildWriteTestApp, errorBody, TEST_ORIGIN, TEST_PRINCIPAL } from './helpers/workspace-test-app.js';
 import { createTestPorts, TEST_WORKSPACE_ID, type TestPortsBundle } from './helpers/workspace-test-ports.js';
 
@@ -36,7 +39,12 @@ const HTML_BYTES = Buffer.from('<!doctype html><html><body>x</body></html>', 'ut
 
 interface Fixture {
   app: FastifyInstance;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): root is the resolved
+  // identity's directory, where tests seed files and verify
+  // on-disk state; parentRoot is the mkdtemp parent, removed in
+  // afterEach.
   root: string;
+  parentRoot: string;
   bundle: TestPortsBundle;
 }
 
@@ -45,10 +53,10 @@ let fixture: Fixture | undefined;
 async function setup(
   overrides: Parameters<typeof buildWriteTestApp>[1] = {},
 ): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), 'notegen-write-'));
-  const bundle = createTestPorts(root);
+  const parentRoot = await mkdtemp(join(tmpdir(), 'notegen-write-'));
+  const bundle = createTestPorts(parentRoot);
   const app = await buildWriteTestApp(bundle, overrides);
-  fixture = { app, root, bundle };
+  fixture = { app, root: bundle.workspaceRoot, parentRoot, bundle };
   return fixture;
 }
 
@@ -59,7 +67,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (fixture !== undefined) {
     await fixture.app.close();
-    await rm(fixture.root, { recursive: true, force: true });
+    await rm(fixture.parentRoot, { recursive: true, force: true });
     fixture = undefined;
   }
 });
@@ -72,7 +80,9 @@ async function seed(root: string, relPath: string, content: Buffer | string): Pr
 
 function revisionOf(bundle: TestPortsBundle, path: string, content: Buffer | string): string {
   const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  return bundle.ports.revisions.compute(path, bytes);
+  // Fase 2, S-P0-13 (AD-1112): the revision key is the workspace
+  // UUID of the resolved identity.
+  return bundle.ports.revisions.compute(path, bytes, bundle.workspaceId);
 }
 
 function dataOf(res: { json(): unknown }): Record<string, unknown> {
@@ -377,6 +387,10 @@ describe('PUT /api/workspace/file', () => {
     const outside = await mkdtemp(join(tmpdir(), 'notegen-outside-'));
     try {
       await writeFile(join(outside, 'secret.md'), 'outside');
+      // Fase 2, S-P0-13: root is the identity directory, created
+      // lazily by the first write; the test plants the symlink
+      // itself, so it creates the directory first.
+      await mkdir(root, { recursive: true });
       await symlink(join(outside, 'secret.md'), join(root, 'link.md'));
       const res = await app.inject({
         method: 'PUT',
@@ -1252,44 +1266,40 @@ describe('fail-closed wiring without ports', () => {
   });
 });
 
-describe('buildApp wires the V3-04a ports (V3-04b integration)', () => {
-  it('writes through buildApp and reads the same revision back', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'notegen-write-buildapp-'));
-    const config: ServerConfig = {
-      host: '127.0.0.1',
-      port: 3001,
-      databaseUrl: 'postgres://placeholder/placeholder',
-      workspaceRoot: root,
-      nodeEnv: 'development',
-      logLevel: 'silent',
-      checkTimeoutMs: 2000,
-      overallTimeoutMs: 5000,
-      warnings: [],
-      registrationMode: 'closed',
-      publicBaseUrl: TEST_ORIGIN,
-      trustProxy: false,
-      cookieSecure: true,
-      cfAccessEnabled: false,
-      cfAccessTeamDomain: undefined,
-      cfAccessAud: undefined,
-      cfAccessServiceAud: undefined,
-      cfAccessJwksCacheTtlSeconds: 3600,
-      jwtAudience: undefined,
-      authSecretConfigured: false,
-      authSecretLengthOk: false,
-      encryptionKeyConfigured: false,
-      setupTokenConfigured: false,
-      setupTokenLengthOk: false,
-      maxBodyBytes: 1048576,
-    };
-    const app = await buildApp({
-      config,
-      pool: null,
-      version: 'test',
+describe('write routes and read routes agree on the revision (route-level round-trip)', () => {
+  // Fase 2, S-P0-13 (AD-1112 D2): buildApp file writes now require
+  // a database-backed identity resolver, so the write/read
+  // round-trip is proven here at the route level with the test
+  // doubles: a file written through the write routes reads back
+  // through the read routes with the same revision, inside the
+  // resolved identity's directory.
+  it('writes through the write routes and reads the same revision back', async () => {
+    const parentRoot = await mkdtemp(join(tmpdir(), 'notegen-write-roundtrip-'));
+    const bundle = createTestPorts(parentRoot);
+    const app = Fastify({
+      logger: false,
+      logController: new LogController({ disableRequestLogging: true }),
+      bodyLimit: 64 * 1024 * 1024,
+      genReqId: (request) => requestIdFromHeaders(request.headers),
+    });
+    registerRequestId(app);
+    registerErrorHandling(app, { version: 'test' });
+    registerAuthHooks(app, {
       verifySession: async ({ sessionId }) => (sessionId === 'good-session' ? TEST_PRINCIPAL : null),
       verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
       verifyOrigin: defaultVerifyOrigin,
+      canonicalOrigin: TEST_ORIGIN,
     });
+    await registerWorkspaceReadRoutes(app, {
+      workspaceRoot: parentRoot,
+      resolveIdentity: bundle.resolveIdentity,
+    });
+    await registerWorkspaceWriteRoutes(app, {
+      ports: bundle.ports,
+      workspaceRoot: parentRoot,
+      resolveIdentity: bundle.resolveIdentity,
+    });
+    await app.ready();
     try {
       const created = await app.inject({
         method: 'PUT',
@@ -1310,7 +1320,7 @@ describe('buildApp wires the V3-04a ports (V3-04b integration)', () => {
       expect(read.headers['etag']).toBe(`"${createdData.data.revision}"`);
     } finally {
       await app.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(parentRoot, { recursive: true, force: true });
     }
   });
 });

@@ -71,6 +71,7 @@
 
 import { constants as fsConstants, lstat, open, realpath, stat } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { getPrincipal } from '../middleware/auth-hook.js';
 import {
   InvalidWorkspacePathError,
   WorkspaceRootUnavailableError,
@@ -80,10 +81,23 @@ import {
 } from '../lib/paths.js';
 import { buildRevision, ifNoneMatchMatches, quoteETag } from '../lib/revision.js';
 import { ApiError } from '../plugins/envelope.js';
-import type { WorkspaceReaderDeps } from '../services/workspace/read.js';
+import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import { validateMedia, type MediaValidation } from '../services/workspace/write-media.js';
+import type { WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
 
-export type WorkspaceMediaReadRouteDeps = WorkspaceReaderDeps;
+export interface WorkspaceMediaReadRouteDeps {
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // per-workspace directory is derived per request with
+  // workspaceRootFor(parentRoot, identity).
+  workspaceRoot: string | undefined;
+  // Fase 2, S-P0-13 (AD-1112 D2): the session-to-workspace
+  // identity resolver. Absent means every media read answers 503
+  // (fail-closed: no read may fall back to the parent root).
+  resolveIdentity?: WorkspaceIdentityResolver;
+  // Index version lookup, injected by V3-06. Absent means no index
+  // is available and every version is null.
+  resolveVersion?: (path: string) => Promise<number | null>;
+}
 
 const MEDIA_PREFIX = '/api/workspace/media/';
 
@@ -323,6 +337,16 @@ export async function registerWorkspaceMediaReadRoutes(
     url: '/api/workspace/media/*',
     config: { requiresAuth: true },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
+      // Fase 2, S-P0-13 (AD-1112 D2): identity resolves before any
+      // disk access; a null identity answers the generic 404
+      // (AD-08), an unwired resolver answers 503. The revision key
+      // is the workspace UUID.
+      const { identity, root: workspaceRoot } = await resolveWorkspaceRoot(
+        getPrincipal(request),
+        deps.resolveIdentity,
+        deps.workspaceRoot,
+      );
+      const workspaceKey = identity.workspaceId;
       const extracted = extractMediaPath(request);
       if (extracted.kind === 'absent') {
         throw ApiError.notFound();
@@ -339,8 +363,7 @@ export async function registerWorkspaceMediaReadRoutes(
       if (validated.hidden) {
         throw ApiError.notFound();
       }
-      const rootReal = await requireRoot(deps.workspaceRoot);
-      const workspaceKey = deps.workspaceKey ?? rootReal;
+      const rootReal = await requireRoot(workspaceRoot);
       let fsPath: string;
       try {
         fsPath = await assertNoSymlinkComponents(rootReal, validated);

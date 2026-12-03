@@ -35,6 +35,7 @@ import {
   type SessionPrincipal,
 } from '../src/middleware/auth-hook.js';
 import type { WorkspaceIdentityResolver } from '../src/services/workspace/write-ports.js';
+import { TEST_USER_ID, TEST_WORKSPACE_ID } from './helpers/workspace-test-ports.js';
 import { registerErrorHandling } from '../src/plugins/error-handler.js';
 import { ApiError } from '../src/plugins/envelope.js';
 import {
@@ -105,10 +106,12 @@ class FakeRepairs implements ReconcileRepairPort {
   }
 }
 
+// Fase 2, S-P0-13 (AD-1112 D2): the resolver returns a UUID
+// identity; workspaceRootFor validates identity segments.
 const resolveIdentity: WorkspaceIdentityResolver = async () => ({
-  workspaceId: 'workspace-1',
-  userId: 'user-1',
-  actorId: undefined,
+  workspaceId: TEST_WORKSPACE_ID,
+  userId: TEST_USER_ID,
+  actorId: TEST_USER_ID,
 });
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -120,14 +123,17 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 async function makeWorkspace(files: Record<string, string>): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'reconcile-test-'));
-  tempDirs.push(root);
+  const parent = await mkdtemp(join(tmpdir(), 'reconcile-test-'));
+  tempDirs.push(parent);
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): files live under the resolved
+  // identity's directory; the returned path is the parent root.
+  const root = join(parent, TEST_USER_ID, TEST_WORKSPACE_ID);
   for (const [relative, content] of Object.entries(files)) {
     const target = join(root, ...relative.split('/'));
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, content, 'utf8');
   }
-  return root;
+  return parent;
 }
 
 function indexRow(path: string, content: string, overrides: Partial<ReconcileIndexRow> = {}): ReconcileIndexRow {
@@ -320,14 +326,15 @@ describe('scanWorkspaceTree', () => {
       '.hidden.md': 'hidden',
       '.notegen-tmp-123': 'temp',
     });
-    await symlink(join(root, 'a.md'), join(root, 'link.md'));
-    await mkdir(join(root, '.git'), { recursive: true });
-    await writeFile(join(root, '.git', 'config'), 'git', 'utf8');
-    const snapshot = await scanWorkspaceTree(root);
+    const wsRoot = join(root, TEST_USER_ID, TEST_WORKSPACE_ID);
+    await symlink(join(wsRoot, 'a.md'), join(wsRoot, 'link.md'));
+    await mkdir(join(wsRoot, '.git'), { recursive: true });
+    await writeFile(join(wsRoot, '.git', 'config'), 'git', 'utf8');
+    const snapshot = await scanWorkspaceTree(wsRoot);
     expect(snapshot.files.map((file) => file.path)).toEqual(['a.md', 'sub/b.md']);
     expect(snapshot.directories.has('sub')).toBe(true);
     expect(snapshot.directories.has('.git')).toBe(false);
-    const stats = await lstat(join(root, 'link.md'));
+    const stats = await lstat(join(wsRoot, 'link.md'));
     expect(stats.isSymbolicLink()).toBe(true);
   });
 
@@ -585,7 +592,7 @@ describe('POST /api/workspace/reconcile', () => {
     expect(response.statusCode).toBe(202);
     await registry.waitForIdle();
     expect(repairs.calls).toHaveLength(1);
-    expect(repairs.calls[0]?.workspaceId).toBe('workspace-1');
+    expect(repairs.calls[0]?.workspaceId).toBe(TEST_WORKSPACE_ID);
     expect(repairs.calls[0]?.drift.map((entry) => entry.path)).toEqual(['extra.md']);
     const report = registry.lastReport();
     expect(report?.driftFound).toBe(1);
@@ -595,6 +602,7 @@ describe('POST /api/workspace/reconcile', () => {
 
   it('never modifies disk contents', async () => {
     const root = await makeWorkspace({ 'a.md': 'alpha', 'sub/b.md': 'beta' });
+    const wsRoot = join(root, TEST_USER_ID, TEST_WORKSPACE_ID);
     const index = new FakeIndex();
     index.rows = [indexRow('gone.md', 'gone')];
     const { app, registry } = await reconcileApp({ workspaceRoot: root, index });
@@ -606,9 +614,9 @@ describe('POST /api/workspace/reconcile', () => {
     });
     expect(response.statusCode).toBe(202);
     await registry.waitForIdle();
-    expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('alpha');
-    expect(await readFile(join(root, 'sub', 'b.md'), 'utf8')).toBe('beta');
-    expect((await readdir(root)).sort()).toEqual(['a.md', 'sub']);
+    expect(await readFile(join(wsRoot, 'a.md'), 'utf8')).toBe('alpha');
+    expect(await readFile(join(wsRoot, 'sub', 'b.md'), 'utf8')).toBe('beta');
+    expect((await readdir(wsRoot)).sort()).toEqual(['a.md', 'sub']);
     expect(registry.lastReport()?.driftFound).toBe(3);
   });
 
@@ -671,7 +679,7 @@ describe('POST /api/workspace/reconcile', () => {
     expect(body.error.retryable).toBe(true);
   });
 
-  it('fails closed with 503 when identity cannot be resolved', async () => {
+  it('answers the generic 404 when identity cannot be resolved (AD-08)', async () => {
     const root = await makeWorkspace({ 'a.md': 'alpha' });
     const nullResolver: WorkspaceIdentityResolver = async () => null;
     const { app } = await reconcileApp({ workspaceRoot: root, resolver: nullResolver });
@@ -681,10 +689,10 @@ describe('POST /api/workspace/reconcile', () => {
       payload: {},
       headers: AUTHED_HEADERS,
     });
-    expect(response.statusCode).toBe(503);
+    expect(response.statusCode).toBe(404);
     const body = response.json() as ErrorBody;
-    expect(body.error.code).toBe('service_unavailable');
-    expect(body.error.retryable).toBe(true);
+    expect(body.error.code).toBe('not_found');
+    expect(body.error.retryable).toBe(false);
   });
 
   it('answers 401 without a session, 403 for bad origin, and 403 for bad CSRF', async () => {

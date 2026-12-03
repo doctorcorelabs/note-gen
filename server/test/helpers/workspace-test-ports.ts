@@ -65,9 +65,16 @@ function invalidPath(message: string): ApiError {
 // any symlink component. This double mirrors the frozen module
 // exactly so the write tests pin the real contract; the V3-04a
 // adapter replaces it without behavior change.
-export function createTestPathPort(root: string): WorkspacePathPort {
+//
+// Fase 2, S-P0-13 (AD-1112 D1/D2): the port holds no root. The
+// caller supplies the per-workspace directory on every call, so
+// one port serves every identity.
+export function createTestPathPort(): WorkspacePathPort {
   return {
-    async resolveWritePath(input: unknown): Promise<ResolvedWorkspacePath> {
+    async resolveWritePath(input: unknown, root: string): Promise<ResolvedWorkspacePath> {
+      if (root === undefined || root === '') {
+        throw ApiError.serviceUnavailable();
+      }
       if (typeof input !== 'string' || input === '') {
         throw invalidPath('The workspace path is not valid.');
       }
@@ -119,9 +126,11 @@ export function createTestPathPort(root: string): WorkspacePathPort {
 
 // The desain-workspace-api.md section 3.1 formula: sha256 over
 // workspaceKey, NUL, normalized path, NUL, raw content bytes.
-export function createTestRevisionPort(workspaceKey: string): RevisionPort {
+// Fase 2, S-P0-13 (AD-1112): the key is the workspace UUID of the
+// resolved identity, supplied per call.
+export function createTestRevisionPort(): RevisionPort {
   return {
-    compute(normalizedPath: string, content: Buffer): string {
+    compute(normalizedPath: string, content: Buffer, workspaceKey: string): string {
       const digest = createHash('sha256')
         .update(workspaceKey, 'utf8')
         .update('\0', 'utf8')
@@ -194,11 +203,18 @@ export interface TestPortsBundle {
   events: FakeEventPort;
   idempotency: FakeIdempotencyPort;
   resolveIdentity: WorkspaceIdentityResolver;
+  // Fase 2, S-P0-13 (AD-1112 D1/D2): the parent root passed to the
+  // routes, and the resolved identity's directory under it, where
+  // specs seed files. The revision key is the workspace UUID.
+  parentRoot: string;
+  workspaceRoot: string;
+  workspaceId: string;
+  userId: string;
 }
 
 export function createTestPorts(
-  root: string,
-  options: { workspaceId?: string; userId?: string; workspaceKey?: string } = {},
+  parentRoot: string,
+  options: { workspaceId?: string; userId?: string } = {},
 ): TestPortsBundle {
   const index = new FakeIndexPort();
   const events = new FakeEventPort();
@@ -206,8 +222,8 @@ export function createTestPorts(
   const workspaceId = options.workspaceId ?? TEST_WORKSPACE_ID;
   const userId = options.userId ?? TEST_USER_ID;
   const ports: WorkspaceWritePorts = {
-    paths: createTestPathPort(root),
-    revisions: createTestRevisionPort(options.workspaceKey ?? TEST_WORKSPACE_KEY),
+    paths: createTestPathPort(),
+    revisions: createTestRevisionPort(),
     index,
     events,
     idempotency,
@@ -215,5 +231,6 @@ export function createTestPorts(
   const resolveIdentity: WorkspaceIdentityResolver = async (
     _principal: SessionPrincipal,
   ): Promise<WorkspaceIdentity> => ({ workspaceId, userId, actorId: userId });
-  return { ports, index, events, idempotency, resolveIdentity };
+  const workspaceRoot = join(parentRoot, userId, workspaceId);
+  return { ports, index, events, idempotency, resolveIdentity, parentRoot, workspaceRoot, workspaceId, userId };
 }

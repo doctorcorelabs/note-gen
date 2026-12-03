@@ -57,17 +57,31 @@
 // plugins/error-handler.ts). The 405 split landed in W4-FAILCLOSED
 // (finding F2); before it, both cases answered 404.
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { ServerConfig } from '../src/config.js';
+import { createCsrfVerifier } from '../src/middleware/csrf.js';
 import {
+  defaultVerifyOrigin,
   readCsrfTokenHeader,
+  registerAuthHooks,
   type SessionPrincipal,
+  type VerifyCsrfTokenFn,
+  type VerifySessionFn,
 } from '../src/middleware/auth-hook.js';
+import { createSessionVerifier } from '../src/middleware/session.js';
+import { registerErrorHandling } from '../src/plugins/error-handler.js';
+import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
+import { registerWorkspaceMediaReadRoutes } from '../src/routes/workspace-media-read.js';
+import { registerWorkspaceReadRoutes } from '../src/routes/workspace-read.js';
+import { registerWorkspaceWriteRoutes } from '../src/routes/workspace-write.js';
+import type { WorkspaceIdentityResolver } from '../src/services/workspace/write-ports.js';
+import { createRealPortsBundle } from './workspace/real-ports.js';
+import { createTestPorts, TEST_USER_ID, TEST_WORKSPACE_ID, type TestPortsBundle } from './helpers/workspace-test-ports.js';
 import {
   buildTestApp,
   bodyOf,
@@ -144,6 +158,51 @@ function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   };
 }
 
+// Fase 2, S-P0-13 (AD-1112 D2): buildApp file routes now require
+// a database-backed identity resolver, so the file-URL tests run
+// against this combined per-route app (read + write + media-read)
+// with the test doubles and a fake resolver. The non-file tests
+// (envelope, settings, db, stubs, health) stay on buildApp.
+async function buildFileTestApp(
+  parentRoot: string,
+  verifySession: VerifySessionFn,
+  verifyCsrf: VerifyCsrfTokenFn,
+  resolveIdentity?: WorkspaceIdentityResolver,
+  portsOverride?: TestPortsBundle['ports'],
+): Promise<FastifyInstance> {
+  const bundle = createTestPorts(parentRoot);
+  const resolver = resolveIdentity ?? bundle.resolveIdentity;
+  const ports = portsOverride ?? bundle.ports;
+  const app = Fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: (request) => requestIdFromHeaders(request.headers),
+  });
+  registerRequestId(app);
+  registerErrorHandling(app, { version: 'test' });
+  registerAuthHooks(app, {
+    verifySession,
+    verifyCsrf,
+    verifyOrigin: defaultVerifyOrigin,
+    canonicalOrigin: ORIGIN,
+  });
+  await registerWorkspaceReadRoutes(app, {
+    workspaceRoot: parentRoot,
+    resolveIdentity: resolver,
+  });
+  await registerWorkspaceWriteRoutes(app, {
+    ports,
+    workspaceRoot: parentRoot,
+    resolveIdentity: resolver,
+  });
+  await registerWorkspaceMediaReadRoutes(app, {
+    workspaceRoot: parentRoot,
+    resolveIdentity: resolver,
+  });
+  await app.ready();
+  return app;
+}
+
 async function stubVerifierApp(workspaceRoot: string): Promise<FastifyInstance> {
   return buildApp({
     config: testConfig({ workspaceRoot }),
@@ -208,28 +267,37 @@ function multipartBody(boundary: string, parts: Array<{ name: string; filename?:
 
 describe('contract e2e grup 3: stub-verifier app', () => {
   let app: FastifyInstance;
+  let fileApp: FastifyInstance;
   let root: string;
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'contract-g3-'));
-    await writeFile(join(root, 'a.md'), 'hello\n', 'utf8');
-    await writeFile(join(root, 'b.txt'), 'plain\n', 'utf8');
-    await writeFile(join(root, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    await writeFile(join(root, 'bad.md'), Buffer.from([0xff, 0xfe, 0xfd]));
-    await mkdir(join(root, 'sub'));
-    await writeFile(join(root, 'sub', 'c.md'), 'child\n', 'utf8');
-    await writeFile(join(root, '.hidden.md'), 'hidden\n', 'utf8');
+    const wsDir = join(root, TEST_USER_ID, TEST_WORKSPACE_ID);
+    await mkdir(wsDir, { recursive: true });
+    await writeFile(join(wsDir, 'a.md'), 'hello\n', 'utf8');
+    await writeFile(join(wsDir, 'b.txt'), 'plain\n', 'utf8');
+    await writeFile(join(wsDir, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await writeFile(join(wsDir, 'bad.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+    await mkdir(join(wsDir, 'sub'));
+    await writeFile(join(wsDir, 'sub', 'c.md'), 'child\n', 'utf8');
+    await writeFile(join(wsDir, '.hidden.md'), 'hidden\n', 'utf8');
     app = await stubVerifierApp(root);
+    fileApp = await buildFileTestApp(
+      root,
+      async ({ sessionId }) => (sessionId === 'good-session' ? PRINCIPAL : null),
+      async (request) => readCsrfTokenHeader(request) === 'good-csrf',
+    );
   }, 30000);
 
   afterAll(async () => {
     await app.close();
+    await fileApp.close();
     await rm(root, { recursive: true, force: true });
   });
 
   describe('global envelope and auth hook (kontrak 1.2, 1.4, 2)', () => {
     it('answers success with { ok: true, data } and no error field', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
       expect(res.statusCode).toBe(200);
       const body = res.json() as Record<string, unknown>;
       expect(Object.keys(body).sort()).toEqual(['data', 'ok']);
@@ -237,7 +305,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
     });
 
     it('echoes a client X-Request-Id in the header and the error body', async () => {
-      const res = await app.inject({
+      const res = await fileApp.inject({
         method: 'GET',
         url: '/api/workspace/list?path=nope',
         headers: { ...SESSION_HEADERS, 'x-request-id': 'req-g3-echo-1' },
@@ -296,12 +364,12 @@ describe('contract e2e grup 3: stub-verifier app', () => {
     });
 
     it('does not require Origin or CSRF for a session GET', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
       expect(res.statusCode).toBe(200);
     });
 
     it('answers 400 invalid_json for a malformed JSON body', async () => {
-      const res = await app.inject({
+      const res = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/append?path=a.md',
         headers: JSON_HEADERS,
@@ -311,7 +379,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
     });
 
     it('rejects an unknown body field with 400 validation_failed naming the field', async () => {
-      const res = await app.inject({
+      const res = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/append?path=a.md',
         headers: JSON_HEADERS,
@@ -324,7 +392,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
 
   describe('workspace read and write flow (kontrak 3.1)', () => {
     it('creates, reads, and lists a file with consistent revision and headers', async () => {
-      const created = await app.inject({
+      const created = await fileApp.inject({
         method: 'PUT',
         url: '/api/workspace/file?path=flow.md',
         headers: { ...AUTH_HEADERS, 'if-none-match': '*', 'content-type': 'text/plain' },
@@ -339,37 +407,37 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       expect(createdData.modifiedAt.endsWith('Z')).toBe(true);
       expect(created.headers['etag']).toBe(`"${createdData.revision}"`);
 
-      const read = await app.inject({ method: 'GET', url: '/api/workspace/file?path=flow.md', headers: SESSION_HEADERS });
+      const read = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=flow.md', headers: SESSION_HEADERS });
       expect(read.statusCode).toBe(200);
       expect(read.body).toBe('line1\nline2\nline3\n');
       expect(read.headers['etag']).toBe(`"${createdData.revision}"`);
       expect(read.headers['x-revision']).toBe(createdData.revision);
       expect(read.headers['last-modified']).toBeDefined();
 
-      const listed = await app.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
+      const listed = await fileApp.inject({ method: 'GET', url: '/api/workspace/list', headers: SESSION_HEADERS });
       const listData = dataOf<{ entries: Array<{ name: string; path: string }> }>(listed);
       expect(listData.entries.map((entry) => entry.name)).toContain('flow.md');
       expect(listData.entries[0]?.name).toBe('sub');
     });
 
     it('answers 304 for a matching If-None-Match and 200 headers-only for HEAD', async () => {
-      const read = await app.inject({ method: 'GET', url: '/api/workspace/file?path=a.md', headers: SESSION_HEADERS });
+      const read = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=a.md', headers: SESSION_HEADERS });
       const etag = read.headers['etag'] as string;
-      const revalidated = await app.inject({
+      const revalidated = await fileApp.inject({
         method: 'GET',
         url: '/api/workspace/file?path=a.md',
         headers: { ...SESSION_HEADERS, 'if-none-match': etag },
       });
       expect(revalidated.statusCode).toBe(304);
       expect(revalidated.body).toBe('');
-      const head = await app.inject({ method: 'HEAD', url: '/api/workspace/file?path=a.md', headers: SESSION_HEADERS });
+      const head = await fileApp.inject({ method: 'HEAD', url: '/api/workspace/file?path=a.md', headers: SESSION_HEADERS });
       expect(head.statusCode).toBe(200);
       expect(head.body).toBe('');
       expect(head.headers['etag']).toBe(etag);
     });
 
     it('requires a guard on PUT, rejects a stale guard with 412, accepts a fresh guard', async () => {
-      const noGuard = await app.inject({
+      const noGuard = await fileApp.inject({
         method: 'PUT',
         url: '/api/workspace/file?path=a.md',
         headers: { ...AUTH_HEADERS, 'content-type': 'text/plain' },
@@ -377,7 +445,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       });
       expectErrorEnvelope(noGuard, 428, 'precondition_required');
 
-      const stale = await app.inject({
+      const stale = await fileApp.inject({
         method: 'PUT',
         url: '/api/workspace/file?path=a.md',
         headers: { ...AUTH_HEADERS, 'if-match': 'sha256:stale', 'content-type': 'text/plain' },
@@ -386,9 +454,9 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       const conflict = expectErrorEnvelope(stale, 412, 'revision_conflict');
       expect(conflict.retryable).toBe(false);
 
-      const stat = await app.inject({ method: 'GET', url: '/api/workspace/stat?path=a.md', headers: SESSION_HEADERS });
+      const stat = await fileApp.inject({ method: 'GET', url: '/api/workspace/stat?path=a.md', headers: SESSION_HEADERS });
       const revision = (dataOf<{ revision: string }>(stat)).revision;
-      const fresh = await app.inject({
+      const fresh = await fileApp.inject({
         method: 'PUT',
         url: '/api/workspace/file?path=a.md',
         headers: { ...AUTH_HEADERS, 'if-match': revision, 'content-type': 'text/plain' },
@@ -399,7 +467,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
     });
 
     it('appends with a body guard: stale 409, fresh 200, content visible on read', async () => {
-      const stale = await app.inject({
+      const stale = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/append?path=b.txt',
         headers: JSON_HEADERS,
@@ -407,23 +475,23 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       });
       expectErrorEnvelope(stale, 409, 'revision_conflict');
 
-      const stat = await app.inject({ method: 'GET', url: '/api/workspace/stat?path=b.txt', headers: SESSION_HEADERS });
+      const stat = await fileApp.inject({ method: 'GET', url: '/api/workspace/stat?path=b.txt', headers: SESSION_HEADERS });
       const revision = dataOf<{ revision: string }>(stat).revision;
-      const appended = await app.inject({
+      const appended = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/append?path=b.txt',
         headers: JSON_HEADERS,
         payload: { expectedRevision: revision, content: 'more\n' },
       });
       expect(appended.statusCode).toBe(200);
-      const read = await app.inject({ method: 'GET', url: '/api/workspace/file?path=b.txt', headers: SESSION_HEADERS });
+      const read = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=b.txt', headers: SESSION_HEADERS });
       expect(read.body).toBe('plain\nmore\n');
     });
 
     it('patches a line range and rejects an out-of-range patch', async () => {
-      const stat = await app.inject({ method: 'GET', url: '/api/workspace/stat?path=flow.md', headers: SESSION_HEADERS });
+      const stat = await fileApp.inject({ method: 'GET', url: '/api/workspace/stat?path=flow.md', headers: SESSION_HEADERS });
       const revision = dataOf<{ revision: string }>(stat).revision;
-      const outOfRange = await app.inject({
+      const outOfRange = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/patch?path=flow.md',
         headers: JSON_HEADERS,
@@ -431,35 +499,35 @@ describe('contract e2e grup 3: stub-verifier app', () => {
       });
       expectErrorEnvelope(outOfRange, 400, 'invalid_patch_range');
 
-      const patched = await app.inject({
+      const patched = await fileApp.inject({
         method: 'POST',
         url: '/api/workspace/file/patch?path=flow.md',
         headers: JSON_HEADERS,
         payload: { expectedRevision: revision, startLine: 2, endLine: 3, replacement: 'LINE2\n' },
       });
       expect(patched.statusCode).toBe(200);
-      const read = await app.inject({ method: 'GET', url: '/api/workspace/file?path=flow.md', headers: SESSION_HEADERS });
+      const read = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=flow.md', headers: SESSION_HEADERS });
       expect(read.body).toBe('line1\nLINE2\nline3\n');
     });
 
     it('answers 415 for a non-text file and 422 for invalid UTF-8 on GET', async () => {
-      const binary = await app.inject({ method: 'GET', url: '/api/workspace/file?path=pic.png', headers: SESSION_HEADERS });
+      const binary = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=pic.png', headers: SESSION_HEADERS });
       expectErrorEnvelope(binary, 415, 'not_text_file');
-      const badUtf8 = await app.inject({ method: 'GET', url: '/api/workspace/file?path=bad.md', headers: SESSION_HEADERS });
+      const badUtf8 = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=bad.md', headers: SESSION_HEADERS });
       expectErrorEnvelope(badUtf8, 422, 'invalid_text_encoding');
     });
 
     it('answers 404 for GET file over a folder and 400 invalid_path for traversal', async () => {
-      const folder = await app.inject({ method: 'GET', url: '/api/workspace/file?path=sub', headers: SESSION_HEADERS });
+      const folder = await fileApp.inject({ method: 'GET', url: '/api/workspace/file?path=sub', headers: SESSION_HEADERS });
       expectErrorEnvelope(folder, 404, 'not_found');
-      const traversal = await app.inject({ method: 'GET', url: '/api/workspace/list?path=%2E%2E%2Fetc', headers: SESSION_HEADERS });
+      const traversal = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?path=%2E%2E%2Fetc', headers: SESSION_HEADERS });
       expectErrorEnvelope(traversal, 400, 'invalid_path');
     });
 
     it('answers 404 for missing media and requires a guard on media PUT', async () => {
-      const missing = await app.inject({ method: 'GET', url: '/api/workspace/media/nope.png', headers: SESSION_HEADERS });
+      const missing = await fileApp.inject({ method: 'GET', url: '/api/workspace/media/nope.png', headers: SESSION_HEADERS });
       expectErrorEnvelope(missing, 404, 'not_found');
-      const noGuard = await app.inject({
+      const noGuard = await fileApp.inject({
         method: 'PUT',
         url: '/api/workspace/media?path=pic2.png',
         headers: { ...AUTH_HEADERS, 'content-type': 'image/png' },
@@ -471,31 +539,31 @@ describe('contract e2e grup 3: stub-verifier app', () => {
 
   describe('G8-D2: list and scan over a file (kontrak 3.1, 6.2)', () => {
     it('answers 400 not_a_directory for list over an existing file', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/list?path=a.md', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?path=a.md', headers: SESSION_HEADERS });
       expectErrorEnvelope(res, 400, 'not_a_directory');
     });
 
     it('answers 404 not_found for list over a missing folder', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/list?path=ghost', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?path=ghost', headers: SESSION_HEADERS });
       expectErrorEnvelope(res, 404, 'not_found');
     });
 
     it('answers 404 not_found for list over a hidden path, without distinguishing it', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/list?path=.hidden.md', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?path=.hidden.md', headers: SESSION_HEADERS });
       expectErrorEnvelope(res, 404, 'not_found');
     });
 
     it('answers 404 not_found for scan over an existing file', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/workspace/scan?folder=a.md', headers: SESSION_HEADERS });
+      const res = await fileApp.inject({ method: 'GET', url: '/api/workspace/scan?folder=a.md', headers: SESSION_HEADERS });
       expectErrorEnvelope(res, 404, 'not_found');
     });
 
     it('answers 400 for an invalid cursor and an invalid limit, and clamps an over-max limit', async () => {
-      const badCursor = await app.inject({ method: 'GET', url: '/api/workspace/list?cursor=!!!', headers: SESSION_HEADERS });
+      const badCursor = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?cursor=!!!', headers: SESSION_HEADERS });
       expectErrorEnvelope(badCursor, 400, 'invalid_cursor');
-      const badLimit = await app.inject({ method: 'GET', url: '/api/workspace/list?limit=0', headers: SESSION_HEADERS });
+      const badLimit = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?limit=0', headers: SESSION_HEADERS });
       expectErrorEnvelope(badLimit, 400, 'invalid_limit');
-      const clamped = await app.inject({ method: 'GET', url: '/api/workspace/list?limit=999999', headers: SESSION_HEADERS });
+      const clamped = await fileApp.inject({ method: 'GET', url: '/api/workspace/list?limit=999999', headers: SESSION_HEADERS });
       expect(clamped.statusCode).toBe(200);
       expect(dataOf<{ hasMore: boolean }>(clamped).hasMore).toBe(false);
     });
@@ -667,6 +735,7 @@ describe('contract e2e grup 3: stub-verifier app', () => {
 
 describe('contract e2e grup 3: real auth flow', () => {
   let app: FastifyInstance;
+  let fileApp: FastifyInstance | undefined;
   let fixture: TestAuth;
   let root: string;
 
@@ -678,6 +747,9 @@ describe('contract e2e grup 3: real auth flow', () => {
 
   afterAll(async () => {
     await app.close();
+    if (fileApp !== undefined) {
+      await fileApp.close();
+    }
     await rm(root, { recursive: true, force: true });
   });
 
@@ -699,6 +771,7 @@ describe('contract e2e grup 3: real auth flow', () => {
     expect(setup.statusCode).toBe(201);
     expect(setup.headers['set-cookie']).toBeUndefined();
     expect(typeof bodyOf(setup).data?.['workspaceId']).toBe('string');
+    const setupWorkspaceId = bodyOf(setup).data?.['workspaceId'] as string;
 
     const setupAgain = await app.inject({
       method: 'POST',
@@ -736,20 +809,39 @@ describe('contract e2e grup 3: real auth flow', () => {
     expect(cookie).toBeDefined();
     const authed = sessionHeaders(cookie as string, loginData.csrfToken);
 
+    // Fase 2, S-P0-13 (AD-1112 D2): the file routes resolve the
+    // identity per request, so the post-login file flow runs on a
+    // per-route file app whose resolver binds the logged-in
+    // principal to the workspace created by setup, with the real
+    // ports so the PUT revision and the GET ETag agree.
+    const realPorts = createRealPortsBundle(root);
+    fileApp = await buildFileTestApp(
+      root,
+      createSessionVerifier(fixture.auth),
+      createCsrfVerifier(fixture.auth),
+      async (principal) => ({
+        workspaceId: setupWorkspaceId,
+        userId: principal.userId,
+        actorId: principal.userId,
+      }),
+      realPorts.ports,
+    );
+
     const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: cookie as string } });
     expect(me.statusCode).toBe(200);
     const csrf = await app.inject({ method: 'GET', url: '/api/auth/csrf', headers: { cookie: cookie as string } });
     expect(csrf.statusCode).toBe(200);
     expect(csrf.headers['cache-control']).toBe('no-store');
 
-    const created = await app.inject({
+    expect(fileApp).toBeDefined();
+    const created = await (fileApp as FastifyInstance).inject({
       method: 'PUT',
       url: '/api/workspace/file?path=auth-flow.md',
       headers: { ...authed, 'if-none-match': '*', 'content-type': 'text/plain' },
       payload: 'written after login\n',
     });
     expect(created.statusCode).toBe(201);
-    const read = await app.inject({ method: 'GET', url: '/api/workspace/file?path=auth-flow.md', headers: { cookie: cookie as string } });
+    const read = await (fileApp as FastifyInstance).inject({ method: 'GET', url: '/api/workspace/file?path=auth-flow.md', headers: { cookie: cookie as string } });
     expect(read.statusCode).toBe(200);
     expect(read.body).toBe('written after login\n');
 

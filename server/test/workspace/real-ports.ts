@@ -29,6 +29,7 @@
 // components answer 400 symlink_not_allowed for writes; an
 // unresolvable workspace root answers 503 service_unavailable.
 
+import { join } from 'node:path';
 import type { SessionPrincipal } from '../../src/middleware/auth-hook.js';
 import {
   assertNoSymlinkComponents,
@@ -60,11 +61,17 @@ import {
 // port in these tests. Conformance specs recompute revisions
 // independently with this key and node:crypto, never by calling
 // buildRevision, so a wrong formula cannot hide behind itself.
+//
+// Fase 2, S-P0-13 (AD-1112): the revision key is now the
+// workspace UUID of the resolved identity, supplied per call.
+// REAL_WORKSPACE_KEY stays exported for specs that pass an
+// explicit key to a port-level helper; route-level expectations
+// use TEST_WORKSPACE_ID.
 export const REAL_WORKSPACE_KEY = 'test-workspace-key';
 
-export function createRealPathPort(root: string): WorkspacePathPort {
+export function createRealPathPort(): WorkspacePathPort {
   return {
-    async resolveWritePath(input: unknown): Promise<ResolvedWorkspacePath> {
+    async resolveWritePath(input: unknown, root: string): Promise<ResolvedWorkspacePath> {
       let validated;
       try {
         validated = validateWorkspacePath(input);
@@ -93,17 +100,17 @@ export function createRealPathPort(root: string): WorkspacePathPort {
   };
 }
 
-export function createRealRevisionPort(workspaceKey: string): RevisionPort {
+export function createRealRevisionPort(): RevisionPort {
   return {
-    compute(normalizedPath: string, content: Buffer): string {
+    compute(normalizedPath: string, content: Buffer, workspaceKey: string): string {
       return buildRevision(workspaceKey, normalizedPath, content);
     },
   };
 }
 
 export function createRealPortsBundle(
-  root: string,
-  options: { workspaceId?: string; userId?: string; workspaceKey?: string } = {},
+  parentRoot: string,
+  options: { workspaceId?: string; userId?: string } = {},
 ): TestPortsBundle {
   const index = new FakeIndexPort();
   const events = new FakeEventPort();
@@ -111,8 +118,8 @@ export function createRealPortsBundle(
   const workspaceId = options.workspaceId ?? TEST_WORKSPACE_ID;
   const userId = options.userId ?? TEST_USER_ID;
   const ports: WorkspaceWritePorts = {
-    paths: createRealPathPort(root),
-    revisions: createRealRevisionPort(options.workspaceKey ?? REAL_WORKSPACE_KEY),
+    paths: createRealPathPort(),
+    revisions: createRealRevisionPort(),
     index,
     events,
     idempotency,
@@ -120,5 +127,6 @@ export function createRealPortsBundle(
   const resolveIdentity: WorkspaceIdentityResolver = async (
     _principal: SessionPrincipal,
   ): Promise<WorkspaceIdentity> => ({ workspaceId, userId, actorId: userId });
-  return { ports, index, events, idempotency, resolveIdentity };
+  const workspaceRoot = join(parentRoot, userId, workspaceId);
+  return { ports, index, events, idempotency, resolveIdentity, parentRoot, workspaceRoot, workspaceId, userId };
 }

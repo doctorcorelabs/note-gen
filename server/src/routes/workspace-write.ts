@@ -60,6 +60,11 @@ import { CoalescingEventSink, WriteQueue } from '../services/workspace/write-que
 
 export interface WorkspaceWriteRouteDeps {
   ports?: WorkspaceWritePorts;
+  // Fase 2, S-P0-13 (AD-1112 D1): the PARENT workspace root. The
+  // service derives the per-workspace directory per request with
+  // workspaceRootFor(parentRoot, identity); it never operates on
+  // the parent itself.
+  workspaceRoot: string | undefined;
   resolveIdentity?: WorkspaceIdentityResolver;
   queueOptions?: WriteQueueOptions;
   sinkOptions?: CoalescingSinkOptions;
@@ -298,6 +303,7 @@ export async function registerWorkspaceWriteRoutes(
       ? null
       : new WorkspaceWriteService({
           ports: deps.ports,
+          workspaceRoot: deps.workspaceRoot,
           resolveIdentity: deps.resolveIdentity,
           queue: new WriteQueue(deps.queueOptions),
           eventSink: new CoalescingEventSink(deps.ports.events, deps.sinkOptions),

@@ -31,6 +31,8 @@ import {
 import { registerErrorHandling } from '../src/plugins/error-handler.js';
 import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
 import { registerWorkspaceMkdirRoutes } from '../src/routes/workspace-mkdir.js';
+import type { WorkspaceIdentityResolver } from '../src/services/workspace/write-ports.js';
+import { TEST_USER_ID, TEST_WORKSPACE_ID } from './helpers/workspace-test-ports.js';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
 const TEST_PRINCIPAL: SessionPrincipal = {
@@ -47,7 +49,18 @@ const AUTH_HEADERS = {
 
 const JSON_HEADERS = { ...AUTH_HEADERS, 'content-type': 'application/json' } as const;
 
-async function buildMkdirTestApp(workspaceRoot: string | undefined): Promise<FastifyInstance> {
+// Fase 2, S-P0-13 (AD-1112 D2): the mkdir route resolves the
+// identity first and works inside that identity's directory.
+const resolveIdentity: WorkspaceIdentityResolver = async () => ({
+  workspaceId: TEST_WORKSPACE_ID,
+  userId: TEST_USER_ID,
+  actorId: TEST_USER_ID,
+});
+
+async function buildMkdirTestApp(
+  workspaceRoot: string | undefined,
+  resolver: WorkspaceIdentityResolver | undefined = resolveIdentity,
+): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
@@ -61,7 +74,7 @@ async function buildMkdirTestApp(workspaceRoot: string | undefined): Promise<Fas
     verifyOrigin: defaultVerifyOrigin,
     canonicalOrigin: TEST_ORIGIN,
   });
-  await registerWorkspaceMkdirRoutes(app, { workspaceRoot });
+  await registerWorkspaceMkdirRoutes(app, { workspaceRoot, resolveIdentity: resolver });
   await app.ready();
   return app;
 }
@@ -120,10 +133,16 @@ function expectFolderEntry(data: MkdirData, path: string, name: string): void {
 
 describe('POST /api/workspace/mkdir', () => {
   let dir: string;
+  let wsDir: string;
   let app: FastifyInstance;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'v3b-05a-mkdir-'));
+    wsDir = join(dir, TEST_USER_ID, TEST_WORKSPACE_ID);
+    // Fase 2, S-P0-13: tests seed files under the identity
+    // directory directly, so it is created here (the route would
+    // create it lazily on the first request instead).
+    await mkdir(wsDir, { recursive: true });
     app = await buildMkdirTestApp(dir);
   });
 
@@ -143,11 +162,11 @@ describe('POST /api/workspace/mkdir', () => {
     const data = dataOf(res);
     expect(data.created).toBe(true);
     expectFolderEntry(data, 'notes', 'notes');
-    expect((await stat(join(dir, 'notes'))).isDirectory()).toBe(true);
+    expect((await stat(join(wsDir, 'notes'))).isDirectory()).toBe(true);
   });
 
   it('answers 200 with created false for a folder that already exists', async () => {
-    await mkdir(join(dir, 'existing'), { recursive: true });
+    await mkdir(join(wsDir, 'existing'), { recursive: true });
     const res = await app.inject({
       method: 'POST',
       url: '/api/workspace/mkdir',
@@ -171,9 +190,9 @@ describe('POST /api/workspace/mkdir', () => {
     const data = dataOf(res);
     expect(data.created).toBe(true);
     expectFolderEntry(data, 'a/b/c', 'c');
-    expect((await stat(join(dir, 'a'))).isDirectory()).toBe(true);
-    expect((await stat(join(dir, 'a', 'b'))).isDirectory()).toBe(true);
-    expect((await stat(join(dir, 'a', 'b', 'c'))).isDirectory()).toBe(true);
+    expect((await stat(join(wsDir, 'a'))).isDirectory()).toBe(true);
+    expect((await stat(join(wsDir, 'a', 'b'))).isDirectory()).toBe(true);
+    expect((await stat(join(wsDir, 'a', 'b', 'c'))).isDirectory()).toBe(true);
   });
 
   it('is idempotent: a repeat answers 200 and leaves the folder in place', async () => {
@@ -195,11 +214,11 @@ describe('POST /api/workspace/mkdir', () => {
     const data = dataOf(second);
     expect(data.created).toBe(false);
     expectFolderEntry(data, 'repeat/me', 'me');
-    expect((await stat(join(dir, 'repeat', 'me'))).isDirectory()).toBe(true);
+    expect((await stat(join(wsDir, 'repeat', 'me'))).isDirectory()).toBe(true);
   });
 
   it('answers 409 already_exists when the path is a file', async () => {
-    await writeFile(join(dir, 'file.md'), 'content');
+    await writeFile(join(wsDir, 'file.md'), 'content');
     const res = await app.inject({
       method: 'POST',
       url: '/api/workspace/mkdir',
@@ -207,11 +226,11 @@ describe('POST /api/workspace/mkdir', () => {
       payload: JSON.stringify({ path: 'file.md' }),
     });
     expectError(res, 409, 'already_exists');
-    expect((await lstat(join(dir, 'file.md'))).isFile()).toBe(true);
+    expect((await lstat(join(wsDir, 'file.md'))).isFile()).toBe(true);
   });
 
   it('answers 409 already_exists when a file blocks the path', async () => {
-    await writeFile(join(dir, 'blocker.md'), 'content');
+    await writeFile(join(wsDir, 'blocker.md'), 'content');
     const res = await app.inject({
       method: 'POST',
       url: '/api/workspace/mkdir',
@@ -242,13 +261,13 @@ describe('POST /api/workspace/mkdir', () => {
       payload: JSON.stringify({ path: '../escape-v3b05a-nope' }),
     });
     expectError(res, 400, 'invalid_path');
-    await expect(stat(join(dir, '..', 'escape-v3b05a-nope'))).rejects.toThrow();
+    await expect(stat(join(wsDir, '..', 'escape-v3b05a-nope'))).rejects.toThrow();
   });
 
   it('answers 400 symlink_not_allowed when the target is a symlink', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'v3b-05a-outside-'));
     try {
-      await symlink(outside, join(dir, 'link'));
+      await symlink(outside, join(wsDir, 'link'));
       const res = await app.inject({
         method: 'POST',
         url: '/api/workspace/mkdir',
@@ -256,7 +275,7 @@ describe('POST /api/workspace/mkdir', () => {
         payload: JSON.stringify({ path: 'link' }),
       });
       expectError(res, 400, 'symlink_not_allowed');
-      expect((await lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true);
+      expect((await lstat(join(wsDir, 'link'))).isSymbolicLink()).toBe(true);
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
@@ -265,7 +284,7 @@ describe('POST /api/workspace/mkdir', () => {
   it('answers 400 symlink_not_allowed when a symlink blocks the path', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'v3b-05a-outside-'));
     try {
-      await symlink(outside, join(dir, 'link'));
+      await symlink(outside, join(wsDir, 'link'));
       const res = await app.inject({
         method: 'POST',
         url: '/api/workspace/mkdir',
@@ -300,7 +319,7 @@ describe('POST /api/workspace/mkdir', () => {
       payload: JSON.stringify({ path: 'nope' }),
     });
     expectError(res, 401, 'unauthenticated');
-    await expect(stat(join(dir, 'nope'))).rejects.toThrow();
+    await expect(stat(join(wsDir, 'nope'))).rejects.toThrow();
   });
 
   it('answers 401 unauthenticated for an unknown session', async () => {
@@ -321,7 +340,7 @@ describe('POST /api/workspace/mkdir', () => {
       payload: JSON.stringify({ path: 'nope' }),
     });
     expectError(res, 403, 'csrf_invalid');
-    await expect(stat(join(dir, 'nope'))).rejects.toThrow();
+    await expect(stat(join(wsDir, 'nope'))).rejects.toThrow();
   });
 
   it('answers 403 csrf_invalid for a wrong CSRF token', async () => {
@@ -431,7 +450,7 @@ describe('POST /api/workspace/mkdir', () => {
   });
 
   it('answers 503 service_unavailable when the workspace root directory does not exist', async () => {
-    const missingRoot = join(dir, 'missing-root-v3b05a');
+    const missingRoot = join(wsDir, 'missing-root-v3b05a');
     const missingRootApp = await buildMkdirTestApp(missingRoot);
     try {
       const res = await missingRootApp.inject({

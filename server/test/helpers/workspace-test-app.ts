@@ -60,6 +60,9 @@ export async function buildWriteTestApp(
   });
   await registerWorkspaceWriteRoutes(app, {
     ports: bundle.ports,
+    // Fase 2, S-P0-13 (AD-1112 D1): the PARENT root; the service
+    // derives the per-workspace directory per request.
+    workspaceRoot: bundle.parentRoot,
     resolveIdentity: bundle.resolveIdentity,
     ...overrides,
   });

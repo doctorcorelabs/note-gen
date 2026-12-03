@@ -68,6 +68,7 @@ import {
   requireJsonObject,
 } from '../services/workspace/write-guards.js';
 import type { WorkspaceIdentityResolver } from '../services/workspace/write-ports.js';
+import { resolveWorkspaceRoot } from '../services/workspace/roots.js';
 import {
   ReconcileJobRegistry,
   createReconcileJobId,
@@ -137,17 +138,20 @@ export async function registerWorkspaceReconcileRoutes(
         throw ApiError.serviceUnavailable();
       }
       const index = deps.index;
-      const workspaceRoot = deps.workspaceRoot;
       const resolveIdentity = deps.resolveIdentity;
       const options = parseReconcileBody(request.body);
       const principal = getPrincipal(request);
       if (principal === undefined) {
         throw ApiError.serviceUnavailable();
       }
-      const identity = await resolveIdentity(principal);
-      if (identity === null) {
-        throw ApiError.serviceUnavailable();
-      }
+      // Fase 2, S-P0-13 (AD-1112 D2): a null identity answers the
+      // generic 404 (AD-08), not 503. The scan runs inside the
+      // resolved identity's directory.
+      const { identity, root: workspaceRoot } = await resolveWorkspaceRoot(
+        principal,
+        resolveIdentity,
+        deps.workspaceRoot,
+      );
       const startedAt = new Date();
       const jobId = createReconcileJobId();
       const claimed = registry.tryStart(jobId, options.full, options.dryRun, startedAt);
