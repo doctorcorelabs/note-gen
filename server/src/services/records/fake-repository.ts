@@ -495,6 +495,12 @@ export function createFakeRecordsRepository(workspaceId: string): FakeRecordsRep
       return all.map((stored) => toTagRow(stored));
     },
 
+    async getTag(requestedWorkspace: string, tagId: number): Promise<TagRow | null> {
+      checkWorkspace(requestedWorkspace);
+      const stored = tagsStore.get(tagId);
+      return stored === undefined ? null : toTagRow(stored);
+    },
+
     async createTag(requestedWorkspace: string, name: string): Promise<TagRow> {
       checkWorkspace(requestedWorkspace);
       for (const stored of tagsStore.values()) {

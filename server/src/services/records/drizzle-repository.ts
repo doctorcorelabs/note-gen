@@ -30,6 +30,7 @@ import {
   activityEvents,
   markTags,
   marks,
+  notes,
   tags,
   type Database,
 } from '../../db/index.js';
@@ -73,9 +74,9 @@ function tagLocked(): ApiError {
   return new ApiError(409, 'tag_locked', 'A locked tag cannot be renamed, unpinned, or deleted.');
 }
 
-function tagInUse(recordCount: number): ApiError {
+function tagInUse(recordCount: number, noteCount = 0): ApiError {
   return new ApiError(409, 'tag_in_use', 'The tag is still in use by records.', {
-    details: { recordCount },
+    details: { recordCount, noteCount },
   });
 }
 
@@ -329,6 +330,7 @@ async function countDirectMembership(
     eq(markTags.workspaceId, workspaceId),
     eq(markTags.tagId, tagId),
     eq(marks.id, markTags.markId),
+    eq(marks.workspaceId, workspaceId),
   ];
   if (activeOnly) {
     conditions.push(isNull(marks.deletedAt));
@@ -339,6 +341,42 @@ async function countDirectMembership(
     .innerJoin(marks, eq(marks.id, markTags.markId))
     .where(and(...conditions));
   return Number(rows[0]?.count ?? 0);
+}
+
+interface TagUsage {
+  recordIds: number[];
+  noteCount: number;
+}
+
+async function countTagUsage(
+  tx: DbTransaction,
+  workspaceId: string,
+  tagId: number,
+): Promise<TagUsage> {
+  // DA-08-03: in-use for a delete is the union of direct membership,
+  // primary-tag references, and notes references. Counting membership
+  // alone let a tag used only by notes, or only as a primary, reach
+  // the DELETE and fail with a 500 foreign-key violation instead of
+  // 409 tag_in_use. The primary invariant (every primary is also a
+  // mark_tags row) makes the two record sets equal in healthy data;
+  // the union keeps the reassignment right even for a row that
+  // violates it. This mirrors the kind handler in tags-delete.ts.
+  const memberships = await tx
+    .select({ markId: markTags.markId })
+    .from(markTags)
+    .where(and(eq(markTags.workspaceId, workspaceId), eq(markTags.tagId, tagId)));
+  const primaries = await tx
+    .select({ id: marks.id })
+    .from(marks)
+    .where(and(eq(marks.workspaceId, workspaceId), eq(marks.tagId, tagId)));
+  const noteRows = await tx
+    .select({ id: notes.id })
+    .from(notes)
+    .where(and(eq(notes.workspaceId, workspaceId), eq(notes.tagId, tagId)));
+  const recordIds = [
+    ...new Set([...memberships.map((row) => row.markId), ...primaries.map((row) => row.id)]),
+  ];
+  return { recordIds, noteCount: noteRows.length };
 }
 
 function parseTodoTitle(content: string): string | null {
@@ -759,10 +797,40 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
         })
         .from(markTags)
         .innerJoin(marks, eq(marks.id, markTags.markId))
-        .where(and(eq(markTags.workspaceId, workspaceId), isNull(marks.deletedAt)))
+        .where(
+          and(
+            eq(markTags.workspaceId, workspaceId),
+            eq(marks.workspaceId, workspaceId),
+            isNull(marks.deletedAt),
+          ),
+        )
         .groupBy(markTags.tagId);
       const countByTag = new Map(counts.map((row) => [row.tagId, Number(row.count)]));
       return tagRows.map((row) => toTagRow(row, countByTag.get(row.id) ?? 0));
+    },
+
+    async getTag(workspaceId: string, tagId: number): Promise<TagRow | null> {
+      const tagRows = await db
+        .select()
+        .from(tags)
+        .where(and(eq(tags.workspaceId, workspaceId), eq(tags.id, tagId)))
+        .limit(1);
+      const row = tagRows[0];
+      if (row === undefined) {
+        return null;
+      }
+      const counts = await db
+        .select({
+          tagId: markTags.tagId,
+          count: sql<number>`count(distinct ${markTags.markId})`,
+        })
+        .from(markTags)
+        .innerJoin(marks, eq(marks.id, markTags.markId))
+        .where(
+          and(eq(markTags.workspaceId, workspaceId), eq(markTags.tagId, tagId), isNull(marks.deletedAt)),
+        )
+        .groupBy(markTags.tagId);
+      return toTagRow(row, Number(counts[0]?.count ?? 0));
     },
 
     async createTag(workspaceId: string, name: string): Promise<TagRow> {
@@ -878,9 +946,11 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
         if (target.isLocked) {
           throw tagLocked();
         }
-        const inUse = await countDirectMembership(tx, workspaceId, tagId, false);
-        if (inUse > 0 && reassignTo === undefined) {
-          throw tagInUse(inUse);
+        const usage = await countTagUsage(tx, workspaceId, tagId);
+        if (reassignTo === undefined) {
+          if (usage.recordIds.length > 0 || usage.noteCount > 0) {
+            throw tagInUse(usage.recordIds.length, usage.noteCount);
+          }
         }
         if (reassignTo !== undefined) {
           if (reassignTo === tagId) {
@@ -896,26 +966,34 @@ export function createDrizzleRecordsRepository(db: Database): RecordsRepository 
           if (replacement[0] === undefined) {
             throw tagNotFound(reassignTo);
           }
+          // DA-08-03: the moved marks keep their revision trail, like
+          // the kind handler does; the old code left tagUpdatedAt and
+          // updatedAt untouched.
+          const now = new Date();
           await tx
             .update(marks)
-            .set({ tagId: reassignTo })
+            .set({ tagId: reassignTo, tagUpdatedAt: now, updatedAt: now })
             .where(and(eq(marks.workspaceId, workspaceId), eq(marks.tagId, tagId)));
-          // Move memberships one row at a time so a record
-          // already in the target tag keeps exactly one row
-          // (the primary key is markId + tagId).
-          const memberships = await tx
-            .select({ markId: markTags.markId })
-            .from(markTags)
-            .where(and(eq(markTags.workspaceId, workspaceId), eq(markTags.tagId, tagId)));
-          for (const membership of memberships) {
-            await tx
-              .insert(markTags)
-              .values({ markId: membership.markId, tagId: reassignTo, workspaceId })
-              .onConflictDoNothing();
-          }
           await tx
             .delete(markTags)
             .where(and(eq(markTags.workspaceId, workspaceId), eq(markTags.tagId, tagId)));
+          // Bulk insert with ON CONFLICT DO NOTHING so a record already
+          // in the target tag keeps exactly one row (the primary key is
+          // markId + tagId).
+          if (usage.recordIds.length > 0) {
+            await tx
+              .insert(markTags)
+              .values(
+                usage.recordIds.map((markId) => ({ markId, tagId: reassignTo, workspaceId })),
+              )
+              .onConflictDoNothing();
+          }
+          // DA-08-03: notes follow the tag, or the RESTRICT foreign key
+          // on notes.tag_id turns the tag DELETE into a 500.
+          await tx
+            .update(notes)
+            .set({ tagId: reassignTo })
+            .where(and(eq(notes.workspaceId, workspaceId), eq(notes.tagId, tagId)));
         }
         await tx
           .delete(tags)

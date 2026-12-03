@@ -29,6 +29,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../src/plugins/envelope.js';
 import {
+  activityEvents,
+  chatMessages,
+  conversations,
   createDb,
   marks,
   markTags,
@@ -44,6 +47,7 @@ import * as tagsCreate from '../src/services/db/tags-create.js';
 import * as tagsDelete from '../src/services/db/tags-delete.js';
 import * as tagsRename from '../src/services/db/tags-rename.js';
 import * as tagsReorder from '../src/services/db/tags-reorder.js';
+import { createDrizzleRecordsRepository } from '../src/services/records/drizzle-repository.js';
 
 type Ctx = {
   tx: Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -337,6 +341,40 @@ dbDescribe('tags write handlers against Postgres', () => {
     return rows[0];
   }
 
+  // DA-08-24: chat messages and activity events reference tags
+  // through SET NULL foreign keys; they count as use and move
+  // with reassignTo instead of being detached silently.
+  async function makeChatMessage(ws: string, tagId: number): Promise<number> {
+    const convRows = await db
+      .insert(conversations)
+      .values({ workspaceId: ws, title: 'tagswrite' })
+      .returning({ id: conversations.id });
+    const conversationId = convRows[0]?.id as number;
+    const rows = await db
+      .insert(chatMessages)
+      .values({ workspaceId: ws, conversationId, tagId, role: 'user', type: 'text', content: 'hi' })
+      .returning({ id: chatMessages.id });
+    return rows[0]?.id as number;
+  }
+
+  async function readChatMessage(id: number) {
+    const rows = await db.select().from(chatMessages).where(eq(chatMessages.id, id)).limit(1);
+    return rows[0];
+  }
+
+  async function makeActivityEvent(ws: string, tagId: number): Promise<number> {
+    const rows = await db
+      .insert(activityEvents)
+      .values({ workspaceId: ws, tagId, source: 'tagswrite', title: 'tagged' })
+      .returning({ id: activityEvents.id });
+    return rows[0]?.id as number;
+  }
+
+  async function readActivityEvent(id: number) {
+    const rows = await db.select().from(activityEvents).where(eq(activityEvents.id, id)).limit(1);
+    return rows[0];
+  }
+
   it('create: inserts a new tag with defaults and reports affected 1', async () => {
     const ws = await freshWorkspace();
     const result = await run(tagsCreate, { kind: 'tags.create', name: 'Work' }, ws);
@@ -622,7 +660,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 2 });
+    expect(error.details).toEqual({ recordCount: 2, noteCount: 0, messageCount: 0, activityCount: 0 });
     expect((await listTags(ws)).map((row) => row.name).sort()).toEqual(['A', 'B']);
     expect((await readMark(first))?.tagId).toBe(id);
     expect((await readMark(first))?.deletedAt).toBeNull();
@@ -639,7 +677,7 @@ dbDescribe('tags write handlers against Postgres', () => {
       409,
       'tag_in_use',
     );
-    expect(error.details).toEqual({ recordCount: 1 });
+    expect(error.details).toEqual({ recordCount: 1, noteCount: 0, messageCount: 0, activityCount: 0 });
     expect((await listTags(ws)).length).toBe(1);
   });
 
@@ -690,6 +728,40 @@ dbDescribe('tags write handlers against Postgres', () => {
     const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
     expect(result).toEqual({ affected: 1, id });
     expect((await readNote(note))?.tagId).toBe(target);
+    expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+  });
+
+  it('delete: chat messages referencing the tag count as use and move with reassignTo', async () => {
+    const ws = await freshWorkspace();
+    const id = await makeTag(ws, 'A');
+    const target = await makeTag(ws, 'B');
+    const message = await makeChatMessage(ws, id);
+    const error = await expectHandleError(
+      run(tagsDelete, { kind: 'tags.delete', id }, ws),
+      409,
+      'tag_in_use',
+    );
+    expect(error.details).toEqual({ recordCount: 0, noteCount: 0, messageCount: 1, activityCount: 0 });
+    const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
+    expect(result).toEqual({ affected: 1, id });
+    expect((await readChatMessage(message))?.tagId).toBe(target);
+    expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+  });
+
+  it('delete: activity events referencing the tag count as use and move with reassignTo', async () => {
+    const ws = await freshWorkspace();
+    const id = await makeTag(ws, 'A');
+    const target = await makeTag(ws, 'B');
+    const event = await makeActivityEvent(ws, id);
+    const error = await expectHandleError(
+      run(tagsDelete, { kind: 'tags.delete', id }, ws),
+      409,
+      'tag_in_use',
+    );
+    expect(error.details).toEqual({ recordCount: 0, noteCount: 0, messageCount: 0, activityCount: 1 });
+    const result = await run(tagsDelete, { kind: 'tags.delete', id, reassignTo: target }, ws);
+    expect(result).toEqual({ affected: 1, id });
+    expect((await readActivityEvent(event))?.tagId).toBe(target);
     expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
   });
 
@@ -803,5 +875,63 @@ dbDescribe('tags write handlers against Postgres', () => {
       'validation_failed',
     );
     expect((await listTags(ws))[0]?.sortOrder).toBe(0);
+  });
+
+  // DA-08-03: the REST repository deleteTag (drizzle-repository.ts)
+  // used to count direct membership only, so a tag used only by
+  // notes, or only as a primary, reached the DELETE and failed with
+  // a 500 foreign-key violation instead of 409 tag_in_use, and a
+  // reassign left notes behind and moved marks without refreshing
+  // tagUpdatedAt. These tests cover the repository directly; the
+  // kind-handler tests above cover tags-delete.ts.
+  describe('REST deleteTag', () => {
+    it('a tag used only by notes answers 409 tag_in_use with noteCount', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      await makeNote(ws, id);
+      const repository = createDrizzleRecordsRepository(db);
+      const error = await expectHandleError(
+        repository.deleteTag(ws, id, undefined),
+        409,
+        'tag_in_use',
+      );
+      expect(error.details).toEqual({ recordCount: 0, noteCount: 1 });
+      expect((await listTags(ws)).map((row) => row.name)).toEqual(['A']);
+    });
+
+    it('a primary-only mark with no membership row still counts as use', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      // A mark whose primary tag has no mark_tags row: violates the
+      // primary invariant, and the union count must still see it.
+      await db.insert(marks).values({ workspaceId: ws, tagId: id, type: 'text', content: 'bare' });
+      const repository = createDrizzleRecordsRepository(db);
+      const error = await expectHandleError(
+        repository.deleteTag(ws, id, undefined),
+        409,
+        'tag_in_use',
+      );
+      expect(error.details).toEqual({ recordCount: 1, noteCount: 0 });
+      expect((await listTags(ws)).length).toBe(1);
+    });
+
+    it('with reassignTo, notes move and moved marks refresh tagUpdatedAt', async () => {
+      const ws = await freshWorkspace();
+      const id = await makeTag(ws, 'A');
+      const target = await makeTag(ws, 'B');
+      const mark = await makeMark(ws, id);
+      const note = await makeNote(ws, id);
+      const before = await readMark(mark);
+      expect(before.tagUpdatedAt).toBeNull();
+      const repository = createDrizzleRecordsRepository(db);
+      const result = await repository.deleteTag(ws, id, target);
+      expect(result).toEqual({ deleted: true, reassignedTo: target });
+      expect((await readNote(note))?.tagId).toBe(target);
+      const moved = await readMark(mark);
+      expect(moved?.tagId).toBe(target);
+      expect(moved?.tagUpdatedAt).not.toBeNull();
+      expect(await markTagIds(mark)).toEqual([target]);
+      expect((await listTags(ws)).map((row) => row.name)).toEqual(['B']);
+    });
   });
 });

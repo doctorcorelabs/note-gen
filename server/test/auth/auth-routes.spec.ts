@@ -513,6 +513,18 @@ describe('auth core routes', () => {
       expect(bodyOf(bearer).error?.code).toBe('unauthenticated');
     });
 
+    it('returns the member workspace for a non-owner member (G48)', async () => {
+      const hash = await fixture.hasher.hash(PASSWORD);
+      const owner = fixture.store.seedUser({ email: 'owner@example.invalid', passwordHash: hash });
+      const workspace = fixture.store.seedWorkspace(owner.id);
+      const member = fixture.store.seedUser({ email: 'member@example.invalid', passwordHash: hash });
+      fixture.store.members.push({ workspaceId: workspace.id, userId: member.id, role: 'member' });
+      const { cookie } = await loginAs(app, 'member@example.invalid', PASSWORD);
+      const res = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie, 'user-agent': USER_AGENT } });
+      expect(res.statusCode).toBe(200);
+      expect(bodyOf(res).data?.workspaceId).toBe(workspace.id);
+    });
+
     it('serves the CSRF token for the current session without mutating state', async () => {
       const { cookie, csrfToken } = await seedLoggedInUser(fixture, app, { email: 'a@example.invalid', password: PASSWORD });
       const res = await app.inject({ method: 'GET', url: '/api/auth/csrf', headers: { cookie, 'user-agent': USER_AGENT } });

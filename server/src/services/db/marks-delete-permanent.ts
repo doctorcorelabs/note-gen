@@ -11,6 +11,15 @@
 // the conversations.delete precedent. The tags themselves are
 // untouched: deleting a mark never deletes a tag.
 //
+// G24 (DA-08-14): the mark's knowledge source is deleted too.
+// A record's knowledge source is keyed `record:<id>` with
+// sourceType 'record' and sourceId the mark id, so the handler
+// deletes that source row and its vector chunks in the same
+// transaction. Both deletes are no-ops when the record was never
+// indexed. The same-transaction choice follows knowledge.
+// removeSource (G24): the index job is not installed on trunk,
+// so leaving chunk cleanup to it would leave orphans.
+//
 // Audit note: the kind split note and the catalog name
 // audit_events as a touched table, but no audit event type for
 // marks is locked (the desain-auth 12.1 catalog covers auth
@@ -42,7 +51,7 @@
 
 import { and, eq } from 'drizzle-orm';
 import { ApiError } from '../../plugins/envelope.js';
-import { marks, type Database } from '../../db/index.js';
+import { knowledgeSources, marks, vectorChunks, type Database } from '../../db/index.js';
 
 export const HANDLER_KIND = 'marks.deletePermanent' as const;
 
@@ -113,6 +122,29 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (deleted === undefined) {
     throw ApiError.notFound();
   }
+  // G24 (DA-08-14): delete the record's knowledge source and its
+  // chunks in the same transaction, so no orphan chunks survive
+  // the permanent delete. Identified by (sourceType, sourceId),
+  // not by the `record:<id>` key string, so the delete stays
+  // correct whatever key format the index job uses.
+  await ctx.tx
+    .delete(vectorChunks)
+    .where(
+      and(
+        eq(vectorChunks.workspaceId, ctx.workspaceId),
+        eq(vectorChunks.sourceType, 'record'),
+        eq(vectorChunks.sourceId, String(deleted.id)),
+      ),
+    );
+  await ctx.tx
+    .delete(knowledgeSources)
+    .where(
+      and(
+        eq(knowledgeSources.workspaceId, ctx.workspaceId),
+        eq(knowledgeSources.sourceType, 'record'),
+        eq(knowledgeSources.sourceId, String(deleted.id)),
+      ),
+    );
   const assetKeys =
     ASSET_TYPES.has(deleted.type) && deleted.url !== null && deleted.url !== ''
       ? [deleted.url]

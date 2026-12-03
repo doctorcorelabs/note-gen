@@ -59,7 +59,36 @@ export interface MemoryRow {
   updatedAt: number;
 }
 
-type DbRow = typeof memories.$inferSelect;
+type DbRow = Omit<typeof memories.$inferSelect, 'embedding'>;
+
+// DA-08-23: explicit column list, same as memories-list.ts. The
+// embedding payload (JSON text per AD-10) is never returned by
+// mapRow, so selecting it was pure over-fetch on every get.
+const memoryColumns = {
+  id: memories.id,
+  workspaceId: memories.workspaceId,
+  content: memories.content,
+  category: memories.category,
+  kind: memories.kind,
+  scopeType: memories.scopeType,
+  scopeId: memories.scopeId,
+  applyMode: memories.applyMode,
+  status: memories.status,
+  origin: memories.origin,
+  confidence: memories.confidence,
+  conflictKey: memories.conflictKey,
+  replacedId: memories.replacedId,
+  embeddingModel: memories.embeddingModel,
+  embeddingDimensions: memories.embeddingDimensions,
+  indexingStatus: memories.indexingStatus,
+  sensitivity: memories.sensitivity,
+  accessCount: memories.accessCount,
+  lastAccessedAt: memories.lastAccessedAt,
+  lastRecallReason: memories.lastRecallReason,
+  archivedAt: memories.archivedAt,
+  createdAt: memories.createdAt,
+  updatedAt: memories.updatedAt,
+};
 
 function mapRow(row: DbRow): MemoryRow {
   return {
@@ -120,7 +149,7 @@ export function validate(op: unknown): asserts op is HandlerOperation {
 export async function handle(ctx: HandlerContext, op: unknown): Promise<readonly MemoryRow[]> {
   validate(op);
   const rows = await ctx.tx
-    .select()
+    .select(memoryColumns)
     .from(memories)
     .where(and(eq(memories.workspaceId, ctx.workspaceId), eq(memories.id, op.id)))
     .limit(1);

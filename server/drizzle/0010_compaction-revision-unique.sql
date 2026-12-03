@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "conversation_compactions_workspace_conversation_revision_key" ON "conversation_compactions" USING btree ("workspace_id","conversation_id","revision");

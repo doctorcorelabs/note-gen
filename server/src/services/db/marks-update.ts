@@ -234,6 +234,6 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
       version: nextVersion,
       updatedAt: now,
     })
-    .where(eq(marks.id, current.id));
+    .where(and(eq(marks.workspaceId, ctx.workspaceId), eq(marks.id, current.id)));
   return { affected: 1, id: current.id, version: nextVersion };
 }

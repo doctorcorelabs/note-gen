@@ -100,6 +100,7 @@ export const INFRA_FILES: ReadonlySet<string> = new Set([
   'handlers.generated.ts',
   'idempotency.ts',
   'kinds.ts',
+  'purge-expired.ts',
   'registry.ts',
   'runner.ts',
   'validation.ts',

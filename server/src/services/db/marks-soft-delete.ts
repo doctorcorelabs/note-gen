@@ -105,6 +105,6 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   await ctx.tx
     .update(marks)
     .set({ deletedAt: now, updatedAt: now, version: nextVersion })
-    .where(eq(marks.id, current.id));
+    .where(and(eq(marks.workspaceId, ctx.workspaceId), eq(marks.id, current.id)));
   return { affected: 1, id: current.id, version: nextVersion };
 }

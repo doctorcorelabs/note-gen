@@ -71,7 +71,39 @@ export interface MemoryRow {
   updatedAt: number;
 }
 
-type DbRow = typeof memories.$inferSelect;
+type DbRow = Omit<typeof memories.$inferSelect, 'embedding'>;
+
+// DA-08-23: explicit column list. The embedding payload (JSON text
+// per AD-10) is never returned by mapRow, so selecting it was pure
+// over-fetch on every list page. Every column except embedding is
+// listed here; adding a column to the schema requires adding it
+// here too, so a new heavy column cannot leak into list responses
+// silently.
+const memoryColumns = {
+  id: memories.id,
+  workspaceId: memories.workspaceId,
+  content: memories.content,
+  category: memories.category,
+  kind: memories.kind,
+  scopeType: memories.scopeType,
+  scopeId: memories.scopeId,
+  applyMode: memories.applyMode,
+  status: memories.status,
+  origin: memories.origin,
+  confidence: memories.confidence,
+  conflictKey: memories.conflictKey,
+  replacedId: memories.replacedId,
+  embeddingModel: memories.embeddingModel,
+  embeddingDimensions: memories.embeddingDimensions,
+  indexingStatus: memories.indexingStatus,
+  sensitivity: memories.sensitivity,
+  accessCount: memories.accessCount,
+  lastAccessedAt: memories.lastAccessedAt,
+  lastRecallReason: memories.lastRecallReason,
+  archivedAt: memories.archivedAt,
+  createdAt: memories.createdAt,
+  updatedAt: memories.updatedAt,
+};
 
 function mapRow(row: DbRow): MemoryRow {
   return {
@@ -214,7 +246,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<readonly
     }
   }
   const rows = await ctx.tx
-    .select()
+    .select(memoryColumns)
     .from(memories)
     .where(and(...conditions))
     .orderBy(desc(memories.updatedAt), desc(memories.id))

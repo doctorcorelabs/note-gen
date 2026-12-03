@@ -23,11 +23,12 @@
 // including the primary, must exist in this workspace, or the answer
 // is 400 tag_not_found (kontrak section 6.2); unknown ids are
 // rejected here, not silently filtered as in the guarded operation.
-// A successful replace refreshes tag_updated_at but does not bump
-// version: the catalog idempotency note for this kind names only the
-// timestamp refresh. A missing mark answers 404. Soft-deleted marks
-// are not rejected: upstream saveMarkTagIds writes regardless of the
-// deleted flag and no canonical rule rejects them here.
+// A successful replace refreshes tag_updated_at AND bumps version by
+// 1, like marks.updateTags (DA-08-06): a tag-set change through this
+// path must be visible to the version guard on marks.update, or two
+// writers through different paths can overwrite each other without
+// a conflict being detected. A missing mark, or a soft-deleted mark,
+// answers 404, also like marks.updateTags.
 //
 // This file stands alone: it imports only trunk modules (the Drizzle
 // schema accessor, the canonical error type, drizzle-orm). It imports
@@ -113,6 +114,11 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (current === undefined) {
     throw ApiError.notFound();
   }
+  // DA-08-06: retagging a mark in the trash is rejected, like
+  // marks.updateTags does; marks.update already answers 404 there.
+  if (current.deletedAt !== null) {
+    throw ApiError.notFound();
+  }
   if (op.tagIds === undefined) {
     return { affected: 0, id: current.id, version: current.version };
   }
@@ -126,13 +132,14 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     throw new ApiError(400, 'tag_not_found', 'A referenced tag does not exist in this workspace.');
   }
   const now = new Date();
-  await ctx.tx.delete(markTags).where(eq(markTags.markId, current.id));
+  const nextVersion = current.version + 1;
+  await ctx.tx.delete(markTags).where(and(eq(markTags.workspaceId, ctx.workspaceId), eq(markTags.markId, current.id)));
   await ctx.tx.insert(markTags).values(
     wanted.map((tagId) => ({ markId: current.id, tagId, workspaceId: ctx.workspaceId })),
   );
   await ctx.tx
     .update(marks)
-    .set({ tagId: op.tagId, tagUpdatedAt: now, updatedAt: now })
-    .where(eq(marks.id, current.id));
-  return { affected: 1, id: current.id, version: current.version };
+    .set({ tagId: op.tagId, tagUpdatedAt: now, version: nextVersion, updatedAt: now })
+    .where(and(eq(marks.workspaceId, ctx.workspaceId), eq(marks.id, current.id)));
+  return { affected: 1, id: current.id, version: nextVersion };
 }

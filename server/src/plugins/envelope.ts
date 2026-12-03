@@ -83,6 +83,7 @@ export type ApiErrorCode =
   | 'tag_in_use'
   | 'tag_locked'
   | 'tag_name_taken'
+  | 'source_identity_conflict'
   | 'backup_in_progress'
   | 'capability_unavailable'
   | 'text_too_large'

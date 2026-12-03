@@ -22,10 +22,12 @@ import { eq } from 'drizzle-orm';
 import { ApiError } from '../src/plugins/envelope.js';
 import {
   createDb,
+  knowledgeSources,
   markTags,
   marks,
   tags,
   users,
+  vectorChunks,
   workspaceMembers,
   workspaces,
   type Database,
@@ -294,6 +296,41 @@ dbDescribe('marks lifecycle handlers against Postgres', () => {
     expect(await readTagIds(id)).toEqual([]);
     const tagRows = await db.select().from(tags).where(eq(tags.id, tagId)).limit(1);
     expect(tagRows).toHaveLength(1);
+  });
+
+  it('deletePermanent removes the record knowledge source and its chunks (G24)', async () => {
+    const id = await makeMark();
+    await db.insert(knowledgeSources).values({
+      workspaceId,
+      sourceKey: `record:${id}`,
+      sourceType: 'record',
+      sourceId: String(id),
+      title: 'record',
+      locator: {},
+      contentHash: 'h1',
+      status: 'ready',
+    });
+    await db.insert(vectorChunks).values({
+      workspaceId,
+      sourceType: 'record',
+      sourceId: String(id),
+      chunkId: 0,
+      content: 'chunk',
+      embedding: '[0.1]',
+    });
+    const result = await run(marksDeletePermanent, { kind: 'marks.deletePermanent', id });
+    expect(result).toEqual({ affected: 1, id });
+    expect(await readMark(id)).toBeUndefined();
+    const sources = await db
+      .select()
+      .from(knowledgeSources)
+      .where(eq(knowledgeSources.workspaceId, workspaceId));
+    expect(sources).toHaveLength(0);
+    const chunks = await db
+      .select()
+      .from(vectorChunks)
+      .where(eq(vectorChunks.workspaceId, workspaceId));
+    expect(chunks).toHaveLength(0);
   });
 
   it('deletePermanent works from the soft-deleted state and repeats with 404', async () => {

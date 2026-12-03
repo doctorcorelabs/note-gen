@@ -213,6 +213,17 @@ export interface WebAdapterWiringOptions {
 /** Ready path, mirroring HEALTH_READY_PATH in server/src/routes/health.ts. */
 const SQL_HEALTH_READY_PATH = "/api/health/ready";
 
+/**
+ * Bound for the ready probe fetch. The server overall health
+ * budget defaults to 5000 ms (DEFAULT_OVERALL_TIMEOUT_MS in
+ * server/src/config/env.ts); the probe allows that plus 3000 ms
+ * of network tolerance. A hanging ready endpoint must answer
+ * not-ok within this bound instead of hanging ready() forever
+ * (DA-09-N11). The bound stays inside BOOT_GUARD_TIMEOUT_MS
+ * (15000 ms), so a timed-out probe cannot eat the boot budget.
+ */
+export const SQL_HEALTH_PROBE_TIMEOUT_MS = 8000;
+
 interface SqlHealthReadyBody {
   ok?: unknown;
   checks?: Record<string, { status?: unknown } | undefined>;
@@ -234,7 +245,10 @@ interface SqlHealthReadyBody {
  * runs only when ready() calls it, never at registration. No
  * auth or CSRF header is sent: the health paths require no
  * application auth (server/src/routes/health.ts). The fetch init
- * mirrors defaultHealthFetch in src/lib/web/boot-guard.ts.
+ * mirrors defaultHealthFetch in src/lib/web/boot-guard.ts. The
+ * fetch carries AbortSignal.timeout(SQL_HEALTH_PROBE_TIMEOUT_MS):
+ * a hanging ready endpoint aborts within the bound and answers
+ * not-ok like any other probe failure (DA-09-N11).
  */
 async function probeSqlHealth(): Promise<SqlHealthProbeResult> {
   const notOk: SqlHealthProbeResult = { ok: false, migrationsCurrent: false };
@@ -248,6 +262,7 @@ async function probeSqlHealth(): Promise<SqlHealthProbeResult> {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
       cache: "no-store",
+      signal: AbortSignal.timeout(SQL_HEALTH_PROBE_TIMEOUT_MS),
     });
     let body: SqlHealthReadyBody;
     try {
@@ -265,7 +280,15 @@ async function probeSqlHealth(): Promise<SqlHealthProbeResult> {
       migrations !== null &&
       migrations.status === "ok";
     return { ok, migrationsCurrent };
-  } catch {
+  } catch (error) {
+    // DA-09-N11: an aborted probe (timeout) answers not-ok like
+    // every other probe failure, and logs the bound so a hanging
+    // ready endpoint is visible instead of silent.
+    if (error instanceof Error && error.name === "TimeoutError") {
+      console.warn(
+        `NoteGen sql health probe timed out after ${SQL_HEALTH_PROBE_TIMEOUT_MS} ms`,
+      );
+    }
     return notOk;
   }
 }

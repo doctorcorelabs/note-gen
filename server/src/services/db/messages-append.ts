@@ -329,6 +329,6 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   await ctx.tx
     .update(conversations)
     .set({ messageCount: conversation.messageCount + 1, version: nextVersion, updatedAt: now })
-    .where(eq(conversations.id, conversation.id));
+    .where(and(eq(conversations.workspaceId, ctx.workspaceId), eq(conversations.id, conversation.id)));
   return { affected: 1, id: created.id, version: nextVersion };
 }

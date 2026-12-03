@@ -18,9 +18,9 @@
 // the same transaction, so a failed audit write fails the action.
 
 import { createHash } from 'node:crypto';
-import { and, count, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/index.js';
-import { INSTALLATION_LOCK_NAME } from './crypto.js';
+import { INSTALLATION_LOCK_NAME, normalizeEmail } from './crypto.js';
 import {
   accountLockouts,
   agentTokens,
@@ -122,6 +122,8 @@ export interface AuthStore {
   isInstallationCompleted(): Promise<boolean>;
   createFirstAccount(input: { email: string; passwordHash: string; workspaceName: string; now: Date; ip: string | null; userAgent: string | null }): Promise<{ userId: string; workspaceId: string }>;
 
+  // DA-08-19: the unique index is lower(email), so the lookup itself
+  // compares case-insensitively; no caller must remember to normalize.
   findUserByEmail(email: string): Promise<AuthUserRow | null>;
   findUserById(id: string): Promise<AuthUserRow | null>;
   updateUserPasswordHash(userId: string, passwordHash: string): Promise<void>;
@@ -180,6 +182,20 @@ export interface AuthStore {
     audit?: AuditEventInput,
   ): Promise<boolean>;
   updateAgentTokenLastUsed(id: string, at: Date): Promise<void>;
+
+  // The single default-workspace definition (G48): the earliest
+  // workspace the user is a member of, ordered by creation time
+  // then id, with the earliest owned workspace as fallback when
+  // no member row exists. This mirrors resolveDefaultWorkspaceId
+  // in services/db/workspace.ts, so /me and the data endpoints
+  // agree on the default workspace: a non-owner member used to
+  // get workspaceId null from /me while data endpoints served
+  // them, because /me used findFirstWorkspaceByOwner below.
+  // findFirstWorkspaceByOwner stays owner-only on purpose: the
+  // agent routes verify ownership after the fallback, so a
+  // member-first answer there could 404 an owner who is also a
+  // member of an earlier-created workspace.
+  findDefaultWorkspaceForUser(userId: string): Promise<AuthWorkspaceRow | null>;
 
   findFirstWorkspaceByOwner(userId: string): Promise<AuthWorkspaceRow | null>;
   findWorkspaceById(id: string): Promise<AuthWorkspaceRow | null>;
@@ -277,7 +293,11 @@ export class DrizzleAuthStore implements AuthStore {
   }
 
   async findUserByEmail(email: string): Promise<AuthUserRow | null> {
-    const rows = await this.db.select().from(users).where(eq(users.email, email)).limit(1);
+    const rows = await this.db
+      .select()
+      .from(users)
+      .where(eq(sql`lower(${users.email})`, normalizeEmail(email)))
+      .limit(1);
     return rows[0] ?? null;
   }
 
@@ -505,12 +525,27 @@ export class DrizzleAuthStore implements AuthStore {
     return rows[0]?.hits ?? 0;
   }
 
+  async findDefaultWorkspaceForUser(userId: string): Promise<AuthWorkspaceRow | null> {
+    const memberRows = await this.db
+      .select()
+      .from(workspaces)
+      .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
+      .where(eq(workspaceMembers.userId, userId))
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+      .limit(1);
+    const member = memberRows[0];
+    if (member !== undefined) {
+      return member.workspaces;
+    }
+    return this.findFirstWorkspaceByOwner(userId);
+  }
+
   async findFirstWorkspaceByOwner(userId: string): Promise<AuthWorkspaceRow | null> {
     const rows = await this.db
       .select()
       .from(workspaces)
       .where(eq(workspaces.ownerUserId, userId))
-      .orderBy(sql`${workspaces.createdAt} ASC`)
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
       .limit(1);
     return rows[0] ?? null;
   }

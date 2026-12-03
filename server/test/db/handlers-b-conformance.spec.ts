@@ -659,3 +659,101 @@ describe('W2 stubs (8 kinds)', () => {
     expect(error.message).toContain('server-only');
   });
 });
+
+// DA-08-11: the five previously unbounded wiki/vector lists take the
+// optional cursor and limit of the conversations.list convention.
+// These tests run without a database; the paged reads themselves are
+// covered by the database suite in handlers-b.spec.ts.
+describe('pagination validation (DA-08-11)', () => {
+  const PAGINATED: Array<{
+    kind: string;
+    base: Record<string, unknown>;
+    validate: (op: unknown) => void;
+    cursor: string;
+    badCursors: string[];
+  }> = [
+    {
+      kind: 'wiki.listPages',
+      base: { kind: 'wiki.listPages', contextId: 'ctx' },
+      validate: validateWikiListPages,
+      cursor: 'p1',
+      badCursors: [''],
+    },
+    {
+      kind: 'wiki.listSourceStates',
+      base: { kind: 'wiki.listSourceStates', contextId: 'ctx' },
+      validate: validateWikiListSourceStates,
+      cursor: 'S1',
+      badCursors: [''],
+    },
+    {
+      kind: 'wiki.getActiveRevisions',
+      base: { kind: 'wiki.getActiveRevisions', contextId: 'ctx' },
+      validate: validateWikiGetActiveRevisions,
+      cursor: 'rev-1',
+      badCursors: [''],
+    },
+    {
+      kind: 'wiki.listJobs',
+      base: { kind: 'wiki.listJobs', contextId: 'ctx' },
+      validate: validateWikiListJobs,
+      cursor: '1700000000000:j1',
+      badCursors: ['', 'abc', '12x:j1', ':j1', '1700000000000:'],
+    },
+    {
+      kind: 'vector.summaries',
+      base: { kind: 'vector.summaries' },
+      validate: validateVectorSummaries,
+      cursor: 'article:a.md',
+      badCursors: ['', 'article', 'article:', 'bogus:a.md'],
+    },
+  ];
+
+  it('accepts a cursor and a limit on every paginated kind', () => {
+    for (const entry of PAGINATED) {
+      expect(() => entry.validate({ ...entry.base, cursor: entry.cursor, limit: 10 })).not.toThrow();
+      expect(() => entry.validate({ ...entry.base, limit: 200 })).not.toThrow();
+    }
+  });
+
+  it('accepts the null readyAt cursor form for wiki.listJobs', () => {
+    expect(() =>
+      validateWikiListJobs({ kind: 'wiki.listJobs', contextId: 'ctx', cursor: 'null:j3' }),
+    ).not.toThrow();
+  });
+
+  it('rejects a malformed cursor with 400 invalid_cursor', () => {
+    for (const entry of PAGINATED) {
+      for (const cursor of entry.badCursors) {
+        expectApiError(() => entry.validate({ ...entry.base, cursor }), 400, 'invalid_cursor');
+      }
+    }
+  });
+
+  it('rejects a non-string cursor with 400 validation_failed', () => {
+    for (const entry of PAGINATED) {
+      expectApiError(
+        () => entry.validate({ ...entry.base, cursor: 42 }),
+        400,
+        'validation_failed',
+      );
+    }
+  });
+
+  it('rejects an invalid limit with 400 invalid_limit', () => {
+    for (const entry of PAGINATED) {
+      expectApiError(() => entry.validate({ ...entry.base, limit: 0 }), 400, 'invalid_limit');
+      expectApiError(() => entry.validate({ ...entry.base, limit: 1.5 }), 400, 'invalid_limit');
+    }
+  });
+
+  it('rejects a non-number limit with 400 validation_failed', () => {
+    for (const entry of PAGINATED) {
+      expectApiError(
+        () => entry.validate({ ...entry.base, limit: '10' }),
+        400,
+        'validation_failed',
+      );
+    }
+  });
+});

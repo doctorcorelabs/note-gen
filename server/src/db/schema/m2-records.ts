@@ -47,7 +47,6 @@ export const tags = pgTable(
     // Case-sensitive, like the upstream SQLite behavior: names that differ
     // only by case are distinct.
     uniqueIndex('tags_workspace_name_key').on(t.workspaceId, t.name),
-    index('tags_workspace_idx').on(t.workspaceId),
   ],
 );
 
@@ -86,9 +85,15 @@ export const marks = pgTable(
       'marks_type_check',
       sql`${t.type} IN ('scan', 'text', 'image', 'link', 'file', 'recording', 'todo')`,
     ),
+    // DA-07-11: version is a revision counter, never negative.
+    check('marks_version_check', sql`${t.version} >= 0`),
     uniqueIndex('marks_workspace_source_key').on(t.workspaceId, t.sourceId).where(sql`${t.sourceId} IS NOT NULL`),
     index('marks_workspace_tag_created_idx').on(t.workspaceId, t.tagId, desc(t.createdAt)),
     index('marks_workspace_source_idx').on(t.workspaceId, t.sourceId),
+    // DA-07-02: marks.list without a tag filter orders by
+    // (created_at DESC, id DESC) over a workspace_id filter; the tag
+    // index above only serves that order when tag_id is equated.
+    index('marks_workspace_created_idx').on(t.workspaceId, desc(t.createdAt), desc(t.id)),
   ],
 );
 
@@ -152,5 +157,11 @@ export const activityEvents = pgTable(
       .on(t.workspaceId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
     index('activity_events_workspace_created_idx').on(t.workspaceId, desc(t.createdAt)),
+    // DA-07-11: value set from ActivitySource in
+    // src/services/db/activity-insert.ts (validated in code, SOURCES list).
+    check(
+      'activity_events_source_check',
+      sql`${t.source} IN ('record', 'chat', 'writing', 'canvas')`,
+    ),
   ],
 );

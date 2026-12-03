@@ -5,10 +5,13 @@
 // Handler for one write kind: messages.delete.
 //
 // Deletes the message row, decrements the conversation messageCount
-// in the same transaction (floored at zero), and invalidates the
-// conversation compactions by deleting those rows, as upstream
-// deleteChat does. A row owned by another workspace answers the
-// generic 404, indistinguishable from a missing row.
+// in the same transaction (floored at zero), bumps the conversation
+// version and refreshes updatedAt so the revision guard on
+// conversations.update cannot go stale over a deleted message
+// (DA-08-02), and invalidates the conversation compactions by
+// deleting those rows, as upstream deleteChat does. A row owned by
+// another workspace answers the generic 404, indistinguishable from
+// a missing row.
 //
 // This file stands alone: it imports only trunk modules (the Drizzle
 // schema accessor, the canonical error type, drizzle-orm). It imports
@@ -87,7 +90,7 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (current === undefined) {
     throw ApiError.notFound();
   }
-  await ctx.tx.delete(chatMessages).where(eq(chatMessages.id, current.id));
+  await ctx.tx.delete(chatMessages).where(and(eq(chatMessages.workspaceId, ctx.workspaceId), eq(chatMessages.id, current.id)));
   const locked = await ctx.tx
     .select()
     .from(conversations)
@@ -100,11 +103,21 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     .limit(1)
     .for('update');
   const conversation = locked[0];
-  if (conversation !== undefined && conversation.messageCount > 0) {
+  if (conversation !== undefined) {
+    // DA-08-02: the delete changes the conversation contents, so its
+    // version must move with the decrement; otherwise the revision
+    // guard on conversations.update is stale over the deleted message.
+    // The count stays floored at zero (it only covers drift that has
+    // already happened); the version bump is not floored.
+    const now = new Date();
     await ctx.tx
       .update(conversations)
-      .set({ messageCount: conversation.messageCount - 1 })
-      .where(eq(conversations.id, conversation.id));
+      .set({
+        messageCount: conversation.messageCount > 0 ? conversation.messageCount - 1 : 0,
+        version: conversation.version + 1,
+        updatedAt: now,
+      })
+      .where(and(eq(conversations.workspaceId, ctx.workspaceId), eq(conversations.id, conversation.id)));
   }
   await ctx.tx.delete(conversationCompactions).where(
     and(

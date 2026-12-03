@@ -31,7 +31,10 @@
 // options are stable in production. The connection timeout default
 // (30 seconds) is deliberately LONGER than any health-check timeout,
 // so the check's own timeout always wins the race and the failure
-// label stays DB_TIMEOUT instead of a driver timeout code.
+// label stays DB_TIMEOUT instead of a driver timeout code. The
+// statement timeout default (30 seconds, DA-28-17) follows the
+// same rule: it bounds runaway queries without ever winning
+// against a health check's own timeout.
 //
 // Idle client errors must never crash the process: pool.on('error')
 // is attached at creation and stays silent (driver messages can
@@ -60,6 +63,12 @@ export interface SharedPoolOptions {
   // Milliseconds to wait for a pooled connection. Honored only by
   // the first acquirer of a URL.
   connectionTimeoutMs?: number;
+  // Milliseconds a single statement may run before Postgres
+  // cancels it (error 57014). Honored only by the first acquirer
+  // of a URL. DA-28-17: the unified pool had no explicit statement
+  // timeout, so a runaway query could hold a pooled connection
+  // forever; the timeout bounds it.
+  statementTimeoutMs?: number;
 }
 
 // Defaults for a newly created shared pool. Max 10 matches the
@@ -68,6 +77,14 @@ export interface SharedPoolOptions {
 // same 10 with the application.
 const DEFAULT_SHARED_POOL_MAX = 10;
 const DEFAULT_SHARED_POOL_CONNECTION_TIMEOUT_MS = 30000;
+// DA-28-17: 30 s, the same as the connection timeout and
+// deliberately LONGER than any health-check timeout, so a check's
+// own timeout always wins the race and the failure label stays
+// DB_TIMEOUT instead of a driver timeout code. A statement that
+// runs longer than this is by definition runaway for this app:
+// health checks run SELECT 1 and the data path runs interactive
+// CRUD, both far below 30 s.
+const DEFAULT_SHARED_POOL_STATEMENT_TIMEOUT_MS = 30000;
 const SHARED_POOL_IDLE_TIMEOUT_MS = 30000;
 const SHARED_POOL_MAX_LIFETIME_SECONDS = 600;
 
@@ -99,6 +116,11 @@ export function acquireSharedPool(databaseUrl: string, options: SharedPoolOption
     max: options.max ?? DEFAULT_SHARED_POOL_MAX,
     connectionTimeoutMillis:
       options.connectionTimeoutMs ?? DEFAULT_SHARED_POOL_CONNECTION_TIMEOUT_MS,
+    // DA-28-17: pg passes statement_timeout to every new client
+    // (SET statement_timeout), so the bound applies to the health
+    // checks and the Drizzle data path alike, both of which share
+    // this pool.
+    statement_timeout: options.statementTimeoutMs ?? DEFAULT_SHARED_POOL_STATEMENT_TIMEOUT_MS,
     idleTimeoutMillis: SHARED_POOL_IDLE_TIMEOUT_MS,
     maxLifetimeSeconds: SHARED_POOL_MAX_LIFETIME_SECONDS,
   });

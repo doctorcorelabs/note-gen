@@ -53,6 +53,7 @@ import {
   initializeWebPlatform,
   REGISTERED_WEB_ADAPTER_NAMES,
   registerWebAdapters,
+  SQL_HEALTH_PROBE_TIMEOUT_MS,
 } from "../wiring";
 
 beforeEach(() => {
@@ -319,6 +320,52 @@ describe("sql health probe", () => {
       restore();
     }
   });
+
+  test(
+    "ready() answers not-ok within the bound when the endpoint never answers (DA-09-N11)",
+    { timeout: SQL_HEALTH_PROBE_TIMEOUT_MS + 5000 },
+    async () => {
+      registerWebAdapters();
+      const calls: FetchStubCall[] = [];
+      const savedFetch = specGlobals()["fetch"];
+      // A fetch that never resolves on its own but honors the abort
+      // signal, like a hanging ready endpoint under
+      // AbortSignal.timeout. Without the probe timeout this test
+      // would hang until the test timeout above fires.
+      specGlobals()["fetch"] = (url: unknown, init: unknown) => {
+        calls.push({ url, init });
+        return new Promise((_resolve, reject) => {
+          const signal = (init as { signal?: AbortSignal } | null)?.signal;
+          if (signal === undefined) {
+            return;
+          }
+          signal.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        });
+      };
+      try {
+        const startedAt = Date.now();
+        const health = await getPlatformAdapter("sql").ready();
+        const elapsedMs = Date.now() - startedAt;
+        assert.deepEqual(health, {
+          ok: false,
+          mode: "web",
+          migrationsCurrent: false,
+        });
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]?.url, "/api/health/ready");
+        const signal = (calls[0]?.init as { signal?: AbortSignal } | null)?.signal;
+        assert.ok(signal instanceof AbortSignal, "the probe fetch carries an abort signal");
+        assert.ok(
+          elapsedMs < SQL_HEALTH_PROBE_TIMEOUT_MS + 2000,
+          `ready() took ${elapsedMs} ms, bound is ${SQL_HEALTH_PROBE_TIMEOUT_MS} ms`,
+        );
+      } finally {
+        specGlobals()["fetch"] = savedFetch;
+      }
+    },
+  );
 });
 
 describe("freeze", () => {

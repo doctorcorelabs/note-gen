@@ -22,7 +22,7 @@
 // in a single generate, which fails on the sessions FK; see
 // laporan-v3-01a-m8.md.
 
-import { sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
@@ -82,6 +82,15 @@ export const users = pgTable(
     index('users_status_idx').on(t.status),
     check('users_role_check', sql`${t.role} IN ('user', 'admin')`),
     check('users_status_check', sql`${t.status} IN ('active', 'disabled')`),
+    // DA-07-11: email contract, mirroring the app rule in
+    // src/auth/crypto.ts (normalizeEmail + isPlausibleEmail): the only
+    // production write path is the setup route, which normalizes the
+    // address before insert, so every stored value is already trimmed
+    // and lowercase. The length bound matches isPlausibleEmail (3..254).
+    check('users_email_format_check', sql`${t.email} ~ '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'`),
+    check('users_email_lower_check', sql`${t.email} = lower(${t.email})`),
+    check('users_email_length_check', sql`char_length(${t.email}) BETWEEN 3 AND 254`),
+    check('users_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
   ],
 );
 
@@ -108,19 +117,31 @@ export const sessions = pgTable(
     // created_at + 30 days, never extended. Idle expiry is computed in
     // code from last_seen_at + 24 hours, not from a column.
     absoluteExpiresAt: timestamp('absolute_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
-    // Kept for audit compatibility (R6); revocation is a hard delete
-    // and the audit trail lives in audit_events.
-    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
     stepUpAt: timestamp('step_up_at', { withTimezone: true, mode: 'date' }),
   },
   (t) => [
     uniqueIndex('sessions_session_hash_key').on(t.sessionHash),
-    index('sessions_user_id_idx').on(t.userId),
     index('sessions_user_created_idx').on(t.userId, t.createdAt),
     index('sessions_absolute_expires_idx').on(t.absoluteExpiresAt),
+    // DA-07-11: copy of users.credential_epoch, same non-negative class.
+    check('sessions_credential_epoch_check', sql`${t.credentialEpoch} >= 0`),
+    // DA-07-06: listSessionsByUser orders by last_seen_at DESC over a
+    // user_id filter; the (user_id, created_at) index cannot serve it.
+    index('sessions_user_last_seen_idx').on(t.userId, desc(t.lastSeenAt)),
   ],
 );
 
+// DA-07-08: owner/member invariant. The database cannot enforce it:
+// (a) every workspace's owner_user_id must have a workspace_members
+// row; (b) no member row may carry role 'owner' for a user who is not
+// the workspace's owner_user_id; (c) every workspace must have an
+// owner member row. The single production write path is the setup
+// transaction in server/src/auth/store.ts (createFirstAccount), which
+// inserts the user, the workspace, and the owner member row in one
+// transaction, and the regression test in
+// server/test/auth/setup-invariants.spec.ts pins both the single
+// write path and the three invariants. Do not add a trigger: V1-03
+// section 1.3 moves trigger behavior to the service layer.
 export const workspaces = pgTable(
   'workspaces',
   {
@@ -137,7 +158,12 @@ export const workspaces = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [index('workspaces_owner_user_id_idx').on(t.ownerUserId)],
+  (t) => [
+    index('workspaces_owner_user_id_idx').on(t.ownerUserId),
+    // DA-07-11: a quota is a byte count, never negative. The CHECK on
+    // NULL passes, so it only constrains rows that carry a quota.
+    check('workspaces_storage_quota_bytes_check', sql`${t.storageQuotaBytes} >= 0`),
+  ],
 );
 
 export const workspaceMembers = pgTable(
@@ -175,12 +201,19 @@ export const settings = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.key] })],
 );
 
-export const settingRevisions = pgTable('setting_revisions', {
-  userId: uuid('user_id')
-    .primaryKey()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  revision: bigint('revision', { mode: 'number' }).notNull().default(0),
-});
+export const settingRevisions = pgTable(
+  'setting_revisions',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    revision: bigint('revision', { mode: 'number' }).notNull().default(0),
+  },
+  (t) => [
+    // DA-07-11: a revision counter, never negative.
+    check('setting_revisions_revision_check', sql`${t.revision} >= 0`),
+  ],
+);
 
 export const secrets = pgTable(
   'secrets',
@@ -197,7 +230,16 @@ export const secrets = pgTable(
     keyVersion: integer('key_version').notNull(),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'date' }),
   },
-  (t) => [uniqueIndex('secrets_user_kind_ref_key').on(t.userId, t.kind, t.ref)],
+  (t) => [
+    uniqueIndex('secrets_user_kind_ref_key').on(t.userId, t.kind, t.ref),
+    // DA-07-11: 'ai_provider' is the only kind in use anywhere in the
+    // codebase (SECRET_KIND_AI_PROVIDER, src/services/settings/crypto-seam.ts).
+    // Adding a new kind requires amending this CHECK by migration.
+    check('secrets_kind_check', sql`${t.kind} = 'ai_provider'`),
+    // DA-07-11: key versions come from readUInt32BE (lib/crypto/envelope.ts),
+    // so they are unsigned; a negative version can never be produced.
+    check('secrets_key_version_check', sql`${t.keyVersion} >= 0`),
+  ],
 );
 
 export const auditEvents = pgTable(
@@ -211,9 +253,11 @@ export const auditEvents = pgTable(
     // Account that performed the action; differs from the subject for
     // admin actions.
     actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
-    // From the catalog in desain-auth 12.1, enforced by code, not by
-    // a CHECK constraint.
-    eventType: text('event_type'),
+    // From the catalog in desain-auth 12.1, enforced by code and by
+    // NOT NULL (DA-07-04). No CHECK constraint yet: the catalog still
+    // grows (fase 3a events were added after the catalog was written),
+    // so the CHECK waits until the catalog is frozen.
+    eventType: text('event_type').notNull(),
     ip: inet('ip'),
     userAgent: text('user_agent'),
     // Non-secret detail only. Must never hold passwords, tokens,
@@ -225,6 +269,12 @@ export const auditEvents = pgTable(
     index('audit_events_user_created_idx').on(t.userId, t.createdAt),
     index('audit_events_event_created_idx').on(t.eventType, t.createdAt),
     index('audit_events_created_idx').on(t.createdAt),
+    // DA-07-01: the only audit read filters by actor_user_id; none of
+    // the indexes above starts with it. The old M1 form had
+    // audit_events_actor_created_idx on (actor_id, created_at DESC);
+    // it was dropped with the actor_id column in 0003 without a
+    // replacement over actor_user_id.
+    index('audit_events_actor_created_idx').on(t.actorUserId, desc(t.createdAt)),
   ],
 );
 
@@ -248,5 +298,13 @@ export const idempotencyKeys = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
   },
-  (t) => [uniqueIndex('idempotency_keys_user_scope_key').on(t.userId, t.scope, t.key)],
+  (t) => [
+    uniqueIndex('idempotency_keys_user_scope_key').on(t.userId, t.scope, t.key),
+    // DA-07-11: written from a real HTTP response status
+    // (services/workspace/write-idempotency.ts, settings-service.ts seed 200).
+    check('idempotency_keys_response_status_check', sql`${t.responseStatus} BETWEEN 100 AND 599`),
+    // DA-07-03 (G08): the retention sweep deletes by expires_at; no
+    // index served a global sweep over that column.
+    index('idempotency_keys_expires_idx').on(t.expiresAt),
+  ],
 );

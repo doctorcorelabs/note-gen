@@ -468,6 +468,10 @@ async function main(): Promise<void> {
       port: config.port,
       databaseConfigured: config.databaseUrl !== undefined,
       workspaceConfigured: config.workspaceRoot !== undefined,
+      // DA-09-N10: log the effective health timeouts at boot so
+      // the running values are visible instead of assumed.
+      checkTimeoutMs: config.checkTimeoutMs,
+      overallTimeoutMs: config.overallTimeoutMs,
     },
     'starting api server',
   );

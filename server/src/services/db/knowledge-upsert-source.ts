@@ -22,6 +22,18 @@
 // A concurrent insert that wins the race for a new key is handled by
 // re-reading the row and applying the same machine once.
 //
+// Two identity rules (DA-08-10):
+// - The insert targets the primary key (workspace_id, source_key)
+//   only. A conflict on the second unique (workspace_id, source_type,
+//   source_id) under a different key is a real identity clash, not a
+//   race to absorb: it answers 409 source_identity_conflict instead
+//   of the 500 the untargeted ON CONFLICT DO NOTHING produced.
+// - updatedAt is server time, never the client-sent value: the schema
+//   default ($onUpdate on update, defaultNow on insert) supplies it,
+//   so a skewed client clock cannot move the cursor order backwards.
+//   The wire field is still validated as an integer for compatibility;
+//   its value is ignored for ordering.
+//
 // The result id is the sourceKey. The workspace id comes from the
 // handler context, never from the operation.
 //
@@ -199,6 +211,33 @@ export function validate(op: unknown): asserts op is HandlerOperation {
 
 type DbRow = typeof knowledgeSources.$inferSelect;
 
+function isUniqueViolation(error: unknown): boolean {
+  // Drizzle wraps the pg error in DrizzleQueryError (message
+  // "Failed query: ..."); the pg code 23505 lives on .cause, not on
+  // the wrapper. A bare pg error carries .code directly; check both
+  // shapes so a second-unique clash is always answered 409.
+  const candidates: unknown[] = [error];
+  if (typeof error === 'object' && error !== null && 'cause' in error) {
+    candidates.push((error as { cause?: unknown }).cause);
+  }
+  return candidates.some(
+    (candidate) =>
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      'code' in candidate &&
+      (candidate as { code?: unknown }).code === '23505',
+  );
+}
+
+function sourceIdentityConflict(sourceType: string, sourceId: string): ApiError {
+  return new ApiError(
+    409,
+    'source_identity_conflict',
+    'A knowledge source with the same type and id already exists under a different key.',
+    { details: { sourceType, sourceId } },
+  );
+}
+
 export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteResult> {
   validate(op);
   const source = op.source;
@@ -212,20 +251,31 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
       return { affected: 0, id: source.sourceKey };
     }
     const hashChanged = existing.contentHash !== source.contentHash;
-    await ctx.tx
-      .update(knowledgeSources)
-      .set({
-        sourceType: source.sourceType,
-        sourceId: source.sourceId,
-        title: source.title,
-        locator: source.locator as Record<string, unknown>,
-        contentHash: source.contentHash,
-        indexedHash: hashChanged ? existing.indexedHash : (source.indexedHash ?? null),
-        status: hashChanged ? 'pending' : source.status,
-        error: source.error ?? null,
-        updatedAt: new Date(source.updatedAt),
-      })
-      .where(where);
+    try {
+      await ctx.tx
+        .update(knowledgeSources)
+        .set({
+          sourceType: source.sourceType,
+          sourceId: source.sourceId,
+          title: source.title,
+          locator: source.locator as Record<string, unknown>,
+          contentHash: source.contentHash,
+          indexedHash: hashChanged ? existing.indexedHash : (source.indexedHash ?? null),
+          status: hashChanged ? 'pending' : source.status,
+          error: source.error ?? null,
+          // DA-08-10: updatedAt is server time; the schema $onUpdate
+          // supplies it. The client-sent value is never stored.
+        })
+        .where(where);
+    } catch (error) {
+      // DA-08-10: the update changes sourceType/sourceId, so it can
+      // collide with the second unique of another row; that is the
+      // same identity clash as on insert.
+      if (isUniqueViolation(error)) {
+        throw sourceIdentityConflict(source.sourceType, source.sourceId);
+      }
+      throw error;
+    }
     return { affected: 1, id: source.sourceKey };
   }
 
@@ -234,23 +284,41 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
   if (existing !== undefined) {
     return applyToExisting(existing);
   }
-  const inserted = await ctx.tx
-    .insert(knowledgeSources)
-    .values({
-      workspaceId: ctx.workspaceId,
-      sourceKey: source.sourceKey,
-      sourceType: source.sourceType,
-      sourceId: source.sourceId,
-      title: source.title,
-      locator: source.locator as Record<string, unknown>,
-      contentHash: source.contentHash,
-      indexedHash: source.indexedHash ?? null,
-      status: source.status,
-      error: source.error ?? null,
-      updatedAt: new Date(source.updatedAt),
-    })
-    .onConflictDoNothing()
-    .returning({ sourceKey: knowledgeSources.sourceKey });
+  let inserted: { sourceKey: string }[];
+  try {
+    inserted = await ctx.tx
+      .insert(knowledgeSources)
+      .values({
+        workspaceId: ctx.workspaceId,
+        sourceKey: source.sourceKey,
+        sourceType: source.sourceType,
+        sourceId: source.sourceId,
+        title: source.title,
+        locator: source.locator as Record<string, unknown>,
+        contentHash: source.contentHash,
+        indexedHash: source.indexedHash ?? null,
+        status: source.status,
+        error: source.error ?? null,
+        // DA-08-10: updatedAt is server time; defaultNow() supplies
+        // it. The client-sent value is never stored.
+      })
+      // DA-08-10: target the primary key only. An untargeted
+      // ON CONFLICT DO NOTHING also swallows a clash on the second
+      // unique (workspace_id, source_type, source_id), and the
+      // re-read by sourceKey then finds nothing and throws a 500.
+      .onConflictDoNothing({
+        target: [knowledgeSources.workspaceId, knowledgeSources.sourceKey],
+      })
+      .returning({ sourceKey: knowledgeSources.sourceKey });
+  } catch (error) {
+    // DA-08-10: with the conflict targeted at the primary key, a
+    // 23505 can only come from the second unique under a different
+    // key: a real identity clash, answered 409.
+    if (isUniqueViolation(error)) {
+      throw sourceIdentityConflict(source.sourceType, source.sourceId);
+    }
+    throw error;
+  }
   if (inserted.length > 0) {
     return { affected: 1, id: source.sourceKey };
   }

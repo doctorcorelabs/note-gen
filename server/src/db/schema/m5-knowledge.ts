@@ -15,7 +15,7 @@
 // logically (source_type plus source_id) so deleting a source never
 // blocks chunk cleanup by the index job.
 
-import { sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   bigint,
   check,
@@ -63,6 +63,10 @@ export const knowledgeSources = pgTable(
     ),
     uniqueIndex('knowledge_sources_workspace_type_id_key').on(t.workspaceId, t.sourceType, t.sourceId),
     index('knowledge_sources_workspace_type_status_idx').on(t.workspaceId, t.sourceType, t.status),
+    // DA-07-06: knowledge-list-sources orders by (updated_at DESC,
+    // source_key ASC); the (workspace_id, source_type, status) index
+    // cannot serve that order.
+    index('knowledge_sources_workspace_updated_idx').on(t.workspaceId, desc(t.updatedAt), t.sourceKey),
   ],
 );
 
@@ -92,12 +96,17 @@ export const vectorChunks = pgTable(
       'vector_chunks_source_type_check',
       sql`${t.sourceType} IN ('article', 'record', 'canvas')`,
     ),
+    // DA-07-11: chunk ids are 0-based sequence numbers; a dimension of
+    // 0 or less is not a real embedding. Both columns are nullable-safe:
+    // a CHECK on NULL passes, so the dimension check only constrains
+    // rows that carry a dimension.
+    check('vector_chunks_chunk_id_check', sql`${t.chunkId} >= 0`),
+    check('vector_chunks_embedding_dimensions_check', sql`${t.embeddingDimensions} > 0`),
     uniqueIndex('vector_chunks_workspace_source_chunk_key').on(
       t.workspaceId,
       t.sourceType,
       t.sourceId,
       t.chunkId,
     ),
-    index('vector_chunks_workspace_source_idx').on(t.workspaceId, t.sourceType, t.sourceId),
   ],
 );

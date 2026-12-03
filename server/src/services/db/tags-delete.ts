@@ -15,14 +15,19 @@
 //   owned by another workspace answers the same generic 404).
 // - A locked tag is never deleted: 409 tag_locked (kontrak 3.6).
 // - A tag still in use answers 409 tag_in_use with the affected
-//   record count in details.recordCount (kontrak section 6.2),
-//   unless `reassignTo` is given. "In use" counts distinct marks
-//   that reference the tag (a mark_tags membership or the primary
-//   tag), active and soft-deleted alike (soft delete keeps
-//   mark_tags rows), plus notes that reference the tag: notes.tagId is a RESTRICT foreign
+//   counts in details (kontrak section 6.2: record count in
+//   details.recordCount; DA-6 TAG-04 added notes; DA-08-24 added
+//   chat messages and activity events), unless `reassignTo` is
+//   given. "In use" counts distinct marks that reference the tag
+//   (a mark_tags membership or the primary tag), active and
+//   soft-deleted alike (soft delete keeps mark_tags rows), plus
+//   notes that reference the tag: notes.tagId is a RESTRICT foreign
 //   key, so a tag with notes is in use too, and refusing here keeps
 //   the handler from surfacing a foreign-key failure as a 500.
-//   Nothing is written on a refusal.
+//   Chat messages and activity events count as well: their tagId
+//   columns are SET NULL foreign keys, so a delete used to detach
+//   them silently (DA-08-24); refusing here keeps that loss from
+//   happening. Nothing is written on a refusal.
 // - With `reassignTo`, the target must exist in the same workspace
 //   and differ from the deleted tag: a missing or foreign target
 //   answers 400 tag_not_found (the marks-create precedent, kontrak
@@ -32,8 +37,9 @@
 //   membership to the target (duplicates dropped: a mark already
 //   carrying the target keeps one row), moves notes.tagId to the
 //   target (the same FK-preserving move; notes follow the tag
-//   rather than being deleted or orphaned), then deletes the tag
-//   row. The primary invariant holds after the move: every moved
+//   rather than being deleted or orphaned), moves chatMessages.tagId
+//   and activityEvents.tagId to the target (DA-08-24), then deletes
+//   the tag row. The primary invariant holds after the move: every moved
 //   primary is present in mark_tags under the target.
 // - No child-tag refusal and no last-tag refusal: upstream `delTag`
 //   refused both, but neither rule appears in the catalog, the
@@ -55,7 +61,7 @@
 
 import { and, eq } from 'drizzle-orm';
 import { ApiError } from '../../plugins/envelope.js';
-import { marks, markTags, notes, tags, type Database } from '../../db/index.js';
+import { activityEvents, chatMessages, marks, markTags, notes, tags, type Database } from '../../db/index.js';
 
 export const HANDLER_KIND = 'tags.delete' as const;
 
@@ -146,7 +152,19 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     .select({ id: notes.id })
     .from(notes)
     .where(and(eq(notes.workspaceId, ctx.workspaceId), eq(notes.tagId, op.id)));
-  const inUse = usedMarkIds.length > 0 || noteRows.length > 0;
+  // DA-08-24: chat messages and activity events reference tags
+  // through SET NULL foreign keys, so a delete used to detach
+  // them silently. They count as use, like marks and notes.
+  const messageRows = await ctx.tx
+    .select({ id: chatMessages.id })
+    .from(chatMessages)
+    .where(and(eq(chatMessages.workspaceId, ctx.workspaceId), eq(chatMessages.tagId, op.id)));
+  const eventRows = await ctx.tx
+    .select({ id: activityEvents.id })
+    .from(activityEvents)
+    .where(and(eq(activityEvents.workspaceId, ctx.workspaceId), eq(activityEvents.tagId, op.id)));
+  const inUse =
+    usedMarkIds.length > 0 || noteRows.length > 0 || messageRows.length > 0 || eventRows.length > 0;
   if (op.reassignTo === undefined) {
     if (inUse) {
       throw new ApiError(
@@ -154,8 +172,16 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
         'tag_in_use',
         'The tag is still in use. Reassign its records first.',
         // DA-6 TAG-04: notes count as in-use too, so the details
-        // carry both counts instead of records alone.
-        { details: { recordCount: usedMarkIds.length, noteCount: noteRows.length } },
+        // carry both counts instead of records alone. DA-08-24:
+        // chat messages and activity events count as well.
+        {
+          details: {
+            recordCount: usedMarkIds.length,
+            noteCount: noteRows.length,
+            messageCount: messageRows.length,
+            activityCount: eventRows.length,
+          },
+        },
       );
     }
     await ctx.tx
@@ -193,6 +219,16 @@ export async function handle(ctx: HandlerContext, op: unknown): Promise<WriteRes
     .update(notes)
     .set({ tagId: op.reassignTo })
     .where(and(eq(notes.workspaceId, ctx.workspaceId), eq(notes.tagId, op.id)));
+  // DA-08-24: chat messages and activity events follow the tag
+  // instead of being detached by the SET NULL foreign key.
+  await ctx.tx
+    .update(chatMessages)
+    .set({ tagId: op.reassignTo })
+    .where(and(eq(chatMessages.workspaceId, ctx.workspaceId), eq(chatMessages.tagId, op.id)));
+  await ctx.tx
+    .update(activityEvents)
+    .set({ tagId: op.reassignTo })
+    .where(and(eq(activityEvents.workspaceId, ctx.workspaceId), eq(activityEvents.tagId, op.id)));
   await ctx.tx
     .delete(tags)
     .where(and(eq(tags.workspaceId, ctx.workspaceId), eq(tags.id, op.id)));

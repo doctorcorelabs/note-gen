@@ -128,6 +128,13 @@ export interface RecordsRepository {
   // membership active-record counts.
   listTags(workspaceId: string): Promise<TagRow[]>;
 
+  // Single tag by id, with the same direct membership
+  // active-record count as listTags. Answers null when the tag
+  // does not exist in the workspace. DA-08-23: the single-tag
+  // route used to load the whole tag list and find in JS; the
+  // indexed query below replaces that scan.
+  getTag(workspaceId: string, tagId: number): Promise<TagRow | null>;
+
   // Create; an existing name answers 409 tag_name_taken.
   createTag(workspaceId: string, name: string): Promise<TagRow>;
 

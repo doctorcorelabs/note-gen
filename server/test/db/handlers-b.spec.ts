@@ -407,6 +407,48 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
       expect(row?.indexedHash).toBe('ix');
       expect(row?.title).toBe('New');
     });
+
+    it('answers 409 source_identity_conflict when the same type and id exist under another key (DA-08-10)', async () => {
+      await seedKnowledge(workspaceId, [
+        { key: 'article:other', type: 'article', id: 'notes/n1.md', hash: 'h1', status: 'ready', updatedAt: BASE_TIME, title: 'Other' },
+      ]);
+      const error = await expectApiErrorAsync(
+        run(handleKnowledgeUpsertSource, upsertOp()),
+        409,
+        'source_identity_conflict',
+      );
+      expect(error.details).toEqual({ sourceType: 'article', sourceId: 'notes/n1.md' });
+      const row = await readSource(workspaceId, 'article:other');
+      expect(row?.title).toBe('Other');
+      expect(row?.contentHash).toBe('h1');
+      expect(await readSource(workspaceId, sourceKeyFor(1))).toBeUndefined();
+    });
+
+    it('stores server time for updatedAt on insert, ignoring a client value far in the past (DA-08-10)', async () => {
+      const before = Date.now();
+      const result = await run(handleKnowledgeUpsertSource, upsertOp({ updatedAt: 1 }));
+      expect(result.affected).toBe(1);
+      const row = await readSource(workspaceId, sourceKeyFor(1));
+      const stored = row?.updatedAt.getTime() ?? 0;
+      expect(stored).toBeGreaterThanOrEqual(before - 1000);
+      expect(stored).toBeLessThanOrEqual(Date.now() + 1000);
+    });
+
+    it('stores server time for updatedAt on update, ignoring a client value far in the past (DA-08-10)', async () => {
+      await seedKnowledge(workspaceId, [
+        { key: sourceKeyFor(1), type: 'article', id: 'notes/n1.md', hash: 'h1', indexed: 'h1', status: 'ready', updatedAt: BASE_TIME, title: 'Old' },
+      ]);
+      const before = Date.now();
+      const result = await run(
+        handleKnowledgeUpsertSource,
+        upsertOp({ contentHash: 'h2', updatedAt: 1 }),
+      );
+      expect(result.affected).toBe(1);
+      const row = await readSource(workspaceId, sourceKeyFor(1));
+      const stored = row?.updatedAt.getTime() ?? 0;
+      expect(stored).toBeGreaterThanOrEqual(before - 1000);
+      expect(stored).toBeLessThanOrEqual(Date.now() + 1000);
+    });
   });
 
   describe('knowledge.updateStatus guard and transitions', () => {
@@ -510,19 +552,39 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
   });
 
   describe('knowledge.removeSource (D-12)', () => {
-    it('deletes only the source row and leaves chunks for the index job', async () => {
+    it('deletes the source row and its chunks in the same transaction (G24)', async () => {
       await seedKnowledge(workspaceId, [
         { key: sourceKeyFor(1), type: 'article', id: 'notes/n1.md', hash: 'h1', status: 'ready', updatedAt: BASE_TIME },
       ]);
-      await db.insert(vectorChunks).values({
-        workspaceId,
-        sourceType: 'article',
-        sourceId: 'notes/n1.md',
-        chunkId: 0,
-        content: 'chunk',
-        embedding: '[0.1]',
-        updatedAt: new Date(BASE_TIME),
-      });
+      await db.insert(vectorChunks).values([
+        {
+          workspaceId,
+          sourceType: 'article',
+          sourceId: 'notes/n1.md',
+          chunkId: 0,
+          content: 'chunk',
+          embedding: '[0.1]',
+          updatedAt: new Date(BASE_TIME),
+        },
+        {
+          workspaceId,
+          sourceType: 'article',
+          sourceId: 'notes/n1.md',
+          chunkId: 1,
+          content: 'chunk 2',
+          embedding: '[0.2]',
+          updatedAt: new Date(BASE_TIME),
+        },
+        {
+          workspaceId: otherWorkspaceId,
+          sourceType: 'article',
+          sourceId: 'notes/n1.md',
+          chunkId: 0,
+          content: 'foreign chunk',
+          embedding: '[0.9]',
+          updatedAt: new Date(BASE_TIME),
+        },
+      ]);
       const result = await run(handleKnowledgeRemoveSource, {
         kind: 'knowledge.removeSource',
         sourceKey: sourceKeyFor(1),
@@ -530,7 +592,10 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('group B handlers over Postgres
       expect(result).toEqual({ affected: 1, id: sourceKeyFor(1) });
       expect(await readSource(workspaceId, sourceKeyFor(1))).toBeUndefined();
       const chunks = await db.select().from(vectorChunks);
-      expect(chunks.filter((chunk) => chunk.workspaceId === workspaceId)).toHaveLength(1);
+      expect(chunks.filter((chunk) => chunk.workspaceId === workspaceId)).toHaveLength(0);
+      expect(
+        chunks.filter((chunk) => chunk.workspaceId === otherWorkspaceId),
+      ).toHaveLength(1);
     });
 
     it('answers affected 0 for an absent source', async () => {
