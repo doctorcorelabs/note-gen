@@ -555,7 +555,7 @@ function checkEngine(engineCmd, root) {
     if (!totals || typeof totals.transformed !== "number" || typeof totals.errors !== "number" || typeof totals.skipped !== "number") {
       return [`engine report ${reportPath} has no usable totals (expected schema version 1)`];
     }
-    console.log(`layer2 engine: report totals: transformed=${totals.transformed} unchanged=${totals.unchanged} skipped=${totals.skipped} errors=${totals.errors}`);
+    console.log(`layer2 engine: report totals: transformed=${totals.transformed} unchanged=${totals.unchanged} skipped=${totals.skipped} errors=${totals.errors} manualReviewFiles=${totals.manualReviewFiles ?? 0} unsupportedReported=${totals.unsupportedReported ?? 0}`);
     if (totals.transformed !== 0 || totals.skipped !== 0 || totals.errors !== 0) {
       const bad = (report.files || []).filter((f) => f.status !== "unchanged").map((f) => `${f.path} (${f.status})`).slice(0, 10);
       return [`engine dry-run not idempotent: transformed=${totals.transformed} skipped=${totals.skipped} errors=${totals.errors}${bad.length > 0 ? `; ${bad.join(", ")}` : ""}`];
