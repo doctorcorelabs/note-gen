@@ -100,6 +100,7 @@ import { createWebHttpAdapter } from "./http/http.web";
 import { createWebChannelAdapter } from "./invoke/channel.web";
 import { createWebInvokeAdapter } from "./invoke/web";
 import { createHandlerRegistry } from "./invoke/handlers";
+import { createValidatePluginPackageHandler } from "./invoke/plugin-validate-package-handler";
 import { createEmptyWorkspaceTrashHandler,
   createListWorkspaceTrashHandler,
   createMovePathsToTrashHandler,
@@ -354,6 +355,14 @@ export function registerWebAdapters(
   invokeHandlers.register(
     "empty_workspace_trash",
     createEmptyWorkspaceTrashHandler(trashHandlerDeps),
+  );
+  // Plugin package validation (AD-1193): JSON entry listing through
+  // the invoke router; the server validates and returns the totals.
+  invokeHandlers.register(
+    "plugin_validate_package",
+    createValidatePluginPackageHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
   );
   registerPlatformAdapter("invoke", createWebInvokeAdapter(invokeHandlers), ["web"]);
   registerPlatformAdapter(

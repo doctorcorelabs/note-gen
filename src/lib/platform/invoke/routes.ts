@@ -99,7 +99,17 @@ export const BACKEND_ROUTES: readonly BackendRoute[] = Object.freeze([
   },
   { command: "plugin_uninstall", method: "DELETE", path: "/api/plugins/{pluginId}", group: "plugins", phase: "3b" },
 
-  // Plugin packages (phase 3b).
+  // Plugin packages (phase 3b). AD-1193 (D-1 + D-3): package
+  // validation travels as JSON through the invoke router, carrying
+  // the entry listing ({ entries, archiveBytes }), never ZIP bytes.
+  // The browser extracts (AD-1166 D-2); the server validates.
+  {
+    command: "plugin_validate_package",
+    method: "POST",
+    path: "/api/plugins/validate-package",
+    group: "plugins",
+    phase: "3b",
+  },
   { command: "plugin_read_entry", method: "GET", path: "/api/plugins/{pluginId}/entry", group: "plugins", phase: "3b" },
   { command: "plugin_read_locale", method: "GET", path: "/api/plugins/{pluginId}/locale", group: "plugins", phase: "3b" },
   { command: "plugin_read_usage", method: "GET", path: "/api/plugins/{pluginId}/usage", group: "plugins", phase: "3b" },

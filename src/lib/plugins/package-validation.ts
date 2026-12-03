@@ -20,6 +20,14 @@
 // Transport choice and extraction placement are NOT decided here:
 // they are open decisions recorded in the W6 implementation record
 // (needs-decision). The limits above do not depend on them.
+//
+// AD-1193 decided both: transport is JSON through the invoke
+// router carrying the entry listing (never ZIP bytes), and the
+// server validates through its mirror of this module at
+// server/src/services/plugins/package-validation.ts (POST
+// /api/plugins/validate-package). Keep the limits and checks in
+// both files identical; a drift in either copy fails the other
+// copy's spec.
 
 import { PluginError } from '@notegen/plugin-api'
 
