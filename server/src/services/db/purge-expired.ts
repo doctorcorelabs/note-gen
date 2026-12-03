@@ -20,11 +20,13 @@
 //   sources; the purge removes rows whose expires_at has passed,
 //   which is the table's own expiry semantics. A grace period, if
 //   wanted, is a parent decision.
-// - audit_events, file_events, image_analysis_cache: retentions
-//   undecided in the sources; no purge function here. audit_events
-//   has a 90-day default in desain-auth 12.3 awaiting runbook
-//   ratification ("bukan sebagai kebijakan final"), so it is not
-//   treated as a decided purge rule.
+// - audit_events: retention 90 days, decided by AD-1192 D-5(b),
+//   ratifying the desain-auth 12.3 recommendation (which awaited
+//   runbook ratification). The cutoff is now minus 90 days,
+//   applied to created_at; the existing index on (created_at)
+//   serves the pruning scan.
+// - file_events, image_analysis_cache: retentions undecided in
+//   the sources; no purge function here.
 //
 // Each function deletes at most one batch (default 1000 rows) and
 // reports how many rows it removed, so a host can loop until the
@@ -34,6 +36,7 @@
 import { inArray, lt } from 'drizzle-orm';
 import {
   accountActionTokens,
+  auditEvents,
   idempotencyKeys,
   type Database,
 } from '../../db/index.js';
@@ -41,6 +44,7 @@ import {
 export type DbTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export const ACCOUNT_ACTION_TOKEN_GRACE_DAYS = 30;
+export const AUDIT_EVENTS_RETENTION_DAYS = 90;
 
 export const DEFAULT_PURGE_BATCH_LIMIT = 1000;
 
@@ -58,6 +62,12 @@ export interface PurgeResult {
 export function accountActionTokenCutoff(now: Date): Date {
   return new Date(
     now.getTime() - ACCOUNT_ACTION_TOKEN_GRACE_DAYS * 24 * 60 * 60 * 1000,
+  );
+}
+
+export function auditEventsCutoff(now: Date): Date {
+  return new Date(
+    now.getTime() - AUDIT_EVENTS_RETENTION_DAYS * 24 * 60 * 60 * 1000,
   );
 }
 
@@ -107,11 +117,40 @@ export async function purgeExpiredAccountActionTokens(
   return { table: 'account_action_tokens', deleted: deleted.length, cutoff };
 }
 
+// Audit events older than the 90-day retention (AD-1192, D-5(b)).
+// Deletes by created_at only and reports the count, never the
+// content. Proxy log rows (plugin_proxy_fetch,
+// plugin_proxy_ssrf_rejected) live in this table, so this is the
+// pruning rule for the proxy logs too.
+export async function purgeExpiredAuditEvents(
+  tx: DbTransaction,
+  options: PurgeOptions = {},
+): Promise<PurgeResult> {
+  const now = options.now ?? new Date();
+  const batchLimit = options.batchLimit ?? DEFAULT_PURGE_BATCH_LIMIT;
+  const cutoff = auditEventsCutoff(now);
+  const rows = await tx
+    .select({ id: auditEvents.id })
+    .from(auditEvents)
+    .where(lt(auditEvents.createdAt, cutoff))
+    .orderBy(auditEvents.createdAt)
+    .limit(batchLimit);
+  if (rows.length === 0) {
+    return { table: 'audit_events', deleted: 0, cutoff };
+  }
+  const deleted = await tx
+    .delete(auditEvents)
+    .where(inArray(auditEvents.id, rows.map((row) => row.id)))
+    .returning({ id: auditEvents.id });
+  return { table: 'audit_events', deleted: deleted.length, cutoff };
+}
+
 export async function purgeAllExpired(
   tx: DbTransaction,
   options: PurgeOptions = {},
 ): Promise<PurgeResult[]> {
   const idempotency = await purgeExpiredIdempotencyKeys(tx, options);
   const tokens = await purgeExpiredAccountActionTokens(tx, options);
-  return [idempotency, tokens];
+  const audit = await purgeExpiredAuditEvents(tx, options);
+  return [idempotency, tokens, audit];
 }

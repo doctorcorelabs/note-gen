@@ -56,6 +56,25 @@ export const API_GENERAL_IP_LIMIT_PER_MINUTE = 60;
 export const API_UPLOAD_LIMIT_PER_MINUTE = 20;
 export const API_EXPORT_LIMIT_PER_10_MINUTES = 5;
 
+// Plugin proxy rate limits (AD-1192, D-4; DA-14-K02). Fixed window
+// 60 seconds, no separate burst (burst = minute limit). On limit:
+// 429 + Retry-After 60 seconds, mapped to RuntimeFailure by the
+// proxy module (AD-1160 D-4/D-8). The proxy module itself does not
+// exist yet (gate P3 not passed); these numbers are the single
+// source of truth it will enforce, and the counting helpers in
+// middleware/rate-limit.ts already implement them.
+export const PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE = 60;
+export const PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE = 240;
+export const PLUGIN_PROXY_WINDOW_MS = 60 * 1000;
+export const PLUGIN_PROXY_RETRY_AFTER_SECONDS = 60;
+// Probing bucket (AD-1192, D-4(e)): allowlist/SSRF-rejected
+// attempts, tighter than legitimate fetches.
+export const PLUGIN_PROXY_PROBING_LIMIT_PER_MINUTE = 10;
+// Egress (AD-1192, D-4(f)): bytes per minute. 20 MiB = 10 full-size
+// 2 MiB responses; the 4x ratio follows 240/60.
+export const PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE = 20 * 1024 * 1024;
+export const PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE = 80 * 1024 * 1024;
+
 // Agent token values (F2-1 wave G-F2-1d, desain-auth.md
 // sections 11.3 and 11.5). Expiry is mandatory. Prod rule
 // (decision 10A, 1 Dec 2026): at most 30 days, default 30 days;
@@ -123,6 +142,12 @@ export const AUDIT_EVENT_TYPES = {
   agentTokenCreated: 'agent_token_created',
   agentTokenRevoked: 'agent_token_revoked',
   agentTokenUsed: 'agent_token_used',
+  // Plugin proxy log events (AD-1192, D-5(a)): proxy logs live in
+  // the existing audit_events table, with new event types for a
+  // proxy fetch and an SSRF rejection. A separate table was
+  // rejected; no schema change.
+  pluginProxyFetch: 'plugin_proxy_fetch',
+  pluginProxySsrfRejected: 'plugin_proxy_ssrf_rejected',
 } as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[keyof typeof AUDIT_EVENT_TYPES];

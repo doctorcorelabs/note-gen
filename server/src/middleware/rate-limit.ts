@@ -39,6 +39,12 @@ import {
   LOGIN_ACCOUNT_IP_FAILURE_LIMIT,
   LOGIN_FAILURE_WINDOW_MS,
   LOGIN_IP_FAILURE_LIMIT,
+  PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE,
+  PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE,
+  PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_PROBING_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_WINDOW_MS,
   SETUP_IP_LIMIT,
   SETUP_WINDOW_MS,
 } from '../auth/values.js';
@@ -125,6 +131,32 @@ export async function recordFailureBucket(input: {
       rateLimitKey(input.scope, input.rawKey, secret),
       new Date(startMs),
       new Date(startMs + input.windowMs),
+    ),
+  );
+}
+
+// Atomically adds `amount` to a bucket and returns the new total.
+// The byte-counting variant of recordFailureBucket: egress buckets
+// accumulate response bytes, not request counts (AD-1192 D-4(f)).
+// Same atomic increment-and-check discipline as the setup scope.
+export async function recordBucketAmount(input: {
+  store: AuthStore;
+  scope: string;
+  rawKey: string;
+  authSecret: string | undefined;
+  windowMs: number;
+  nowMs: number;
+  amount: number;
+}): Promise<number> {
+  const secret = requireAuthSecret(input.authSecret);
+  const startMs = windowStartMs(input.nowMs, input.windowMs);
+  return unavailableOnDbError(() =>
+    input.store.incrementBucket(
+      input.scope,
+      rateLimitKey(input.scope, input.rawKey, secret),
+      new Date(startMs),
+      new Date(startMs + input.windowMs),
+      input.amount,
     ),
   );
 }
@@ -436,6 +468,123 @@ export async function checkAndCountFuzzyRequest(input: {
     allowed:
       accountHits <= API_GENERAL_ACCOUNT_LIMIT_PER_MINUTE &&
       ipHits <= API_GENERAL_IP_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
+export const PLUGIN_PROXY_PLUGIN_SCOPE = 'plugin_proxy:plugin';
+export const PLUGIN_PROXY_WORKSPACE_SCOPE = 'plugin_proxy:workspace';
+export const PLUGIN_PROXY_PROBING_SCOPE = 'plugin_proxy:probing';
+export const PLUGIN_PROXY_EGRESS_PLUGIN_SCOPE = 'plugin_proxy:egress_plugin';
+export const PLUGIN_PROXY_EGRESS_WORKSPACE_SCOPE = 'plugin_proxy:egress_workspace';
+
+// Plugin proxy limits (AD-1192, D-4; AD-1160 D-4/D-8 form). Fixed
+// window 60 seconds, no separate burst (burst = minute limit).
+// One atomic increment per bucket (the setup-scope discipline),
+// so concurrent requests cannot overshoot by more than the
+// increment race the store already accepts. A denial is answered
+// 429 with Retry-After 60 (secondsUntilWindowEnd at a window start
+// is exactly 60) and mapped to RuntimeFailure by the proxy module;
+// this module only decides, it does not send. The proxy route does
+// not exist yet (gate P3 not passed); these helpers are the
+// enforcement primitives it will call. Bucket keys are HMAC-SHA256
+// values, never raw identifiers (see rateLimitKey).
+export async function checkAndCountPluginProxyFetch(input: {
+  store: AuthStore;
+  pluginId: string;
+  workspaceId: string;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  const windowMs = PLUGIN_PROXY_WINDOW_MS;
+  const pluginHits = await recordFailureBucket({
+    store: input.store,
+    scope: PLUGIN_PROXY_PLUGIN_SCOPE,
+    rawKey: input.pluginId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  const workspaceHits = await recordFailureBucket({
+    store: input.store,
+    scope: PLUGIN_PROXY_WORKSPACE_SCOPE,
+    rawKey: input.workspaceId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed:
+      pluginHits <= PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE &&
+      workspaceHits <= PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
+// Probing bucket (AD-1192, D-4(e)): allowlist/SSRF-rejected
+// attempts are limited to 10 per minute per plugin, tighter than
+// legitimate fetches, so rejected probing is not free. The proxy
+// calls this once per rejected attempt.
+export async function checkAndCountPluginProxyProbing(input: {
+  store: AuthStore;
+  pluginId: string;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  const hits = await recordFailureBucket({
+    store: input.store,
+    scope: PLUGIN_PROXY_PROBING_SCOPE,
+    rawKey: input.pluginId,
+    authSecret: input.authSecret,
+    windowMs: PLUGIN_PROXY_WINDOW_MS,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed: hits <= PLUGIN_PROXY_PROBING_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, PLUGIN_PROXY_WINDOW_MS),
+  };
+}
+
+// Egress buckets (AD-1192, D-4(f)): 20 MiB per minute per plugin,
+// 80 MiB per minute per workspace. The proxy calls this once per
+// fetch with the response byte count already received; the total
+// is the window budget consumed so far. A denial means the window
+// budget is exhausted and the fetch is answered 429 /
+// RuntimeFailure (the proxy drops the body).
+export async function checkAndCountPluginProxyEgress(input: {
+  store: AuthStore;
+  pluginId: string;
+  workspaceId: string;
+  responseBytes: number;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  if (!Number.isInteger(input.responseBytes) || input.responseBytes < 0) {
+    throw new Error('responseBytes must be a non-negative integer.');
+  }
+  const windowMs = PLUGIN_PROXY_WINDOW_MS;
+  const pluginBytes = await recordBucketAmount({
+    store: input.store,
+    scope: PLUGIN_PROXY_EGRESS_PLUGIN_SCOPE,
+    rawKey: input.pluginId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+    amount: input.responseBytes,
+  });
+  const workspaceBytes = await recordBucketAmount({
+    store: input.store,
+    scope: PLUGIN_PROXY_EGRESS_WORKSPACE_SCOPE,
+    rawKey: input.workspaceId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+    amount: input.responseBytes,
+  });
+  return {
+    allowed:
+      pluginBytes <= PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE &&
+      workspaceBytes <= PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE,
     retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
   };
 }

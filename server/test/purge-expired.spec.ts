@@ -3,8 +3,9 @@
 // See LICENSE and FORK.md.
 
 // Tests for the G08 retention sweep (purge-expired.ts):
-// per-table delete functions for expired idempotency_keys and
-// account_action_tokens rows.
+// per-table delete functions for expired idempotency_keys,
+// account_action_tokens, and audit_events (90-day retention,
+// AD-1192 D-5(b)) rows.
 //
 // The cutoff arithmetic runs always, without a database. The
 // database tests run only when PURGE_WRITE_DATABASE_URL is set.
@@ -25,19 +26,24 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
   accountActionTokens,
+  auditEvents,
   createDb,
   idempotencyKeys,
   users,
   type Database,
   type DbHandle,
 } from '../src/db/index.js';
+import { AUDIT_EVENT_TYPES } from '../src/auth/values.js';
 import { runMigrations } from '../src/db/migrate.js';
 import {
   ACCOUNT_ACTION_TOKEN_GRACE_DAYS,
+  AUDIT_EVENTS_RETENTION_DAYS,
   DEFAULT_PURGE_BATCH_LIMIT,
   accountActionTokenCutoff,
+  auditEventsCutoff,
   purgeAllExpired,
   purgeExpiredAccountActionTokens,
+  purgeExpiredAuditEvents,
   purgeExpiredIdempotencyKeys,
 } from '../src/services/db/purge-expired.js';
 
@@ -46,6 +52,12 @@ describe('purge cutoff arithmetic (no database)', () => {
     expect(ACCOUNT_ACTION_TOKEN_GRACE_DAYS).toBe(30);
     const now = new Date('2026-12-02T00:00:00.000Z');
     expect(accountActionTokenCutoff(now)).toEqual(new Date('2026-11-02T00:00:00.000Z'));
+  });
+
+  it('applies the 90-day retention to audit events (AD-1192, D-5(b))', () => {
+    expect(AUDIT_EVENTS_RETENTION_DAYS).toBe(90);
+    const now = new Date('2026-12-02T00:00:00.000Z');
+    expect(auditEventsCutoff(now)).toEqual(new Date('2026-09-03T00:00:00.000Z'));
   });
 
   it('defaults to a 1000-row batch', () => {
@@ -136,6 +148,15 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('purge-expired against Postgres
     return rows.length;
   }
 
+  async function seedAuditEvent(createdAt: Date, eventType: string): Promise<void> {
+    await db.insert(auditEvents).values({ userId, eventType, createdAt });
+  }
+
+  async function countAuditEvents(): Promise<number> {
+    const rows = await db.select({ id: auditEvents.id }).from(auditEvents);
+    return rows.length;
+  }
+
   it('deletes only expired idempotency keys and honors the batch limit', async () => {
     const now = new Date();
     const past = new Date(now.getTime() - 60 * 60 * 1000);
@@ -174,7 +195,31 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('purge-expired against Postgres
     expect(await countActionTokens()).toBe(2);
   });
 
-  it('purgeAllExpired sweeps both tables in one call', async () => {
+  it('purges audit events only after the 90-day retention', async () => {
+    const now = new Date();
+    const day = 24 * 60 * 60 * 1000;
+    await seedAuditEvent(new Date(now.getTime() - 100 * day), AUDIT_EVENT_TYPES.pluginProxyFetch);
+    await seedAuditEvent(
+      new Date(now.getTime() - 100 * day),
+      AUDIT_EVENT_TYPES.pluginProxySsrfRejected,
+    );
+    await seedAuditEvent(new Date(now.getTime() - 100 * day), AUDIT_EVENT_TYPES.loginSucceeded);
+    await seedAuditEvent(new Date(now.getTime() - 10 * day), AUDIT_EVENT_TYPES.pluginProxyFetch);
+
+    const first = await db.transaction((tx) =>
+      purgeExpiredAuditEvents(tx, { now, batchLimit: 2 }),
+    );
+    expect(first.table).toBe('audit_events');
+    expect(first.deleted).toBe(2);
+    expect(first.cutoff).toEqual(auditEventsCutoff(now));
+    const second = await db.transaction((tx) => purgeExpiredAuditEvents(tx, { now }));
+    expect(second.deleted).toBe(1);
+    const third = await db.transaction((tx) => purgeExpiredAuditEvents(tx, { now }));
+    expect(third.deleted).toBe(0);
+    expect(await countAuditEvents()).toBe(1);
+  });
+
+  it('purgeAllExpired sweeps all three tables in one call', async () => {
     const now = new Date();
     const past = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000);
     await seedIdempotencyKey(past, `all-1-${randomUUID()}`);
@@ -184,6 +229,7 @@ describe.skipIf(TEST_DATABASE_URL === undefined)('purge-expired against Postgres
     expect(results.map((row) => [row.table, row.deleted])).toEqual([
       ['idempotency_keys', 1],
       ['account_action_tokens', 1],
+      ['audit_events', 0],
     ]);
   });
 });

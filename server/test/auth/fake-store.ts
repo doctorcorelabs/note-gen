@@ -388,10 +388,16 @@ export class FakeAuthStore implements AuthStore {
     return this.buckets.get(this.bucketKey(scope, rateKey, windowStart)) ?? 0;
   }
 
-  async incrementBucket(scope: string, rateKey: string, windowStart: Date, _expiresAt: Date): Promise<number> {
+  async incrementBucket(
+    scope: string,
+    rateKey: string,
+    windowStart: Date,
+    _expiresAt: Date,
+    amount = 1,
+  ): Promise<number> {
     void _expiresAt;
     const key = this.bucketKey(scope, rateKey, windowStart);
-    const next = (this.buckets.get(key) ?? 0) + 1;
+    const next = (this.buckets.get(key) ?? 0) + amount;
     this.buckets.set(key, next);
     return next;
   }

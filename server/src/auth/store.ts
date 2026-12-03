@@ -182,7 +182,16 @@ export interface AuthStore {
   clearLockout(userId: string): Promise<void>;
 
   readBucketHits(scope: string, rateKey: string, windowStart: Date): Promise<number>;
-  incrementBucket(scope: string, rateKey: string, windowStart: Date, expiresAt: Date): Promise<number>;
+  // Adds `amount` to a bucket (default 1) and returns the new
+  // total. Count buckets use the default; byte buckets (plugin
+  // proxy egress, AD-1192 D-4(f)) pass the response byte count.
+  incrementBucket(
+    scope: string,
+    rateKey: string,
+    windowStart: Date,
+    expiresAt: Date,
+    amount?: number,
+  ): Promise<number>;
 
   // Agent tokens (F2-1 wave G-F2-1d, desain-auth.md section
   // 11). Creation and revocation write their audit event in
@@ -580,13 +589,19 @@ export class DrizzleAuthStore implements AuthStore {
     return rows[0]?.hits ?? 0;
   }
 
-  async incrementBucket(scope: string, rateKey: string, windowStart: Date, expiresAt: Date): Promise<number> {
+  async incrementBucket(
+    scope: string,
+    rateKey: string,
+    windowStart: Date,
+    expiresAt: Date,
+    amount = 1,
+  ): Promise<number> {
     const rows = await this.db
       .insert(rateLimitBuckets)
-      .values({ scope, rateKey, windowStart, hits: 1, expiresAt })
+      .values({ scope, rateKey, windowStart, hits: amount, expiresAt })
       .onConflictDoUpdate({
         target: [rateLimitBuckets.scope, rateLimitBuckets.rateKey, rateLimitBuckets.windowStart],
-        set: { hits: sql`${rateLimitBuckets.hits} + 1` },
+        set: { hits: sql`${rateLimitBuckets.hits} + ${amount}` },
       })
       .returning({ hits: rateLimitBuckets.hits });
     return rows[0]?.hits ?? 0;

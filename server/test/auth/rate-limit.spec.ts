@@ -9,7 +9,20 @@
 import type { FastifyReply } from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
+  AUDIT_EVENT_TYPES,
+  PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE,
+  PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE,
+  PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_PROBING_LIMIT_PER_MINUTE,
+  PLUGIN_PROXY_RETRY_AFTER_SECONDS,
+  PLUGIN_PROXY_WINDOW_MS,
+} from '../../src/auth/values.js';
+import {
   checkAndCountGeneralApiLimit,
+  checkAndCountPluginProxyEgress,
+  checkAndCountPluginProxyFetch,
+  checkAndCountPluginProxyProbing,
   checkAndCountSetupAttempt,
   checkFailureBucket,
   checkGeneralApiLimit,
@@ -273,5 +286,153 @@ describe('sendRateLimited', () => {
       ok: false,
       error: { code: 'rate_limited', message: 'Too many requests.', requestId: 'req-1', retryable: true, details: {} },
     });
+  });
+});
+
+describe('plugin proxy limits (AD-1192, D-4)', () => {
+  it('locks the decided numbers', () => {
+    expect(PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE).toBe(60);
+    expect(PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE).toBe(240);
+    expect(PLUGIN_PROXY_WINDOW_MS).toBe(60 * 1000);
+    expect(PLUGIN_PROXY_RETRY_AFTER_SECONDS).toBe(60);
+    expect(PLUGIN_PROXY_PROBING_LIMIT_PER_MINUTE).toBe(10);
+    expect(PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE).toBe(20 * 1024 * 1024);
+    expect(PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE).toBe(80 * 1024 * 1024);
+  });
+
+  it('locks the proxy audit event types (AD-1192, D-5(a))', () => {
+    expect(AUDIT_EVENT_TYPES.pluginProxyFetch).toBe('plugin_proxy_fetch');
+    expect(AUDIT_EVENT_TYPES.pluginProxySsrfRejected).toBe('plugin_proxy_ssrf_rejected');
+  });
+
+  it('allows 60 fetches per plugin, denies the 61st with Retry-After 60', async () => {
+    const store = new FakeAuthStore();
+    const input = {
+      store,
+      pluginId: 'plugin-a',
+      workspaceId: 'workspace-a',
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    for (let i = 0; i < 60; i += 1) {
+      expect((await checkAndCountPluginProxyFetch(input)).allowed).toBe(true);
+    }
+    const denied = await checkAndCountPluginProxyFetch(input);
+    expect(denied.allowed).toBe(false);
+    // TEST_NOW_MS is exactly on a window start, so the window ends
+    // 60 seconds later: Retry-After is the decided 60.
+    expect(denied.retryAfterSeconds).toBe(60);
+  });
+
+  it('denies the 241st fetch in a workspace even when each plugin is under 60', async () => {
+    const store = new FakeAuthStore();
+    for (let i = 0; i < 240; i += 1) {
+      const decision = await checkAndCountPluginProxyFetch({
+        store,
+        pluginId: `plugin-${i}`,
+        workspaceId: 'workspace-b',
+        authSecret: TEST_AUTH_SECRET,
+        nowMs: TEST_NOW_MS,
+      });
+      expect(decision.allowed).toBe(true);
+    }
+    const denied = await checkAndCountPluginProxyFetch({
+      store,
+      pluginId: 'plugin-240',
+      workspaceId: 'workspace-b',
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    });
+    expect(denied.allowed).toBe(false);
+  });
+
+  it('starts a new window empty', async () => {
+    const store = new FakeAuthStore();
+    const input = {
+      store,
+      pluginId: 'plugin-c',
+      workspaceId: 'workspace-c',
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    for (let i = 0; i < 60; i += 1) {
+      await checkAndCountPluginProxyFetch(input);
+    }
+    expect((await checkAndCountPluginProxyFetch(input)).allowed).toBe(false);
+    expect(
+      (await checkAndCountPluginProxyFetch({ ...input, nowMs: TEST_NOW_MS + 60 * 1000 })).allowed,
+    ).toBe(true);
+  });
+
+  it('allows 10 probing attempts per plugin, denies the 11th', async () => {
+    const store = new FakeAuthStore();
+    const input = {
+      store,
+      pluginId: 'plugin-d',
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    for (let i = 0; i < 10; i += 1) {
+      expect((await checkAndCountPluginProxyProbing(input)).allowed).toBe(true);
+    }
+    expect((await checkAndCountPluginProxyProbing(input)).allowed).toBe(false);
+  });
+
+  it('allows exactly 20 MiB of egress per plugin, denies the next byte', async () => {
+    const store = new FakeAuthStore();
+    const twoMib = 2 * 1024 * 1024;
+    const input = {
+      store,
+      pluginId: 'plugin-e',
+      workspaceId: 'workspace-e',
+      responseBytes: twoMib,
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    };
+    for (let i = 0; i < 10; i += 1) {
+      expect((await checkAndCountPluginProxyEgress(input)).allowed).toBe(true);
+    }
+    expect(
+      (await checkAndCountPluginProxyEgress({ ...input, responseBytes: 1 })).allowed,
+    ).toBe(false);
+  });
+
+  it('allows exactly 80 MiB of egress per workspace, denies the next byte', async () => {
+    const store = new FakeAuthStore();
+    const twoMib = 2 * 1024 * 1024;
+    for (let i = 0; i < 40; i += 1) {
+      const decision = await checkAndCountPluginProxyEgress({
+        store,
+        pluginId: `plugin-f-${i}`,
+        workspaceId: 'workspace-f',
+        responseBytes: twoMib,
+        authSecret: TEST_AUTH_SECRET,
+        nowMs: TEST_NOW_MS,
+      });
+      expect(decision.allowed).toBe(true);
+    }
+    const denied = await checkAndCountPluginProxyEgress({
+      store,
+      pluginId: 'plugin-f-40',
+      workspaceId: 'workspace-f',
+      responseBytes: 1,
+      authSecret: TEST_AUTH_SECRET,
+      nowMs: TEST_NOW_MS,
+    });
+    expect(denied.allowed).toBe(false);
+  });
+
+  it('rejects a negative egress byte count', async () => {
+    const store = new FakeAuthStore();
+    await expect(
+      checkAndCountPluginProxyEgress({
+        store,
+        pluginId: 'plugin-g',
+        workspaceId: 'workspace-g',
+        responseBytes: -1,
+        authSecret: TEST_AUTH_SECRET,
+        nowMs: TEST_NOW_MS,
+      }),
+    ).rejects.toThrow('non-negative integer');
   });
 });
