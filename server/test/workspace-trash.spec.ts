@@ -5,11 +5,17 @@
 // HTTP contract tests for the workspace trash routes (V3-05 part 3):
 // DELETE file/folder to trash, batch move to trash, list, restore,
 // purge one, and empty all
-// (kontrak 3.1, desain-workspace-api.md 2.8 and 5.2). The app is buildApp
-// with a temp workspace root; the trash routes arrive through the
-// workspace-structure registration adapter (rank 60, W4-WIRE), and
-// this spec proves the routes behave end to end under the frozen
-// auth hook and envelope.
+// (kontrak 3.1, desain-workspace-api.md 2.8 and 5.2). The app is a
+// standalone Fastify instance built from the same frozen plugin
+// functions buildApp uses, with the trash routes registered
+// directly and a stub identity resolver, following the move spec
+// setupIdempotent precedent: production wiring passes the Drizzle
+// identity resolver (workspace-structure adapter), so these tests
+// cannot run against buildApp with the placeholder database URL,
+// because every trash request would fail closed 503 against the
+// dead database. The read routes are registered as well, so the
+// visible-tree test keeps proving trash hides files from list and
+// stat until restored.
 //
 // File name note: the root .gitignore ignores "*.test.*", which
 // would silently drop a file named workspace-trash.test.ts from
@@ -19,21 +25,78 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import type { ServerConfig } from '../src/config.js';
 import {
   defaultVerifyOrigin,
   readCsrfTokenHeader,
+  registerAuthHooks,
   type SessionPrincipal,
+  type VerifySessionFn,
 } from '../src/middleware/auth-hook.js';
+import { registerErrorHandling } from '../src/plugins/error-handler.js';
+import { registerRequestId, requestIdFromHeaders } from '../src/plugins/request-id.js';
+import { registerWorkspaceReadRoutes } from '../src/routes/workspace-read.js';
+import { registerWorkspaceTrashRoutes } from '../src/routes/workspace-trash.js';
+import type { WorkspaceIdentityResolver } from '../src/services/workspace/write-ports.js';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
 const TEST_PRINCIPAL: SessionPrincipal = {
   userId: 'test-user',
   role: 'user',
   sessionId: 'good-session',
+};
+// Second account (S-P0-14 isolation tests): same shared workspace
+// root in this slice (S-P0-13 owns the per-workspace root), a
+// different trash directory.
+const TEST_PRINCIPAL_B: SessionPrincipal = {
+  userId: 'test-user-b',
+  role: 'user',
+  sessionId: 'good-session-b',
+};
+// Principal with no workspace: the resolver returns null.
+const TEST_PRINCIPAL_NOWS: SessionPrincipal = {
+  userId: 'test-user-nows',
+  role: 'user',
+  sessionId: 'good-session-nows',
+};
+// Principal whose user id is not a safe path segment.
+const TEST_PRINCIPAL_EVIL: SessionPrincipal = {
+  userId: 'evil/user',
+  role: 'user',
+  sessionId: 'good-session-evil',
+};
+
+const TEST_WORKSPACE_A = 'test-workspace';
+const TEST_WORKSPACE_B = 'test-workspace-b';
+
+const resolveIdentity: WorkspaceIdentityResolver = async (principal) => {
+  if (principal.userId === 'test-user') {
+    return { workspaceId: TEST_WORKSPACE_A, userId: principal.userId, actorId: undefined };
+  }
+  if (principal.userId === 'test-user-b') {
+    return { workspaceId: TEST_WORKSPACE_B, userId: principal.userId, actorId: undefined };
+  }
+  if (principal.userId === 'evil/user') {
+    return { workspaceId: TEST_WORKSPACE_A, userId: principal.userId, actorId: undefined };
+  }
+  return null;
+};
+
+const verifySession: VerifySessionFn = async ({ sessionId }) => {
+  if (sessionId === 'good-session') {
+    return TEST_PRINCIPAL;
+  }
+  if (sessionId === 'good-session-b') {
+    return TEST_PRINCIPAL_B;
+  }
+  if (sessionId === 'good-session-nows') {
+    return TEST_PRINCIPAL_NOWS;
+  }
+  if (sessionId === 'good-session-evil') {
+    return TEST_PRINCIPAL_EVIL;
+  }
+  return null;
 };
 
 const AUTH_HEADERS = {
@@ -42,42 +105,33 @@ const AUTH_HEADERS = {
   'x-csrf-token': 'good-csrf',
 } as const;
 
+const AUTH_HEADERS_B = {
+  cookie: 'notegen_session=good-session-b',
+  origin: TEST_ORIGIN,
+  'x-csrf-token': 'good-csrf',
+} as const;
+
+const AUTH_HEADERS_NOWS = {
+  cookie: 'notegen_session=good-session-nows',
+  origin: TEST_ORIGIN,
+  'x-csrf-token': 'good-csrf',
+} as const;
+
+const AUTH_HEADERS_EVIL = {
+  cookie: 'notegen_session=good-session-evil',
+  origin: TEST_ORIGIN,
+  'x-csrf-token': 'good-csrf',
+} as const;
+
 const READ_HEADERS = {
   cookie: 'notegen_session=good-session',
 } as const;
 
-const JSON_HEADERS = { 'content-type': 'application/json' } as const;
+const READ_HEADERS_B = {
+  cookie: 'notegen_session=good-session-b',
+} as const;
 
-function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  return {
-    host: '127.0.0.1',
-    port: 3001,
-    databaseUrl: 'postgres://placeholder/placeholder',
-    workspaceRoot: '/tmp',
-    nodeEnv: 'development',
-    logLevel: 'silent',
-    checkTimeoutMs: 2000,
-    overallTimeoutMs: 5000,
-    warnings: [],
-    registrationMode: 'closed',
-    publicBaseUrl: TEST_ORIGIN,
-    trustProxy: false,
-    cookieSecure: true,
-    cfAccessEnabled: false,
-    cfAccessTeamDomain: undefined,
-    cfAccessAud: undefined,
-    cfAccessServiceAud: undefined,
-    cfAccessJwksCacheTtlSeconds: 3600,
-    jwtAudience: undefined,
-    authSecretConfigured: false,
-    authSecretLengthOk: false,
-    encryptionKeyConfigured: false,
-    setupTokenConfigured: false,
-    setupTokenLengthOk: false,
-    maxBodyBytes: 1048576,
-    ...overrides,
-  };
-}
+const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 
 interface Fixture {
   app: FastifyInstance;
@@ -89,22 +143,32 @@ let fixture: Fixture | undefined;
 
 async function setup(
   makeTrashRoot?: (parent: string, root: string) => Promise<string>,
+  resolver: WorkspaceIdentityResolver | null = resolveIdentity,
 ): Promise<Fixture> {
   const parent = await realpath(await mkdtemp(join(tmpdir(), 'notegen-trash-')));
   const root = join(parent, 'workspace');
   await mkdir(root, { recursive: true });
   const trashRoot = makeTrashRoot === undefined ? undefined : await makeTrashRoot(parent, root);
-  const app = await buildApp({
-    config: testConfig({
-      workspaceRoot: root,
-      ...(trashRoot === undefined ? {} : { trashRoot }),
-    }),
-    pool: null,
-    version: 'test',
-    verifySession: async ({ sessionId }) => (sessionId === 'good-session' ? TEST_PRINCIPAL : null),
+  const app = Fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: (request) => requestIdFromHeaders(request.headers),
+  });
+  registerRequestId(app);
+  registerErrorHandling(app, { version: 'test' });
+  registerAuthHooks(app, {
+    verifySession,
     verifyCsrf: async (request) => readCsrfTokenHeader(request) === 'good-csrf',
     verifyOrigin: defaultVerifyOrigin,
+    canonicalOrigin: TEST_ORIGIN,
   });
+  await registerWorkspaceReadRoutes(app, { workspaceRoot: root });
+  await registerWorkspaceTrashRoutes(app, {
+    workspaceRoot: root,
+    ...(trashRoot === undefined ? {} : { trashRoot }),
+    ...(resolver === null ? {} : { resolveIdentity: resolver }),
+  });
+  await app.ready();
   fixture = { app, root, parent };
   return fixture;
 }
@@ -131,10 +195,14 @@ async function exists(fsPath: string): Promise<boolean> {
   return (await lstat(fsPath).catch(() => null)) !== null;
 }
 
-async function trashRootOf(parent: string): Promise<string | null> {
+async function trashDirOf(
+  parent: string,
+  userId = 'test-user',
+  workspaceId = TEST_WORKSPACE_A,
+): Promise<string | null> {
   const names = await readdir(parent);
   const found = names.find((name) => name.startsWith('.notegen-trash-'));
-  return found === undefined ? null : join(parent, found);
+  return found === undefined ? null : join(parent, found, userId, workspaceId);
 }
 
 function dataOf(res: { json(): unknown }): Record<string, unknown> {
@@ -152,21 +220,26 @@ function errorOf(res: { json(): unknown }): {
 async function trashPaths(
   app: FastifyInstance,
   paths: unknown[],
+  headers: Record<string, string> = { ...AUTH_HEADERS },
 ): Promise<{ statusCode: number; data: Record<string, unknown> }> {
   const res = await app.inject({
     method: 'POST',
     url: '/api/workspace/trash',
-    headers: { ...AUTH_HEADERS, ...JSON_HEADERS },
+    headers: { ...headers, ...JSON_HEADERS },
     payload: JSON.stringify({ paths }),
   });
   return { statusCode: res.statusCode, data: dataOf(res) };
 }
 
-async function listTrash(app: FastifyInstance, query = ''): Promise<Record<string, unknown>> {
+async function listTrash(
+  app: FastifyInstance,
+  query = '',
+  headers: Record<string, string> = { ...READ_HEADERS },
+): Promise<Record<string, unknown>> {
   const res = await app.inject({
     method: 'GET',
     url: `/api/workspace/trash${query}`,
-    headers: { ...READ_HEADERS },
+    headers: { ...headers },
   });
   expect(res.statusCode).toBe(200);
   return dataOf(res);
@@ -182,10 +255,10 @@ describe('POST /api/workspace/trash', () => {
     expect(data['notFound']).toEqual([]);
     expect(data['rejected']).toEqual([]);
     expect(await exists(join(root, 'notes/one.md'))).toBe(false);
-    const trashRoot = await trashRootOf(parent);
-    expect(trashRoot).not.toBeNull();
-    expect((trashRoot as string).startsWith(`${parent}/`)).toBe(true);
-    expect((trashRoot as string).startsWith(`${root}/`)).toBe(false);
+    const trashDir = await trashDirOf(parent);
+    expect(trashDir).not.toBeNull();
+    expect((trashDir as string).startsWith(`${parent}/`)).toBe(true);
+    expect((trashDir as string).startsWith(`${root}/`)).toBe(false);
     const listed = await listTrash(app);
     expect(listed['totalCount']).toBe(1);
     expect(listed['totalSize']).toBe(7);
@@ -364,7 +437,7 @@ describe('GET /api/workspace/trash', () => {
     expect(listed['hasMore']).toBe(false);
     expect(listed['totalCount']).toBe(0);
     expect(listed['totalSize']).toBe(0);
-    expect(await trashRootOf(parent)).toBeNull();
+    expect(await trashDirOf(parent)).toBeNull();
   });
 
   it('paginates with totals over all entries', async () => {
@@ -601,8 +674,8 @@ describe('POST /api/workspace/trash/:id/restore', () => {
     await trashPaths(app, ['a.md']);
     const listed = await listTrash(app);
     const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
-    const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, entry['id'] as string, 'blob'), { recursive: true, force: true });
+    const trashDir = (await trashDirOf(parent)) as string;
+    await rm(join(trashDir, entry['id'] as string, 'blob'), { recursive: true, force: true });
     const res = await app.inject({
       method: 'POST',
       url: `/api/workspace/trash/${entry['id'] as string}/restore`,
@@ -650,8 +723,8 @@ describe('DELETE /api/workspace/trash/:id', () => {
     expect(data['id']).toBe(entry['id']);
     expect(data['purged']).toBe(true);
     expect(typeof data['purgedAt']).toBe('string');
-    const trashRoot = (await trashRootOf(parent)) as string;
-    expect(await exists(join(trashRoot, entry['id'] as string))).toBe(false);
+    const trashDir = (await trashDirOf(parent)) as string;
+    expect(await exists(join(trashDir, entry['id'] as string))).toBe(false);
     expect((await listTrash(app))['totalCount']).toBe(0);
     const again = await app.inject({
       method: 'DELETE',
@@ -675,8 +748,8 @@ describe('DELETE /api/workspace/trash/:id', () => {
     await trashPaths(app, ['a.md']);
     const listed = await listTrash(app);
     const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
-    const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, entry['id'] as string, 'blob'), { recursive: true, force: true });
+    const trashDir = (await trashDirOf(parent)) as string;
+    await rm(join(trashDir, entry['id'] as string, 'blob'), { recursive: true, force: true });
     const missing = await app.inject({
       method: 'DELETE',
       url: `/api/workspace/trash/${entry['id'] as string}`,
@@ -759,8 +832,8 @@ describe('DELETE /api/workspace/trash', () => {
     const listed = await listTrash(app);
     const entries = listed['entries'] as Array<Record<string, unknown>>;
     const bad = entries.find((e) => e['originalPath'] === 'a.md') as Record<string, unknown>;
-    const trashRoot = (await trashRootOf(parent)) as string;
-    await rm(join(trashRoot, bad['id'] as string, 'blob'), { recursive: true, force: true });
+    const trashDir = (await trashDirOf(parent)) as string;
+    await rm(join(trashDir, bad['id'] as string, 'blob'), { recursive: true, force: true });
     const res = await app.inject({
       method: 'DELETE',
       url: '/api/workspace/trash',
@@ -1068,5 +1141,196 @@ describe('explicit trash root (F-05-11)', () => {
     expect(data['moved']).toEqual(['a.md']);
     expect(await exists(trashRootPath)).toBe(true);
     expect((await listTrash(app))['totalCount']).toBe(1);
+  });
+});
+
+describe('trash isolation per workspace (S-P0-14, AD-1112)', () => {
+  it('stores entries in the per-workspace directory, outside the root', async () => {
+    const { app, root, parent } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    const trashDir = (await trashDirOf(parent)) as string;
+    expect(trashDir.endsWith(join('test-user', TEST_WORKSPACE_A))).toBe(true);
+    const listed = await listTrash(app);
+    const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    expect(await exists(join(trashDir, entry['id'] as string, 'blob'))).toBe(true);
+    const trashDirB = (await trashDirOf(parent, 'test-user-b', TEST_WORKSPACE_B)) as string;
+    expect(await exists(trashDirB)).toBe(false);
+    expect(await exists(join(trashDir, '..', TEST_WORKSPACE_B))).toBe(false);
+  });
+
+  it('B sees an empty trash while A has entries', async () => {
+    const { app, root } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    const listedB = await listTrash(app, '', { ...READ_HEADERS_B });
+    expect(listedB['entries']).toEqual([]);
+    expect(listedB['totalCount']).toBe(0);
+    expect(listedB['totalSize']).toBe(0);
+    expect((await listTrash(app))['totalCount']).toBe(1);
+  });
+
+  it('B cannot restore an A entry: 404 and the entry stays', async () => {
+    const { app, root, parent } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    const listed = await listTrash(app);
+    const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/workspace/trash/${entry['id'] as string}/restore`,
+      headers: { ...AUTH_HEADERS_B, ...JSON_HEADERS },
+      payload: JSON.stringify({}),
+    });
+    expect(res.statusCode).toBe(404);
+    expect(errorOf(res).code).toBe('not_found');
+    expect((await listTrash(app))['totalCount']).toBe(1);
+    const trashDir = (await trashDirOf(parent)) as string;
+    expect(await exists(join(trashDir, entry['id'] as string, 'blob'))).toBe(true);
+    expect(await exists(join(root, 'a.md'))).toBe(false);
+  });
+
+  it('B cannot purge an A entry: 404 and the entry stays', async () => {
+    const { app, root, parent } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    const listed = await listTrash(app);
+    const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/workspace/trash/${entry['id'] as string}`,
+      headers: { ...AUTH_HEADERS_B },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(errorOf(res).code).toBe('not_found');
+    const trashDir = (await trashDirOf(parent)) as string;
+    expect(await exists(join(trashDir, entry['id'] as string))).toBe(true);
+    expect((await listTrash(app))['totalCount']).toBe(1);
+  });
+
+  it('purgeAll only purges the caller entries', async () => {
+    const { app, root } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    await seed(root, 'b.md', 'bb');
+    await trashPaths(app, ['b.md'], { ...AUTH_HEADERS_B });
+    expect((await listTrash(app))['totalCount']).toBe(1);
+    expect((await listTrash(app, '', { ...READ_HEADERS_B }))['totalCount']).toBe(1);
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/workspace/trash',
+      headers: { ...AUTH_HEADERS_B, ...JSON_HEADERS },
+      payload: JSON.stringify({ confirm: true }),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(dataOf(res)['purged']).toBe(1);
+    expect(dataOf(res)['failed']).toBe(0);
+    expect((await listTrash(app, '', { ...READ_HEADERS_B }))['totalCount']).toBe(0);
+    expect((await listTrash(app))['totalCount']).toBe(1);
+  });
+
+  it('A and B entries with the same original path do not collide', async () => {
+    const { app, root } = await setup();
+    await seed(root, 'a.md', 'aaa');
+    await trashPaths(app, ['a.md']);
+    await seed(root, 'a.md', 'b');
+    await trashPaths(app, ['a.md'], { ...AUTH_HEADERS_B });
+    const listedA = await listTrash(app);
+    const listedB = await listTrash(app, '', { ...READ_HEADERS_B });
+    const entryA = (listedA['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    const entryB = (listedB['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    expect(entryA['id']).not.toBe(entryB['id']);
+    expect(entryA['size']).toBe(3);
+    expect(entryB['size']).toBe(1);
+    const restored = await app.inject({
+      method: 'POST',
+      url: `/api/workspace/trash/${entryA['id'] as string}/restore`,
+      headers: { ...AUTH_HEADERS, ...JSON_HEADERS },
+      payload: JSON.stringify({}),
+    });
+    expect(restored.statusCode).toBe(200);
+    expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('aaa');
+    expect((await listTrash(app))['totalCount']).toBe(0);
+    expect((await listTrash(app, '', { ...READ_HEADERS_B }))['totalCount']).toBe(1);
+  });
+
+  it('entries with null deletedBy are invisible to their own account (D5)', async () => {
+    const { app, root, parent } = await setup();
+    await seed(root, 'a.md', 'a');
+    await trashPaths(app, ['a.md']);
+    const listed = await listTrash(app);
+    const entry = (listed['entries'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    const trashDir = (await trashDirOf(parent)) as string;
+    const metaPath = join(trashDir, entry['id'] as string, 'meta.json');
+    const meta = JSON.parse(await readFile(metaPath, 'utf8')) as Record<string, unknown>;
+    expect(meta['deletedBy']).toBe('test-user');
+    meta['deletedBy'] = null;
+    await writeFile(metaPath, JSON.stringify(meta), 'utf8');
+    expect((await listTrash(app))['totalCount']).toBe(0);
+    const restore = await app.inject({
+      method: 'POST',
+      url: `/api/workspace/trash/${entry['id'] as string}/restore`,
+      headers: { ...AUTH_HEADERS, ...JSON_HEADERS },
+      payload: JSON.stringify({}),
+    });
+    expect(restore.statusCode).toBe(404);
+    expect(errorOf(restore).code).toBe('not_found');
+    const purge = await app.inject({
+      method: 'DELETE',
+      url: `/api/workspace/trash/${entry['id'] as string}`,
+      headers: { ...AUTH_HEADERS },
+    });
+    expect(purge.statusCode).toBe(404);
+    expect(errorOf(purge).code).toBe('not_found');
+    expect(await exists(join(trashDir, entry['id'] as string, 'blob'))).toBe(true);
+  });
+
+  it('a principal with no workspace answers 404', async () => {
+    const { app } = await setup();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/trash',
+      headers: { cookie: 'notegen_session=good-session-nows' },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(errorOf(res).code).toBe('not_found');
+    const move = await app.inject({
+      method: 'POST',
+      url: '/api/workspace/trash',
+      headers: { ...AUTH_HEADERS_NOWS, ...JSON_HEADERS },
+      payload: JSON.stringify({ paths: ['a.md'] }),
+    });
+    expect(move.statusCode).toBe(404);
+    expect(errorOf(move).code).toBe('not_found');
+  });
+
+  it('an unsafe identity segment answers 503', async () => {
+    const { app } = await setup();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/trash',
+      headers: { cookie: 'notegen_session=good-session-evil' },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(errorOf(res).code).toBe('service_unavailable');
+  });
+
+  it('trash without a resolver answers 503', async () => {
+    const { app } = await setup(undefined, null);
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/workspace/trash',
+      headers: { ...READ_HEADERS },
+    });
+    expect(listed.statusCode).toBe(503);
+    expect(errorOf(listed).code).toBe('service_unavailable');
+    const moved = await app.inject({
+      method: 'POST',
+      url: '/api/workspace/trash',
+      headers: { ...AUTH_HEADERS, ...JSON_HEADERS },
+      payload: JSON.stringify({ paths: ['a.md'] }),
+    });
+    expect(moved.statusCode).toBe(503);
+    expect(errorOf(moved).code).toBe('service_unavailable');
   });
 });

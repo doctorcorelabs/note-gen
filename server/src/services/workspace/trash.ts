@@ -11,14 +11,28 @@
 // from here, so there is exactly one trash engine (kontrak section
 // 5, V1-17 2.4).
 //
-// Location (AD-17, desain-workspace-api.md 5.1): trash lives OUTSIDE
-// the workspace root, as a sibling directory. The canonical name is
-// `.notegen-trash-<workspace-id>`; no workspace UUID exists yet (the
-// session-to-workspace mapping is future work), so the default name
-// derives a stable 12-hex suffix from the SHA-256 of the resolved
-// root path. An explicit trashRoot dep overrides the default (the
-// TRASH_ROOT deployment knob); it is rejected when it equals the
-// root or sits inside it. Trash stays on the same filesystem as the
+// Location (AD-17, desain-workspace-api.md 5.1; S-P0-14, AD-1112
+// D3/D5, desain-isolasi-multi-account.md 4.2): trash lives OUTSIDE
+// the workspace root, as a sibling directory, and PER WORKSPACE.
+// The trash parent is the explicit TRASH_ROOT deployment knob, or
+// the derived sibling default `.notegen-trash-<12-hex>` next to the
+// root (the 12-hex suffix derives from the SHA-256 of the resolved
+// root path, as before). Inside the parent, one directory per
+// identity holds that identity's entries:
+//
+//   <trash-parent>/<userId>/<workspaceId>/<uuid>/meta.json
+//   <trash-parent>/<userId>/<workspaceId>/<uuid>/blob
+//
+// Every operation resolves the caller's identity first and only
+// ever touches that identity's directory. Entries whose
+// `deletedBy` is not the caller's user id are invisible: list
+// skips them, restore and purge answer the generic 404, purgeAll
+// leaves them alone. A null `deletedBy` never passes the
+// ownership check (D5): legacy null entries are only attributed
+// during the migration script, never at request time. Directory
+// separation is the authorization boundary; the `deletedBy`
+// comparison inside the directory is defense in depth, not the
+// mechanism itself. Trash stays on the same filesystem as the
 // root when possible so moves are renames; a cross-filesystem move
 // falls back to copy plus verify plus remove, and a failed verify
 // leaves the source in place.
@@ -101,6 +115,7 @@ import {
   type ValidatedWorkspacePath,
 } from '../../lib/paths.js';
 import { buildRevision, contentHash } from '../../lib/revision.js';
+import type { WorkspaceIdentity } from './write-ports.js';
 import { parseLimit } from './read.js';
 
 export const DEFAULT_TRASH_LIMIT = 50;
@@ -210,12 +225,25 @@ export interface MoveToTrashOptions {
   // either kind per item.
   expectedKind?: TrashKind;
   actorId?: string;
+  // The caller's resolved identity. Required: the trash directory
+  // is derived from it, and the entry's deletedBy is set to its
+  // user id. There is no anonymous or shared trash.
+  identity: TrashIdentity;
 }
+
+// Server-side identity for trash ownership (S-P0-14): the user id
+// and workspace id resolved from the session principal, never from
+// the client. The routes obtain it from the identity resolver;
+// the service never resolves it itself.
+export type TrashIdentity = Pick<WorkspaceIdentity, 'userId' | 'workspaceId'>;
 
 export interface RestoreOptions {
   // Restore target. Undefined means the original path.
   target?: string;
   actorId?: string;
+  // The caller's resolved identity. Required: restore only ever
+  // reads entries from the caller's own trash directory.
+  identity: TrashIdentity;
 }
 
 interface TrashMetadata {
@@ -567,7 +595,35 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     }
   }
 
-  async function trashRootFor(rootReal: string): Promise<string> {
+  // Identity segments become filesystem path segments, so they must
+  // be single safe segments. Both values come from server-side
+  // sources (the session principal and the database), so a value
+  // that fails this check is a server-side data problem, answered
+  // fail-closed with 503 rather than joined into a path.
+  const IDENTITY_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+  function assertSafeIdentitySegment(value: string): void {
+    if (!IDENTITY_SEGMENT_PATTERN.test(value)) {
+      throw ApiError.serviceUnavailable();
+    }
+  }
+
+  function trashDirForIdentity(trashParent: string, identity: TrashIdentity): string {
+    assertSafeIdentitySegment(identity.userId);
+    assertSafeIdentitySegment(identity.workspaceId);
+    return join(trashParent, identity.userId, identity.workspaceId);
+  }
+
+  // Defense in depth inside the caller's own trash directory: an
+  // entry is owned by the caller only when its deletedBy is the
+  // caller's user id. Null never passes (D5). Directory separation
+  // is the authorization boundary; this comparison only guards
+  // against a misplaced entry inside the directory.
+  function isOwnedBy(meta: TrashMetadata, identity: TrashIdentity): boolean {
+    return meta.deletedBy !== null && meta.deletedBy === identity.userId;
+  }
+
+  async function trashParentFor(rootReal: string): Promise<string> {
     if (deps.trashRoot !== undefined && deps.trashRoot !== '') {
       const resolved = resolve(deps.trashRoot);
       const real = await realpathOrAncestor(resolved);
@@ -578,6 +634,11 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     }
     const suffix = createHash('sha256').update(rootReal, 'utf8').digest('hex').slice(0, 12);
     return join(dirname(rootReal), `.notegen-trash-${suffix}`);
+  }
+
+  async function trashRootFor(rootReal: string, identity: TrashIdentity): Promise<string> {
+    const parent = await trashParentFor(rootReal);
+    return trashDirForIdentity(parent, identity);
   }
 
   async function readEntryMetadata(entryDir: string, expectedId: string): Promise<TrashMetadata | null> {
@@ -791,7 +852,7 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
 
   async function moveToTrash(
     rawPath: unknown,
-    options: MoveToTrashOptions = {},
+    options: MoveToTrashOptions,
   ): Promise<MoveToTrashResult> {
     let validated: ValidatedWorkspacePath;
     try {
@@ -838,7 +899,7 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
       }
       revision = buildRevision(workspaceKey, validated.path, bytes);
     }
-    const trashRoot = await trashRootFor(rootReal);
+    const trashRoot = await trashRootFor(rootReal, options.identity);
     await mkdir(trashRoot, { recursive: true });
     let entryDir: string | null = null;
     let id = '';
@@ -870,7 +931,10 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
       entryCount,
       revision,
       deletedAt,
-      deletedBy: options.actorId ?? null,
+      // Ownership is the caller's user id (S-P0-14). New entries
+      // never carry a null deletedBy; null only ever exists on
+      // legacy entries, which the migration attributes (D5).
+      deletedBy: options.identity.userId,
     };
     try {
       await writeMetadataAtomic(entryDir, meta);
@@ -900,12 +964,12 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
 
   async function moveBatch(
     rawPaths: readonly unknown[],
-    options: { actorId?: string } = {},
+    options: { actorId?: string; identity: TrashIdentity },
   ): Promise<BatchMoveResult> {
     // Fail the whole request up front when the workspace is
     // unavailable, instead of reporting every item as rejected.
     const rootReal = await requireRoot();
-    const trashRoot = await trashRootFor(rootReal);
+    const trashRoot = await trashRootFor(rootReal, options.identity);
     const trashedPaths = new Set(
       (await readAllMetadata(trashRoot)).map((meta) => meta.originalPath),
     );
@@ -929,7 +993,10 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
         continue;
       }
       try {
-        const result = await moveToTrash(item, { actorId: options.actorId });
+        const result = await moveToTrash(item, {
+          actorId: options.actorId,
+          identity: options.identity,
+        });
         moved.push(result.path);
         trashedPaths.add(result.path);
       } catch (error) {
@@ -965,12 +1032,21 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     return { moved, notFound, rejected };
   }
 
-  async function list(query: { cursor?: unknown; limit?: unknown }): Promise<ListTrashResult> {
+  async function list(
+    query: { cursor?: unknown; limit?: unknown },
+    identity: TrashIdentity,
+  ): Promise<ListTrashResult> {
     const limit = parseLimit(query.limit, DEFAULT_TRASH_LIMIT, MAX_TRASH_LIMIT);
     const cursor = decodeTrashCursor(query.cursor);
     const rootReal = await requireRoot();
-    const trashRoot = await trashRootFor(rootReal);
-    const entries = (await readAllMetadata(trashRoot)).map(entryFromMetadata).sort(compareTrashEntries);
+    const trashRoot = await trashRootFor(rootReal, identity);
+    // Only the caller's own entries: the directory is already
+    // per-identity, and the deletedBy comparison drops any
+    // misplaced entry (including legacy nulls) from the answer.
+    const entries = (await readAllMetadata(trashRoot))
+      .filter((meta) => isOwnedBy(meta, identity))
+      .map(entryFromMetadata)
+      .sort(compareTrashEntries);
     const totalCount = entries.length;
     const totalSize = entries.reduce((sum, entry) => sum + entry.size, 0);
     let start = 0;
@@ -1007,14 +1083,14 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
 
   async function restore(
     idInput: unknown,
-    options: RestoreOptions = {},
+    options: RestoreOptions,
   ): Promise<RestoreResult> {
     if (typeof idInput !== 'string' || !UUID_PATTERN.test(idInput)) {
       throw ApiError.notFound();
     }
     const rootReal = await requireRoot();
     const workspaceKey = deps.workspaceKey ?? rootReal;
-    const trashRoot = await trashRootFor(rootReal);
+    const trashRoot = await trashRootFor(rootReal, options.identity);
     const entryDir = join(trashRoot, idInput);
     const entryStats = await lstat(entryDir).catch(() => null);
     if (entryStats === null || !entryStats.isDirectory()) {
@@ -1023,6 +1099,11 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     const meta = await readEntryMetadata(entryDir, idInput);
     if (meta === null) {
       throw ApiError.internalError();
+    }
+    // A foreign entry answers the same generic 404 as an unknown
+    // id, so the response never reveals that the entry exists.
+    if (!isOwnedBy(meta, options.identity)) {
+      throw ApiError.notFound();
     }
     const blobPath = join(entryDir, BLOB_NAME);
     const blobStats = await lstat(blobPath).catch(() => null);
@@ -1039,6 +1120,10 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     if (validated.hidden) {
       throw ApiError.invalidPath();
     }
+    // The restore target is the workspace root as wired (S-P0-13
+    // moves the root itself per identity; until it lands, the root
+    // here is still the shared one, so full end-to-end isolation
+    // needs S-P0-13 merged alongside this slice).
     const targetFs = join(rootReal, ...validated.segments);
     const existing = await lstat(targetFs).catch(() => null);
     if (existing !== null) {
@@ -1117,12 +1202,12 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     };
   }
 
-  async function purge(idInput: unknown): Promise<PurgeResult> {
+  async function purge(idInput: unknown, identity: TrashIdentity): Promise<PurgeResult> {
     if (typeof idInput !== 'string' || !UUID_PATTERN.test(idInput)) {
       throw ApiError.notFound();
     }
     const rootReal = await requireRoot();
-    const trashRoot = await trashRootFor(rootReal);
+    const trashRoot = await trashRootFor(rootReal, identity);
     const entryDir = join(trashRoot, idInput);
     const entryStats = await lstat(entryDir).catch(() => null);
     if (entryStats === null || !entryStats.isDirectory()) {
@@ -1131,6 +1216,11 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     const meta = await readEntryMetadata(entryDir, idInput);
     if (meta === null) {
       throw ApiError.internalError();
+    }
+    // A foreign entry answers the same generic 404 as an unknown
+    // id, so the response never reveals that the entry exists.
+    if (!isOwnedBy(meta, identity)) {
+      throw ApiError.notFound();
     }
     const blobStats = await lstat(join(entryDir, BLOB_NAME)).catch(() => null);
     if (blobStats === null) {
@@ -1142,9 +1232,9 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
     return { id: idInput, purged: true, purgedAt: new Date().toISOString() };
   }
 
-  async function purgeAll(): Promise<PurgeAllResult> {
+  async function purgeAll(identity: TrashIdentity): Promise<PurgeAllResult> {
     const rootReal = await requireRoot();
-    const trashRoot = await trashRootFor(rootReal);
+    const trashRoot = await trashRootFor(rootReal, identity);
     let dirents;
     try {
       dirents = await readdir(trashRoot, { withFileTypes: true });
@@ -1167,6 +1257,12 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
         failures.push({ id: name, code: 'internal_error' });
         continue;
       }
+      // Entries that are not the caller's are left alone and not
+      // reported: they are not the caller's to purge, and a
+      // failure entry would reveal their existence.
+      if (!isOwnedBy(meta, identity)) {
+        continue;
+      }
       const blobStats = await lstat(join(entryDir, BLOB_NAME)).catch(() => null);
       if (blobStats === null) {
         failures.push({ id: name, code: 'trash_blob_missing' });
@@ -1187,13 +1283,15 @@ export function createWorkspaceTrash(deps: WorkspaceTrashDeps) {
   // trash root that cannot be created or written (the live
   // UTANG-UJI-10 root cause) now warns at startup instead of
   // failing the first delete. The probe checks write access on
-  // the root, or on the nearest existing ancestor when the root
-  // does not exist yet, so listing an empty trash still creates
-  // nothing. Never throws.
+  // the trash PARENT (there is no identity at boot; the
+  // per-identity directories are created lazily on first move),
+  // or on the nearest existing ancestor when the parent does not
+  // exist yet, so listing an empty trash still creates nothing.
+  // Never throws.
   async function probeTrashRoot(): Promise<boolean> {
     try {
       const rootReal = await requireRoot();
-      let candidate = await trashRootFor(rootReal);
+      let candidate = await trashParentFor(rootReal);
       for (;;) {
         try {
           await access(candidate, fsConstants.W_OK);
