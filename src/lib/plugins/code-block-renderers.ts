@@ -109,6 +109,12 @@ class RendererService {
         const policy = `default-src 'none'; script-src 'nonce-${token}' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src blob:; worker-src blob:; form-action 'none'; base-uri 'none'`
         // The blob document and its workers inherit the opaque frame's CSP.
         // Only the trusted outer shell can navigate a frame, and only to a blob.
+        // DA-14-N12: the two parent.postMessage calls inside this template
+        // use '*' because the inner document is a blob URL created by the
+        // srcdoc outer frame, so it inherits the outer frame's opaque
+        // origin and a deployment-origin targetOrigin would never match.
+        // The control is the per-load random token plus the source and
+        // token checks in the relay below.
         const report = `window.addEventListener('error',()=>parent.postMessage({type:'renderer.error',token:'${token}'},'*'));window.addEventListener('unhandledrejection',()=>parent.postMessage({type:'renderer.error',token:'${token}'},'*'));`
         const inner = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}; frame-src 'none'"><meta name="referrer" content="no-referrer"></head><body><script nonce="${token}">${report}</script><script nonce="${token}">${script.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
         const embedded = JSON.stringify(inner).replace(/</g, '\\u003c')
@@ -138,9 +144,19 @@ class RendererService {
               else this.current.resolve(data.result)
             } else if (data?.type === 'renderer.readAsset') void this.readAsset(data)
           }
+          // DA-14-N12: '*' is required here too: the target window is the
+          // opaque-origin srcdoc outer frame, so the deployment origin
+          // would not match and init would never arrive. The token plus
+          // the transferred MessageChannel port identify the intended frame.
           frame.contentWindow?.postMessage({ type: 'notegen:code-block-renderer-init', protocol: 1, token }, '*', [channel.port2])
         }
         window.addEventListener('message', this.readyListener)
+        // DA-14-N12: the three parent.postMessage calls inside this
+        // template use '*': 'renderer.loaded' goes from the opaque-origin
+        // srcdoc frame to the host, and the relay re-posts the inner blob
+        // frame's messages only after checking source and token. A
+        // deployment-origin targetOrigin would never match an opaque
+        // origin, so no call here can be tightened.
         frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}; frame-src blob:"></head><body><iframe id="renderer" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe><script nonce="${token}">(() => {const frame=document.getElementById('renderer');const url=URL.createObjectURL(new Blob([${embedded}],{type:'text/html'}));let initialized=false;frame.addEventListener('load',()=>{if(frame.getAttribute('src')===url)parent.postMessage({type:'renderer.loaded',token:'${token}'},'*')});window.addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.type==='renderer.error'&&event.data.token==='${token}')parent.postMessage(event.data,'*');if(initialized||event.source!==parent||event.data?.type!=='notegen:code-block-renderer-init'||event.data.token!=='${token}'||event.ports.length!==1)return;initialized=true;frame.contentWindow.postMessage(event.data,'*',event.ports)});window.addEventListener('pagehide',()=>URL.revokeObjectURL(url),{once:true});frame.src=url})()</script></body></html>`
         document.body.appendChild(frame)
       })().catch(reason => this.dispose(errorMessage(reason)))

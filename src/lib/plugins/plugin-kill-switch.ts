@@ -33,6 +33,14 @@
  * plus a redeploy. There is no runtime toggle. The phase type is a
  * closed union, so only a source change can supply another value.
  *
+ * The desktop-only platform gate in host.ts is not the restraining
+ * mechanism on web: getPluginPlatform() reports 'desktop' on web, so
+ * that gate passes there by construction. What restrains execution is
+ * this switch (G0-G3 above), never the platform gate. The honest
+ * platform value ('web') and the app version are separate work
+ * (DA-14-N05, DA-14-N06); until they land, no reader may cite the
+ * platform gate as protection.
+ *
  * Scope limit, stated honestly: this is the build-static layer only.
  * There is no runtime kill that takes effect without a redeploy yet
  * (F8 section 10.5, H4-KILL Q1). The 39 UI surfaces of inventory V2-32
