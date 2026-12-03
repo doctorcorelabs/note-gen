@@ -366,8 +366,8 @@ describe('POST /api/workspace/reconcile', () => {
     expect(body.data.full).toBe(true);
     expect(body.data.dryRun).toBe(false);
     expect(Number.isNaN(Date.parse(body.data.startedAt))).toBe(false);
-    await registry.waitForIdle();
-    const report = registry.lastReport();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report).not.toBeNull();
     expect(report?.status).toBe('completed');
     expect(report?.filesScanned).toBe(2);
@@ -391,8 +391,8 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
-    const report = registry.lastReport();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report?.driftFound).toBe(1);
     expect(report?.categories.orphanDisk).toBe(1);
     expect(report?.driftPaths).toEqual(['extra.md']);
@@ -411,8 +411,8 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
-    const report = registry.lastReport();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report?.driftFound).toBe(1);
     expect(report?.categories.phantomIndex).toBe(1);
     expect(report?.driftPaths).toEqual(['gone.md']);
@@ -430,8 +430,8 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
-    const report = registry.lastReport();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report?.driftFound).toBe(1);
     expect(report?.categories.hashMismatch).toBe(1);
     expect(report?.driftPaths).toEqual(['a.md']);
@@ -451,8 +451,8 @@ describe('POST /api/workspace/reconcile', () => {
     const body = response.json() as SuccessBody;
     expect(body.data.full).toBe(true);
     expect(body.data.dryRun).toBe(false);
-    await registry.waitForIdle();
-    expect(registry.lastReport()?.driftFound).toBe(0);
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    expect(registry.lastReport(TEST_WORKSPACE_ID)?.driftFound).toBe(0);
   });
 
   it('rejects invalid requests with 400', async () => {
@@ -492,8 +492,8 @@ describe('POST /api/workspace/reconcile', () => {
     });
     expect(malformed.statusCode).toBe(400);
     assertErrorBody(malformed.json(), 'invalid_json');
-    expect(registry.running()).toBeNull();
-    expect(registry.lastRecord()).toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)).toBeNull();
+    expect(registry.lastRecord(TEST_WORKSPACE_ID)).toBeNull();
   });
 
   it('names the rejected field for an unknown body field', async () => {
@@ -540,7 +540,7 @@ describe('POST /api/workspace/reconcile', () => {
     expect(second.statusCode).toBe(409);
     assertErrorBody(second.json(), 'reconcile_already_running');
     gate.resolve();
-    await registry.waitForIdle();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
     expect(index.calls).toBe(1);
     const third = await app.inject({
       method: 'POST',
@@ -552,7 +552,7 @@ describe('POST /api/workspace/reconcile', () => {
     expect((third.json() as SuccessBody).data.jobId).not.toBe(
       (first.json() as SuccessBody).data.jobId,
     );
-    await registry.waitForIdle();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
     expect(index.calls).toBe(2);
   });
 
@@ -569,9 +569,9 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
     expect(repairs.calls).toHaveLength(0);
-    const report = registry.lastReport();
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report?.driftFound).toBe(1);
     expect(report?.driftRepaired).toBe(0);
     expect(report?.driftRemaining).toBe(1);
@@ -590,11 +590,11 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
     expect(repairs.calls).toHaveLength(1);
     expect(repairs.calls[0]?.workspaceId).toBe(TEST_WORKSPACE_ID);
     expect(repairs.calls[0]?.drift.map((entry) => entry.path)).toEqual(['extra.md']);
-    const report = registry.lastReport();
+    const report = registry.lastReport(TEST_WORKSPACE_ID);
     expect(report?.driftFound).toBe(1);
     expect(report?.driftRepaired).toBe(1);
     expect(report?.driftRemaining).toBe(0);
@@ -613,11 +613,11 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
     expect(await readFile(join(wsRoot, 'a.md'), 'utf8')).toBe('alpha');
     expect(await readFile(join(wsRoot, 'sub', 'b.md'), 'utf8')).toBe('beta');
     expect((await readdir(wsRoot)).sort()).toEqual(['a.md', 'sub']);
-    expect(registry.lastReport()?.driftFound).toBe(3);
+    expect(registry.lastReport(TEST_WORKSPACE_ID)?.driftFound).toBe(3);
   });
 
   it('marks the job failed and frees the slot when the index read throws', async () => {
@@ -632,12 +632,12 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(response.statusCode).toBe(202);
-    await registry.waitForIdle();
-    const record = registry.lastRecord();
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    const record = registry.lastRecord(TEST_WORKSPACE_ID);
     expect(record?.status).toBe('failed');
     expect(record?.report).toBeNull();
     expect(record?.finishedAt).not.toBeNull();
-    expect(registry.running()).toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)).toBeNull();
     index.error = null;
     index.rows = [indexRow('a.md', 'alpha')];
     const retry = await app.inject({
@@ -647,8 +647,8 @@ describe('POST /api/workspace/reconcile', () => {
       headers: AUTHED_HEADERS,
     });
     expect(retry.statusCode).toBe(202);
-    await registry.waitForIdle();
-    expect(registry.lastRecord()?.status).toBe('completed');
+    await registry.waitForIdle(TEST_WORKSPACE_ID);
+    expect(registry.lastRecord(TEST_WORKSPACE_ID)?.status).toBe('completed');
   });
 
   it('fails closed with 503 when the index port is not wired', async () => {
@@ -740,11 +740,11 @@ describe('ReconcileJobRegistry', () => {
   it('enforces single flight and reopens the slot after completion', () => {
     const registry = new ReconcileJobRegistry();
     const startedAt = new Date('2026-11-15T02:00:00.000Z');
-    const first = registry.tryStart('rec-1', true, false, startedAt);
+    const first = registry.tryStart('rec-1', TEST_WORKSPACE_ID, true, false, startedAt);
     expect(first).not.toBeNull();
     expect(first?.status).toBe('running');
-    expect(registry.tryStart('rec-2', true, false, startedAt)).toBeNull();
-    expect(registry.running()?.jobId).toBe('rec-1');
+    expect(registry.tryStart('rec-2', TEST_WORKSPACE_ID, true, false, startedAt)).toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)?.jobId).toBe('rec-1');
     registry.complete('rec-1', {
       jobId: 'rec-1',
       startedAt: startedAt.toISOString(),
@@ -762,9 +762,44 @@ describe('ReconcileJobRegistry', () => {
       driftPathsTruncated: false,
       status: 'completed',
     });
-    expect(registry.running()).toBeNull();
-    expect(registry.lastReport()?.jobId).toBe('rec-1');
-    expect(registry.tryStart('rec-2', true, true, startedAt)).not.toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)).toBeNull();
+    expect(registry.lastReport(TEST_WORKSPACE_ID)?.jobId).toBe('rec-1');
+    expect(registry.tryStart('rec-2', TEST_WORKSPACE_ID, true, true, startedAt)).not.toBeNull();
+  });
+
+  it('scopes single flight and reports per owner (AD-1112 D4, R1/R2)', () => {
+    const registry = new ReconcileJobRegistry();
+    const startedAt = new Date('2026-11-15T02:00:00.000Z');
+    const otherOwner = '00000000-0000-4000-8000-000000000099';
+    // A starts a run; B can still start its own (R2), and A sees
+    // only its own running job.
+    expect(registry.tryStart('rec-a', TEST_WORKSPACE_ID, true, false, startedAt)).not.toBeNull();
+    expect(registry.tryStart('rec-b', otherOwner, true, false, startedAt)).not.toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)?.jobId).toBe('rec-a');
+    expect(registry.running(otherOwner)?.jobId).toBe('rec-b');
+    // A completes with drift; B sees no report and no driftPaths.
+    registry.complete('rec-a', {
+      jobId: 'rec-a',
+      startedAt: startedAt.toISOString(),
+      finishedAt: '2026-11-15T02:00:01.000Z',
+      durationMs: 1000,
+      filesScanned: 10,
+      indexRowsChecked: 10,
+      driftFound: 1,
+      driftRepaired: 0,
+      driftRemaining: 1,
+      skippedLocked: 0,
+      categories: { orphanDisk: 1, phantomIndex: 0, hashMismatch: 0, metadataMismatch: 0 },
+      dryRun: false,
+      driftPaths: ['rahasia-a.md'],
+      driftPathsTruncated: false,
+      status: 'completed',
+    });
+    expect(registry.lastReport(TEST_WORKSPACE_ID)?.driftPaths).toEqual(['rahasia-a.md']);
+    expect(registry.lastReport(otherOwner)).toBeNull();
+    expect(registry.lastCompletedReport(otherOwner)).toBeNull();
+    expect(registry.running(TEST_WORKSPACE_ID)).toBeNull();
+    expect(registry.running(otherOwner)?.jobId).toBe('rec-b');
   });
 
   it('ignores completion for an unknown job id', () => {
@@ -786,26 +821,26 @@ describe('ReconcileJobRegistry', () => {
       driftPathsTruncated: false,
       status: 'completed',
     })).not.toThrow();
-    expect(registry.lastReport()).toBeNull();
+    expect(registry.lastReport(TEST_WORKSPACE_ID)).toBeNull();
   });
 
   it('fails a job and resolves idle waiters', async () => {
     const registry = new ReconcileJobRegistry();
-    registry.tryStart('rec-1', true, false, new Date());
+    registry.tryStart('rec-1', TEST_WORKSPACE_ID, true, false, new Date());
     let idle = false;
-    const waiting = registry.waitForIdle().then(() => {
+    const waiting = registry.waitForIdle(TEST_WORKSPACE_ID).then(() => {
       idle = true;
     });
     registry.fail('rec-1', new Date());
     await waiting;
     expect(idle).toBe(true);
-    expect(registry.lastRecord()?.status).toBe('failed');
-    expect(registry.lastReport()).toBeNull();
+    expect(registry.lastRecord(TEST_WORKSPACE_ID)?.status).toBe('failed');
+    expect(registry.lastReport(TEST_WORKSPACE_ID)).toBeNull();
   });
 
   it('resolves waitForIdle immediately when no job runs', async () => {
     const registry = new ReconcileJobRegistry();
-    await expect(registry.waitForIdle()).resolves.toBeUndefined();
+    await expect(registry.waitForIdle(TEST_WORKSPACE_ID)).resolves.toBeUndefined();
   });
 
   it('throws ApiError with the service code for a missing root', async () => {

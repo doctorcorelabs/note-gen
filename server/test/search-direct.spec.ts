@@ -84,7 +84,6 @@ describe('direct keyword search port (files scope, no database)', () => {
     await seedFiles(root);
     return createDirectKeywordSearchPort({
       workspaceRoot: rootOverride !== undefined ? rootOverride : root,
-      resolveWorkspaceId: async () => null,
     });
   }
 
@@ -150,7 +149,6 @@ describe('direct keyword search port (files scope, no database)', () => {
     });
     const noRoot = createDirectKeywordSearchPort({
       workspaceRoot: undefined,
-      resolveWorkspaceId: async () => null,
     });
     await expect(noRoot.search(searchInput({ scope: 'files' }))).rejects.toMatchObject({
       statusCode: 503,
@@ -293,7 +291,10 @@ describePg('direct keyword search port over Postgres (live)', () => {
       await handle.db.insert(markTags).values({ markId, tagId, workspaceId });
     }
     root = await mkdtemp(join(tmpdir(), 'w4wire-search-live-'));
-    await writeFile(join(root, 'jantung.md'), 'Gagal jantung di berkas.\n');
+    // S-P0-13: files live under the resolved identity's own
+    // directory, not the parent root.
+    await mkdir(join(root, userId, workspaceId), { recursive: true });
+    await writeFile(join(root, userId, workspaceId, 'jantung.md'), 'Gagal jantung di berkas.\n');
     await handle.db.insert(files).values({
       workspaceId,
       path: 'jantung.md',
@@ -325,10 +326,7 @@ describePg('direct keyword search port over Postgres (live)', () => {
       port: createDirectKeywordSearchPort({
         db: handle.db,
         workspaceRoot: root,
-        resolveWorkspaceId: async (p) => {
-          const identity = await createDrizzleWorkspaceIdentityResolver(handle.db)(p);
-          return identity?.workspaceId ?? null;
-        },
+        resolveIdentity: createDrizzleWorkspaceIdentityResolver(handle.db),
       }),
     };
   }
@@ -403,14 +401,19 @@ describe('direct keyword search port degradation (F-15-03)', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('reports degraded true when a matching file cannot be read', async () => {
+  // chmod 000 only makes a file unreadable for a non-root reader:
+  // as root the read still succeeds, so the premise of this test
+  // does not hold there and it is skipped instead of failing on
+  // an environmental fact. Non-root runs still exercise it.
+  it.skipIf(process.getuid?.() === 0)(
+    'reports degraded true when a matching file cannot be read',
+    async () => {
     root = await mkdtemp(join(tmpdir(), 'w4wire-search-'));
     await writeFile(join(root, 'terbuka.md'), 'gagal jantung terbuka', 'utf8');
     await writeFile(join(root, 'rahasia.md'), 'gagal jantung rahasia', 'utf8');
     await chmod(join(root, 'rahasia.md'), 0o000);
     const port = createDirectKeywordSearchPort({
       workspaceRoot: root,
-      resolveWorkspaceId: async () => null,
     });
     const page = await port.search(searchInput({ query: 'gagal jantung', scope: 'files' }));
     expect(page.degraded).toBe(true);
@@ -422,7 +425,6 @@ describe('direct keyword search port degradation (F-15-03)', () => {
     await seedFiles(root);
     const port = createDirectKeywordSearchPort({
       workspaceRoot: root,
-      resolveWorkspaceId: async () => null,
     });
     const page = await port.search(searchInput({ query: 'gagal jantung', scope: 'files' }));
     expect(page.degraded).toBe(false);
@@ -431,7 +433,20 @@ describe('direct keyword search port degradation (F-15-03)', () => {
 
   it('reports degraded true when the version map fails', async () => {
     root = await mkdtemp(join(tmpdir(), 'w4wire-search-'));
-    await writeFile(join(root, 'terbuka.md'), 'gagal jantung terbuka', 'utf8');
+    const identityA = {
+      workspaceId: '22222222-2222-4222-8222-222222222222',
+      userId: '11111111-1111-4111-8111-111111111111',
+      actorId: undefined,
+    };
+    // S-P0-13: the file lives under the resolved identity's own
+    // directory; the version lookup fails but the content still
+    // comes from disk.
+    await mkdir(join(root, identityA.userId, identityA.workspaceId), { recursive: true });
+    await writeFile(
+      join(root, identityA.userId, identityA.workspaceId, 'terbuka.md'),
+      'gagal jantung terbuka',
+      'utf8',
+    );
     const failingDb = {
       select: () => {
         throw new Error('db down');
@@ -440,7 +455,7 @@ describe('direct keyword search port degradation (F-15-03)', () => {
     const port = createDirectKeywordSearchPort({
       workspaceRoot: root,
       db: failingDb as never,
-      resolveWorkspaceId: async () => 'ws-1',
+      resolveIdentity: async () => identityA,
     });
     const page = await port.search(searchInput({ query: 'gagal jantung', scope: 'files' }));
     expect(page.degraded).toBe(true);
@@ -459,13 +474,17 @@ describe('direct keyword search port identity gate (S-P0-15 / DA22-03)', () => {
   // the identity gate answers before any database use), so the
   // port must resolve identity for every scope before scanning.
   function gatedPort(
-    resolveWorkspaceId: () => Promise<string | null>,
+    resolveIdentity: () => Promise<{
+      workspaceId: string;
+      userId: string;
+      actorId: string | undefined;
+    } | null>,
     workspaceRoot: string | undefined,
   ) {
     return createDirectKeywordSearchPort({
       workspaceRoot,
       db: {} as never,
-      resolveWorkspaceId,
+      resolveIdentity,
     });
   }
 
@@ -507,6 +526,96 @@ describe('direct keyword search port identity gate (S-P0-15 / DA22-03)', () => {
   });
 });
 
+describe('direct keyword search port per-workspace isolation (S1/S2/F8)', () => {
+  let root: string;
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const IDENTITY_A = {
+    workspaceId: '22222222-2222-4222-8222-222222222222',
+    userId: '11111111-1111-4111-8111-111111111111',
+    actorId: undefined,
+  };
+  const IDENTITY_B = {
+    workspaceId: '44444444-4444-4444-8444-444444444444',
+    userId: '33333333-3333-4333-8333-333333333333',
+    actorId: undefined,
+  };
+  const PRINCIPAL_A: SessionPrincipal = { userId: 'user-a', role: 'user', sessionId: 'sess-a' };
+  const PRINCIPAL_B: SessionPrincipal = { userId: 'user-b', role: 'user', sessionId: 'sess-b' };
+
+  // Fake database handle answering empty record and version
+  // sets: the isolation question is the file walk, and records
+  // are already filtered by workspaceId in loadRecordItems.
+  const emptyDb = {
+    select: () => ({
+      from: () => ({
+        leftJoin: () => ({ where: async () => [] }),
+        where: async () => [],
+      }),
+    }),
+  };
+
+  async function isolatedPort() {
+    root = await mkdtemp(join(tmpdir(), 'w4wire-search-isolation-'));
+    await mkdir(join(root, IDENTITY_A.userId, IDENTITY_A.workspaceId), { recursive: true });
+    await mkdir(join(root, IDENTITY_B.userId, IDENTITY_B.workspaceId), { recursive: true });
+    await writeFile(
+      join(root, IDENTITY_A.userId, IDENTITY_A.workspaceId, 'rahasia-a.md'),
+      'penanda rahasia milik A.\n',
+      'utf8',
+    );
+    await writeFile(
+      join(root, IDENTITY_B.userId, IDENTITY_B.workspaceId, 'milik-b.md'),
+      'penanda biasa milik B.\n',
+      'utf8',
+    );
+    return createDirectKeywordSearchPort({
+      db: emptyDb as never,
+      workspaceRoot: root,
+      resolveIdentity: async (principal) => {
+        if (principal.userId === 'user-a') return IDENTITY_A;
+        if (principal.userId === 'user-b') return IDENTITY_B;
+        return null;
+      },
+    });
+  }
+
+  it('never returns another workspace files to B, for scopes files and all (S1/S2)', async () => {
+    const port = await isolatedPort();
+    for (const scope of ['files', 'all'] as const) {
+      const pageB = await port.search(
+        searchInput({ principal: PRINCIPAL_B, query: 'rahasia', scope }),
+      );
+      expect(pageB.results).toHaveLength(0);
+      const pageA = await port.search(
+        searchInput({ principal: PRINCIPAL_A, query: 'rahasia', scope }),
+      );
+      expect(pageA.results).toHaveLength(1);
+      const hit = pageA.results[0];
+      expect(hit?.kind).toBe('file');
+      if (hit?.kind === 'file') {
+        // Relative to the caller own root: no owner UUID leaks.
+        expect(hit.path).toBe('rahasia-a.md');
+      }
+    }
+  });
+
+  it('still returns the caller own files (K2 control)', async () => {
+    const port = await isolatedPort();
+    const page = await port.search(
+      searchInput({ principal: PRINCIPAL_B, query: 'biasa', scope: 'files' }),
+    );
+    expect(page.results).toHaveLength(1);
+    expect(page.results[0]?.kind).toBe('file');
+    if (page.results[0]?.kind === 'file') {
+      expect(page.results[0].path).toBe('milik-b.md');
+    }
+  });
+});
+
 describe('direct keyword search port extensionless files (PB3)', () => {
   let root: string;
 
@@ -517,7 +626,6 @@ describe('direct keyword search port extensionless files (PB3)', () => {
   function filesPort() {
     return createDirectKeywordSearchPort({
       workspaceRoot: root,
-      resolveWorkspaceId: async () => null,
     });
   }
 

@@ -154,7 +154,10 @@ export async function registerWorkspaceReconcileRoutes(
       );
       const startedAt = new Date();
       const jobId = createReconcileJobId();
-      const claimed = registry.tryStart(jobId, options.full, options.dryRun, startedAt);
+      // AD-1112 D4: single flight is per owner, so a second POST
+      // is rejected 409 only while the caller's own run is in
+      // flight; another workspace's run does not block this one.
+      const claimed = registry.tryStart(jobId, identity.workspaceId, options.full, options.dryRun, startedAt);
       if (claimed === null) {
         throw new ApiError(409, 'reconcile_already_running', 'A reconciliation is already running.');
       }
@@ -220,9 +223,21 @@ const DRIFT_CRITICAL_FAILURE_STREAK = 2;
 // newest completed reports; driftPaths is capped at 100 entries,
 // so the comparison is over the reported prefix, which is the
 // only drift evidence the status surface keeps.
-export function computeReconcileStatus(registry: ReconcileJobRegistry): ReconcileStatusResponse {
-  const running = registry.running() !== null;
-  const lastRun = registry.lastCompletedReport();
+//
+// Owner scoping (Fase 2, G-F2-6, desain isolasi 4.4): ownerKey is
+// the requesting identity's workspace id, and every registry read
+// below is keyed by it, so the answer carries only the caller's
+// own running state, last report (including driftPaths), and
+// failure streak. A null ownerKey is the no-identity-system case
+// (no resolver wired): the registry then answers its global view,
+// which is empty by construction because POST can never start a
+// job without a resolver.
+export function computeReconcileStatus(
+  registry: ReconcileJobRegistry,
+  ownerKey: string | null,
+): ReconcileStatusResponse {
+  const running = registry.running(ownerKey) !== null;
+  const lastRun = registry.lastCompletedReport(ownerKey);
   let driftWarning = false;
   let driftCritical = false;
   if (lastRun !== null) {
@@ -230,7 +245,7 @@ export function computeReconcileStatus(registry: ReconcileJobRegistry): Reconcil
     driftWarning =
       lastRun.driftRemaining >= DRIFT_WARNING_COUNT || ratio >= DRIFT_WARNING_RATIO;
     const completed = registry
-      .finishedHistory()
+      .finishedHistory(ownerKey)
       .filter((record) => record.status === 'completed' && record.report !== null);
     const previous = completed[1]?.report ?? null;
     const repeatedPath =
@@ -241,7 +256,7 @@ export function computeReconcileStatus(registry: ReconcileJobRegistry): Reconcil
       ratio >= DRIFT_CRITICAL_RATIO ||
       repeatedPath;
   }
-  if (registry.consecutiveFailures() >= DRIFT_CRITICAL_FAILURE_STREAK) {
+  if (registry.consecutiveFailures(ownerKey) >= DRIFT_CRITICAL_FAILURE_STREAK) {
     driftCritical = true;
   }
   return {
@@ -259,6 +274,13 @@ export function computeReconcileStatus(registry: ReconcileJobRegistry): Reconcil
 
 export interface WorkspaceReconcileStatusRouteDeps {
   registry: ReconcileJobRegistry;
+  // Identity resolver (AD-1112 D4, desain isolasi 4.4): GET
+  // answers only the requesting identity's own status. A null
+  // identity answers the generic 404 (AD-08), like POST. When
+  // no resolver is wired (no DATABASE_URL, no identity system),
+  // the status answers the registry's global view, which is
+  // empty by construction because POST can never start a job.
+  resolveIdentity?: WorkspaceIdentityResolver;
 }
 
 export async function registerWorkspaceReconcileStatusRoutes(
@@ -271,10 +293,19 @@ export async function registerWorkspaceReconcileStatusRoutes(
     async (request: FastifyRequest, reply: FastifyReply) => {
       // DA-05-04: status membaca principal seperti handler lain; tanpa
       // sesi jawab 401, bukan status registry global tanpa pemeriksaan.
-      if (getPrincipal(request) === undefined) {
+      const principal = getPrincipal(request);
+      if (principal === undefined) {
         throw ApiError.unauthenticated();
       }
-      reply.send(successEnvelope(computeReconcileStatus(deps.registry)));
+      let ownerKey: string | null = null;
+      if (deps.resolveIdentity !== undefined) {
+        const identity = await deps.resolveIdentity(principal);
+        if (identity === null) {
+          throw ApiError.notFound();
+        }
+        ownerKey = identity.workspaceId;
+      }
+      reply.send(successEnvelope(computeReconcileStatus(deps.registry, ownerKey)));
     },
   );
 }

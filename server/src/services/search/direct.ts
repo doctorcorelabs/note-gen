@@ -13,12 +13,20 @@
 // index-agnostic.
 //
 // Scoping and failure behavior:
-// - S-P0-15 (DA22-03, desain isolasi 4.3): when a database handle
-//   is present, identity is resolved FIRST, for EVERY scope, before
-//   any record load or file scan, and a principal with no
-//   accessible workspace answers the generic 404 (AD-08), exactly
-//   like the records path does today. A resolution failure is
-//   never swallowed and scanning never continues past it.
+// - S-P0-15 (DA22-03, desain isolasi 4.3) + S-P0-13 (DA22-01,
+// desain isolasi 4.1): when a database handle is present,
+// identity is resolved FIRST, for EVERY scope, before any
+// record load or file scan, and a principal with no accessible
+// workspace answers the generic 404 (AD-08), exactly like the
+// records path does today. A resolution failure is never
+// swallowed and scanning never continues past it. The file
+// walk then covers ONLY the resolved identity's own root
+// (`workspaceRootFor`, `<parent>/<userId>/<workspaceId>/`),
+// so a valid identity B never sees files of A (S1/S2/F8 in
+// jendela-j2-integrasi.md): records were already filtered by
+// workspaceId, files are now filtered by the same identity
+// through the directory itself. Hit paths are relative to the
+// caller's own root, so no owner UUID ever leaks in a result.
 // - Records scope (and scope "all") requires a database handle:
 //   without one the port answers 503, because partial results
 //   that silently omit every record would mislead. Trash
@@ -36,11 +44,6 @@
 //   fallback is reachable only where no account system exists;
 //   the identity gate above applies in every deployment that
 //   has one.
-// - Scanning only the resolved workspace's own root waits for
-//   S-P0-13 (DA22-01, workspaceRootFor) to land: until then the
-//   walk still covers the shared root, but only for a principal
-//   whose identity resolved. The per-workspace root switch is
-//   the S-P0-13 follow-up, not this change.
 // - The walk follows the reconcile scanner's rules: dot-leading
 //   names and symlinks are skipped, `.md` files are read
 //   (case-sensitive, matching the read service), extensionless
@@ -59,8 +62,12 @@ import { join } from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import { files, markBibliography, markTags, marks, type Database } from '../../db/index.js';
 import { contentHash } from '../../lib/revision.js';
-import type { SessionPrincipal } from '../../middleware/auth-hook.js';
 import { ApiError } from '../../plugins/envelope.js';
+import { ensureWorkspaceRoot } from '../workspace/roots.js';
+import type {
+  WorkspaceIdentity,
+  WorkspaceIdentityResolver,
+} from '../workspace/write-ports.js';
 import {
   executeKeywordSearch,
   type FakeSearchItem,
@@ -69,12 +76,18 @@ import {
   type SearchPage,
 } from './port.js';
 
-export type DirectSearchWorkspaceResolver = (principal: SessionPrincipal) => Promise<string | null>;
-
 export interface DirectKeywordSearchPortDeps {
   db?: Database;
+  // The PARENT workspace root (AD-1112 D1): one subdirectory per
+  // workspace. The port never scans this root itself when a
+  // database handle is present; it scans only the resolved
+  // identity's own directory under it.
   workspaceRoot: string | undefined;
-  resolveWorkspaceId: DirectSearchWorkspaceResolver;
+  // Full identity resolver (S-P0-13/15): the port needs userId
+  // as well as workspaceId to derive the per-workspace root.
+  // Required whenever db is present; an unwired resolver fails
+  // closed 503, never a degraded scan.
+  resolveIdentity?: WorkspaceIdentityResolver;
 }
 
 function searchableContent(type: string, content: string): string {
@@ -313,24 +326,29 @@ export function createDirectKeywordSearchPort(
     async search(input: KeywordSearchInput): Promise<SearchPage> {
       const needsRecords = input.scope !== 'files';
       const needsFiles = input.scope !== 'records';
-      // S-P0-15 (DA22-03, desain isolasi 4.3): resolve identity
-      // FIRST, for every scope, before any record load or file
-      // scan. A null identity answers the generic 404, exactly
-      // like the records path does today; a resolution failure
+      // S-P0-15 (DA22-03, desain isolasi 4.3) + S-P0-13 (DA22-01,
+      // desain isolasi 4.1): resolve the FULL identity FIRST,
+      // for every scope, before any record load or file scan. A
+      // null identity answers the generic 404, exactly like the
+      // records path does today; a resolution failure
       // propagates and is never swallowed into a degraded scan.
       // Without a database handle there is no identity to
       // resolve, so only the records scope fails closed here
       // (503); the files scope keeps its documented no-database
       // fallback (served from disk, unknown versions).
-      let workspaceId: string | null = null;
+      let identity: WorkspaceIdentity | null = null;
       if (deps.db !== undefined) {
-        workspaceId = await deps.resolveWorkspaceId(input.principal);
-        if (workspaceId === null) {
+        if (deps.resolveIdentity === undefined) {
+          throw ApiError.serviceUnavailable('The database is not available.');
+        }
+        identity = await deps.resolveIdentity(input.principal);
+        if (identity === null) {
           throw ApiError.notFound();
         }
       } else if (needsRecords) {
         throw ApiError.serviceUnavailable('The database is not available.');
       }
+      const workspaceId = identity?.workspaceId ?? null;
       const items: FakeSearchItem[] = [];
       let degraded = false;
       if (needsRecords && deps.db !== undefined && workspaceId !== null) {
@@ -340,6 +358,16 @@ export function createDirectKeywordSearchPort(
         if (deps.workspaceRoot === undefined) {
           throw ApiError.serviceUnavailable('The workspace is not available.');
         }
+        // The walk covers only the resolved identity's own
+        // directory. ensureWorkspaceRoot creates the (empty)
+        // per-workspace directory for a fresh workspace, the
+        // same rule the file routes apply, so a first search
+        // answers empty instead of 503; the parent root itself
+        // is never created and never scanned.
+        const fileRoot =
+          identity !== null
+            ? await ensureWorkspaceRoot(deps.workspaceRoot, identity)
+            : deps.workspaceRoot;
         let versions: ReadonlyMap<string, number> = new Map();
         if (deps.db !== undefined && workspaceId !== null) {
           try {
@@ -349,7 +377,7 @@ export function createDirectKeywordSearchPort(
             degraded = true;
           }
         }
-        const loaded = await loadFileItems(deps.workspaceRoot, versions);
+        const loaded = await loadFileItems(fileRoot, versions);
         items.push(...loaded.items);
         if (loaded.skipped > 0) degraded = true;
       }

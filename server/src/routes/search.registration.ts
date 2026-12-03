@@ -68,7 +68,7 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
     const search = createDirectKeywordSearchPort({
       db: handle.db,
       workspaceRoot: ctx.config.workspaceRoot,
-      resolveWorkspaceId,
+      resolveIdentity,
     });
     await registerSearchRoutes(ctx.app, { search, resolveWorkspaceId, checkFuzzyRateLimit });
   } else {
@@ -77,9 +77,6 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
     };
     const search = createDirectKeywordSearchPort({
       workspaceRoot: ctx.config.workspaceRoot,
-      resolveWorkspaceId: async () => {
-        throw ApiError.serviceUnavailable('The database is not available.');
-      },
     });
     await registerSearchRoutes(ctx.app, { search, resolveWorkspaceId, checkFuzzyRateLimit });
   }

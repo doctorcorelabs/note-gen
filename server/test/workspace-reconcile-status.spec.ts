@@ -31,6 +31,11 @@ import { testConfig } from './auth/helpers.js';
 const TEST_ORIGIN = 'https://app.example.invalid';
 const TEST_PRINCIPAL: SessionPrincipal = { userId: 'user-1', role: 'user', sessionId: 'sess-1' };
 
+// Owner keys for the per-identity status tests (AD-1112 D4, R1):
+// workspace ids of two distinct identities sharing one registry.
+const OWNER_A = '00000000-0000-4000-8000-000000000001';
+const OWNER_B = '00000000-0000-4000-8000-000000000002';
+
 function makeReport(overrides: Partial<ReconcileReport> = {}): ReconcileReport {
   return {
     jobId: 'rec-test-1',
@@ -53,20 +58,20 @@ function makeReport(overrides: Partial<ReconcileReport> = {}): ReconcileReport {
 }
 
 function completeRun(registry: ReconcileJobRegistry, report: ReconcileReport): void {
-  const started = registry.tryStart(report.jobId, true, report.dryRun, new Date(report.startedAt));
+  const started = registry.tryStart(report.jobId, OWNER_A, true, report.dryRun, new Date(report.startedAt));
   expect(started).not.toBeNull();
   registry.complete(report.jobId, report);
 }
 
 function failRun(registry: ReconcileJobRegistry, jobId: string): void {
-  const started = registry.tryStart(jobId, true, false, new Date());
+  const started = registry.tryStart(jobId, OWNER_A, true, false, new Date());
   expect(started).not.toBeNull();
   registry.fail(jobId, new Date());
 }
 
 describe('computeReconcileStatus', () => {
   it('reports an empty, non-alerting status before any run', () => {
-    const status = computeReconcileStatus(new ReconcileJobRegistry());
+    const status = computeReconcileStatus(new ReconcileJobRegistry(), OWNER_A);
     expect(status.running).toBe(false);
     expect(status.lastRun).toBeNull();
     expect(status.driftWarning).toBe(false);
@@ -77,17 +82,17 @@ describe('computeReconcileStatus', () => {
 
   it('reports running while a job is in flight', () => {
     const registry = new ReconcileJobRegistry();
-    expect(registry.tryStart('rec-1', true, false, new Date())).not.toBeNull();
-    expect(computeReconcileStatus(registry).running).toBe(true);
+    expect(registry.tryStart('rec-1', OWNER_A, true, false, new Date())).not.toBeNull();
+    expect(computeReconcileStatus(registry, OWNER_A).running).toBe(true);
   });
 
   it('warns at 5 remaining entries and stays quiet below', () => {
     const quiet = new ReconcileJobRegistry();
     completeRun(quiet, makeReport({ driftRemaining: 4, driftFound: 4, driftPaths: ['a.md'] }));
-    expect(computeReconcileStatus(quiet).driftWarning).toBe(false);
+    expect(computeReconcileStatus(quiet, OWNER_A).driftWarning).toBe(false);
     const warned = new ReconcileJobRegistry();
     completeRun(warned, makeReport({ driftRemaining: 5, driftFound: 5, driftPaths: ['a.md'] }));
-    const status = computeReconcileStatus(warned);
+    const status = computeReconcileStatus(warned, OWNER_A);
     expect(status.driftWarning).toBe(true);
     expect(status.driftCritical).toBe(false);
     expect(status.lastRun?.driftRemaining).toBe(5);
@@ -99,19 +104,19 @@ describe('computeReconcileStatus', () => {
       registry,
       makeReport({ filesScanned: 100, driftRemaining: 1, driftFound: 1, driftPaths: ['a.md'] }),
     );
-    expect(computeReconcileStatus(registry).driftWarning).toBe(true);
+    expect(computeReconcileStatus(registry, OWNER_A).driftWarning).toBe(true);
   });
 
   it('goes critical at 50 entries or a 5 percent ratio', () => {
     const byCount = new ReconcileJobRegistry();
     completeRun(byCount, makeReport({ driftRemaining: 50, driftFound: 50, driftPaths: ['a.md'] }));
-    expect(computeReconcileStatus(byCount).driftCritical).toBe(true);
+    expect(computeReconcileStatus(byCount, OWNER_A).driftCritical).toBe(true);
     const byRatio = new ReconcileJobRegistry();
     completeRun(
       byRatio,
       makeReport({ filesScanned: 100, driftRemaining: 5, driftFound: 5, driftPaths: ['a.md'] }),
     );
-    expect(computeReconcileStatus(byRatio).driftCritical).toBe(true);
+    expect(computeReconcileStatus(byRatio, OWNER_A).driftCritical).toBe(true);
   });
 
   it('goes critical when the same path drifts in two consecutive scans', () => {
@@ -124,7 +129,7 @@ describe('computeReconcileStatus', () => {
       registry,
       makeReport({ jobId: 'rec-2', driftRemaining: 1, driftFound: 1, driftPaths: ['x.md', 'y.md'] }),
     );
-    expect(computeReconcileStatus(registry).driftCritical).toBe(true);
+    expect(computeReconcileStatus(registry, OWNER_A).driftCritical).toBe(true);
     const disjoint = new ReconcileJobRegistry();
     completeRun(
       disjoint,
@@ -134,17 +139,17 @@ describe('computeReconcileStatus', () => {
       disjoint,
       makeReport({ jobId: 'rec-2', driftRemaining: 1, driftFound: 1, driftPaths: ['y.md'] }),
     );
-    expect(computeReconcileStatus(disjoint).driftCritical).toBe(false);
+    expect(computeReconcileStatus(disjoint, OWNER_A).driftCritical).toBe(false);
   });
 
   it('goes critical after two consecutive failures and recovers on completion', () => {
     const registry = new ReconcileJobRegistry();
     failRun(registry, 'rec-1');
-    expect(computeReconcileStatus(registry).driftCritical).toBe(false);
+    expect(computeReconcileStatus(registry, OWNER_A).driftCritical).toBe(false);
     failRun(registry, 'rec-2');
-    expect(computeReconcileStatus(registry).driftCritical).toBe(true);
+    expect(computeReconcileStatus(registry, OWNER_A).driftCritical).toBe(true);
     completeRun(registry, makeReport({ jobId: 'rec-3' }));
-    const status = computeReconcileStatus(registry);
+    const status = computeReconcileStatus(registry, OWNER_A);
     expect(status.driftCritical).toBe(false);
     expect(status.lastRun?.jobId).toBe('rec-3');
   });
@@ -153,9 +158,40 @@ describe('computeReconcileStatus', () => {
     const registry = new ReconcileJobRegistry();
     completeRun(registry, makeReport({ jobId: 'rec-1', driftRemaining: 2, driftFound: 2 }));
     failRun(registry, 'rec-2');
-    const status = computeReconcileStatus(registry);
+    const status = computeReconcileStatus(registry, OWNER_A);
     expect(status.lastRun?.jobId).toBe('rec-1');
     expect(status.driftCritical).toBe(false);
+  });
+
+  it('never shows another owner report, driftPaths, running state, or failures (R1)', () => {
+    const registry = new ReconcileJobRegistry();
+    // A runs and completes with drift: B must see an empty status.
+    const startedA = registry.tryStart('rec-a', OWNER_A, true, false, new Date());
+    expect(startedA).not.toBeNull();
+    expect(computeReconcileStatus(registry, OWNER_B).running).toBe(false);
+    expect(computeReconcileStatus(registry, OWNER_A).running).toBe(true);
+    registry.complete(
+      'rec-a',
+      makeReport({
+        jobId: 'rec-a',
+        driftRemaining: 5,
+        driftFound: 5,
+        driftPaths: ['rahasia-a.md'],
+      }),
+    );
+    const statusB = computeReconcileStatus(registry, OWNER_B);
+    expect(statusB.lastRun).toBeNull();
+    expect(statusB.driftWarning).toBe(false);
+    expect(statusB.driftCritical).toBe(false);
+    const statusA = computeReconcileStatus(registry, OWNER_A);
+    expect(statusA.lastRun?.driftPaths).toEqual(['rahasia-a.md']);
+    expect(statusA.driftWarning).toBe(true);
+    // Two failures by A do not make B critical.
+    failRun(registry, 'rec-a-fail-1');
+    failRun(registry, 'rec-a-fail-2');
+    expect(computeReconcileStatus(registry, OWNER_A).driftCritical).toBe(true);
+    expect(computeReconcileStatus(registry, OWNER_B).driftCritical).toBe(false);
+    expect(computeReconcileStatus(registry, OWNER_B).lastRun).toBeNull();
   });
 });
 

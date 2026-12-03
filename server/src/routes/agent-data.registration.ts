@@ -146,9 +146,6 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
   let records: RecordsRepository = UNAVAILABLE_RECORDS;
   let search: KeywordSearchPort = createDirectKeywordSearchPort({
     workspaceRoot: ctx.config.workspaceRoot,
-    resolveWorkspaceId: async () => {
-      throw ApiError.serviceUnavailable('The database is not available.');
-    },
   });
   if (databaseUrl !== undefined && databaseUrl.trim() !== '') {
     const handle = createDb(databaseUrl);
@@ -161,10 +158,7 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
     search = createDirectKeywordSearchPort({
       db: handle.db,
       workspaceRoot: ctx.config.workspaceRoot,
-      resolveWorkspaceId: async (principal) => {
-        const identity = await resolveIdentity(principal);
-        return identity?.workspaceId ?? null;
-      },
+      resolveIdentity,
     });
   }
   const writeService = new WorkspaceWriteService({

@@ -52,11 +52,15 @@ export async function registerGroup(ctx: RegistrationContext): Promise<void> {
       index: createDrizzleReconcileIndexPort(handle.db),
       registry,
     });
+    await registerWorkspaceReconcileStatusRoutes(ctx.app, {
+      registry,
+      resolveIdentity: createDrizzleWorkspaceIdentityResolver(handle.db),
+    });
   } else {
     await registerWorkspaceReconcileRoutes(ctx.app, {
       workspaceRoot: ctx.config.workspaceRoot,
       registry,
     });
+    await registerWorkspaceReconcileStatusRoutes(ctx.app, { registry });
   }
-  await registerWorkspaceReconcileStatusRoutes(ctx.app, { registry });
 }

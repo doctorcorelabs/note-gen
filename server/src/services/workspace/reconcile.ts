@@ -349,6 +349,11 @@ export type ReconcileJobStatus = 'running' | 'completed' | 'failed';
 
 export interface ReconcileJobRecord {
   jobId: string;
+  // Workspace id of the requesting identity (AD-1112 D4): the
+  // owner whose jobs this record belongs to. Every registry read
+  // is keyed by it, so one workspace never sees another's jobs
+  // or reports.
+  ownerKey: string;
   status: ReconcileJobStatus;
   full: boolean;
   dryRun: boolean;
@@ -358,14 +363,28 @@ export interface ReconcileJobRecord {
 }
 
 // In-memory, single-flight job registry. At most one job runs at a
-// time per registry instance: tryStart is synchronous
-// check-and-set, so a second POST while a run is in flight is
-// rejected 409 without ever queueing (kontrak 3.1, desain 4.5).
-// The registry is process memory only: nothing here survives a
-// restart, by design for MVP (see the module comment). The
-// integrator MUST share one registry instance between the POST
-// route in this slice and the future GET status route, or the GET
-// route will see an empty registry.
+// time per OWNER (workspace id): tryStart is a synchronous
+// check-and-set per owner, so a second POST while the caller's own
+// run is in flight is rejected 409 without ever queueing (kontrak
+// 3.1, desain 4.5), while another workspace's POST is accepted
+// (AD-1112 D4, desain isolasi 4.4). The registry is process memory
+// only: nothing here survives a restart, by design for MVP (see
+// the module comment). The integrator MUST share one registry
+// instance between the POST route in this slice and the future GET
+// status route, or the GET route will see an empty registry.
+//
+// Owner scoping (Fase 2, G-F2-6, desain isolasi 4.4): every read
+// accessor takes an ownerKey, the workspace id of the requesting
+// identity, and sees only that owner's jobs: its running job, its
+// last completed report (including driftPaths), its finished
+// history for the repeated-path rule, and its own failure streak.
+// A null ownerKey means no identity system is wired at all (no
+// DATABASE_URL): the accessors then answer the global aggregate
+// view. That view is safe because POST can never start a job
+// without an identity resolver, so the registry is empty by
+// construction in that deployment; the GET route passes null only
+// in that case. Callers with an identity MUST pass its workspace
+// id, never null.
 //
 // W4-WIRE addition: the registry also keeps the two most recent
 // finished records plus the consecutive-failure streak, so the GET
@@ -373,20 +392,63 @@ export interface ReconcileJobRecord {
 // runs (same path drifting in two consecutive full scans, two
 // total failures in a row). The history is additive: tryStart,
 // complete, fail, running, lastRecord, lastReport, and waitForIdle
-// keep their exact prior behavior.
-export class ReconcileJobRegistry {
-  private runningJob: ReconcileJobRecord | null = null;
-  private lastFinished: ReconcileJobRecord | null = null;
-  private finishedRecords: ReconcileJobRecord[] = [];
-  private failureStreak = 0;
-  private idleWaiters: Array<() => void> = [];
+// keep their exact prior behavior, now per owner.
+interface OwnerBucket {
+  runningJob: ReconcileJobRecord | null;
+  lastFinished: ReconcileJobRecord | null;
+  finishedRecords: ReconcileJobRecord[];
+  failureStreak: number;
+  idleWaiters: Array<() => void>;
+}
 
-  tryStart(jobId: string, full: boolean, dryRun: boolean, startedAt: Date): ReconcileJobRecord | null {
-    if (this.runningJob !== null) {
+function newOwnerBucket(): OwnerBucket {
+  return {
+    runningJob: null,
+    lastFinished: null,
+    finishedRecords: [],
+    failureStreak: 0,
+    idleWaiters: [],
+  };
+}
+
+export class ReconcileJobRegistry {
+  private buckets = new Map<string, OwnerBucket>();
+
+  private bucket(ownerKey: string): OwnerBucket {
+    let bucket = this.buckets.get(ownerKey);
+    if (bucket === undefined) {
+      bucket = newOwnerBucket();
+      this.buckets.set(ownerKey, bucket);
+    }
+    return bucket;
+  }
+
+  // The bucket holding the running job with this id, if any. Job
+  // ids are random UUIDs, unique across owners, so a lookup by id
+  // alone is unambiguous.
+  private runningBucket(jobId: string): OwnerBucket | null {
+    for (const bucket of this.buckets.values()) {
+      if (bucket.runningJob !== null && bucket.runningJob.jobId === jobId) {
+        return bucket;
+      }
+    }
+    return null;
+  }
+
+  tryStart(
+    jobId: string,
+    ownerKey: string,
+    full: boolean,
+    dryRun: boolean,
+    startedAt: Date,
+  ): ReconcileJobRecord | null {
+    const bucket = this.bucket(ownerKey);
+    if (bucket.runningJob !== null) {
       return null;
     }
     const record: ReconcileJobRecord = {
       jobId,
+      ownerKey,
       status: 'running',
       full,
       dryRun,
@@ -394,69 +456,108 @@ export class ReconcileJobRegistry {
       finishedAt: null,
       report: null,
     };
-    this.runningJob = record;
+    bucket.runningJob = record;
     return record;
   }
 
   complete(jobId: string, report: ReconcileReport): void {
-    if (this.runningJob === null || this.runningJob.jobId !== jobId) {
+    const bucket = this.runningBucket(jobId);
+    if (bucket === null || bucket.runningJob === null) {
       return;
     }
-    this.runningJob.status = 'completed';
-    this.runningJob.finishedAt = report.finishedAt;
-    this.runningJob.report = report;
-    this.lastFinished = this.runningJob;
-    this.runningJob = null;
-    this.recordFinished(this.lastFinished);
-    this.failureStreak = 0;
-    this.notifyIdle();
+    bucket.runningJob.status = 'completed';
+    bucket.runningJob.finishedAt = report.finishedAt;
+    bucket.runningJob.report = report;
+    bucket.lastFinished = bucket.runningJob;
+    bucket.runningJob = null;
+    this.recordFinished(bucket, bucket.lastFinished);
+    bucket.failureStreak = 0;
+    this.notifyIdle(bucket);
   }
 
   fail(jobId: string, finishedAt: Date): void {
-    if (this.runningJob === null || this.runningJob.jobId !== jobId) {
+    const bucket = this.runningBucket(jobId);
+    if (bucket === null || bucket.runningJob === null) {
       return;
     }
-    this.runningJob.status = 'failed';
-    this.runningJob.finishedAt = finishedAt.toISOString();
-    this.lastFinished = this.runningJob;
-    this.runningJob = null;
-    this.recordFinished(this.lastFinished);
-    this.failureStreak += 1;
-    this.notifyIdle();
+    bucket.runningJob.status = 'failed';
+    bucket.runningJob.finishedAt = finishedAt.toISOString();
+    bucket.lastFinished = bucket.runningJob;
+    bucket.runningJob = null;
+    this.recordFinished(bucket, bucket.lastFinished);
+    bucket.failureStreak += 1;
+    this.notifyIdle(bucket);
   }
 
-  private recordFinished(record: ReconcileJobRecord): void {
-    this.finishedRecords.unshift(record);
-    if (this.finishedRecords.length > 2) {
-      this.finishedRecords.length = 2;
+  private recordFinished(bucket: OwnerBucket, record: ReconcileJobRecord): void {
+    bucket.finishedRecords.unshift(record);
+    if (bucket.finishedRecords.length > 2) {
+      bucket.finishedRecords.length = 2;
     }
   }
 
-  running(): ReconcileJobRecord | null {
-    return this.runningJob;
+  running(ownerKey: string | null): ReconcileJobRecord | null {
+    if (ownerKey !== null) {
+      return this.buckets.get(ownerKey)?.runningJob ?? null;
+    }
+    for (const bucket of this.buckets.values()) {
+      if (bucket.runningJob !== null) {
+        return bucket.runningJob;
+      }
+    }
+    return null;
   }
 
-  lastRecord(): ReconcileJobRecord | null {
-    return this.lastFinished;
+  lastRecord(ownerKey: string | null): ReconcileJobRecord | null {
+    if (ownerKey !== null) {
+      return this.buckets.get(ownerKey)?.lastFinished ?? null;
+    }
+    let newest: ReconcileJobRecord | null = null;
+    for (const bucket of this.buckets.values()) {
+      const candidate = bucket.lastFinished;
+      if (
+        candidate !== null &&
+        (newest === null ||
+          (candidate.finishedAt !== null &&
+            (newest.finishedAt === null || candidate.finishedAt > newest.finishedAt)))
+      ) {
+        newest = candidate;
+      }
+    }
+    return newest;
   }
 
-  lastReport(): ReconcileReport | null {
-    return this.lastFinished?.report ?? null;
+  lastReport(ownerKey: string | null): ReconcileReport | null {
+    return this.lastRecord(ownerKey)?.report ?? null;
   }
 
   // The two most recent finished records, most recent first. An
   // empty array means no job has finished yet. Failed records are
   // included with a null report; callers that need reports filter
-  // by status.
-  finishedHistory(): readonly ReconcileJobRecord[] {
-    return [...this.finishedRecords];
+  // by status. A null owner merges every owner's history, most
+  // recent first, capped at two.
+  finishedHistory(ownerKey: string | null): readonly ReconcileJobRecord[] {
+    if (ownerKey !== null) {
+      return [...(this.buckets.get(ownerKey)?.finishedRecords ?? [])];
+    }
+    const merged: ReconcileJobRecord[] = [];
+    for (const bucket of this.buckets.values()) {
+      merged.push(...bucket.finishedRecords);
+    }
+    merged.sort((a, b) => {
+      if (a.finishedAt === b.finishedAt) return 0;
+      if (a.finishedAt === null) return 1;
+      if (b.finishedAt === null) return -1;
+      return a.finishedAt < b.finishedAt ? 1 : -1;
+    });
+    return merged.slice(0, 2);
   }
 
   // The newest completed report, skipping a failed tail: a failed
   // run has no report, but the last completed scan still describes
   // the known drift state. Null when no job has completed yet.
-  lastCompletedReport(): ReconcileReport | null {
-    for (const record of this.finishedRecords) {
+  lastCompletedReport(ownerKey: string | null): ReconcileReport | null {
+    for (const record of this.finishedHistory(ownerKey)) {
       if (record.status === 'completed' && record.report !== null) {
         return record.report;
       }
@@ -466,22 +567,45 @@ export class ReconcileJobRegistry {
 
   // Consecutive total failures, reset by the next completed run.
   // Two in a row is a critical alert (desain 4.5 alert table).
-  consecutiveFailures(): number {
-    return this.failureStreak;
+  // A null owner answers the worst streak across owners.
+  consecutiveFailures(ownerKey: string | null): number {
+    if (ownerKey !== null) {
+      return this.buckets.get(ownerKey)?.failureStreak ?? 0;
+    }
+    let worst = 0;
+    for (const bucket of this.buckets.values()) {
+      worst = Math.max(worst, bucket.failureStreak);
+    }
+    return worst;
   }
 
-  waitForIdle(): Promise<void> {
-    if (this.runningJob === null) {
+  waitForIdle(ownerKey: string | null): Promise<void> {
+    if (ownerKey !== null) {
+      const bucket = this.buckets.get(ownerKey);
+      if (bucket === undefined || bucket.runningJob === null) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        bucket.idleWaiters.push(resolve);
+      });
+    }
+    const busy = [...this.buckets.values()].filter((bucket) => bucket.runningJob !== null);
+    if (busy.length === 0) {
       return Promise.resolve();
     }
-    return new Promise((resolve) => {
-      this.idleWaiters.push(resolve);
-    });
+    return Promise.all(
+      busy.map(
+        (bucket) =>
+          new Promise<void>((resolve) => {
+            bucket.idleWaiters.push(resolve);
+          }),
+      ),
+    ).then(() => undefined);
   }
 
-  private notifyIdle(): void {
-    const waiters = this.idleWaiters;
-    this.idleWaiters = [];
+  private notifyIdle(bucket: OwnerBucket): void {
+    const waiters = bucket.idleWaiters;
+    bucket.idleWaiters = [];
     for (const resolve of waiters) {
       resolve();
     }
