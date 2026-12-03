@@ -432,6 +432,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     warnings.push('Only SECRETS_ENCRYPTION_KEY is set; the canonical name is ENCRYPTION_KEY.');
   }
 
+  // DA-20-04: AUTH_SECRET must differ from the encryption key. One value
+  // serving as both the HMAC key (CSRF, rate-limit) and the AES-256-GCM
+  // envelope key is cross-primitive key reuse. The comparison uses the
+  // resolved encryption key: the canonical ENCRYPTION_KEY first, the
+  // legacy SECRETS_ENCRYPTION_KEY alias when the canonical name is
+  // unset, exactly as the TOTP path resolves it. Whitespace-only values
+  // count as unset on both sides.
+  const authSecretValue = nonEmpty(env.AUTH_SECRET);
+  const encryptionKeyValue =
+    nonEmpty(env.ENCRYPTION_KEY) ?? nonEmpty(env.SECRETS_ENCRYPTION_KEY);
+  if (
+    authSecretValue !== undefined &&
+    encryptionKeyValue !== undefined &&
+    authSecretValue === encryptionKeyValue
+  ) {
+    throw new Error('AUTH_SECRET must differ from ENCRYPTION_KEY.');
+  }
+
   const setupTokenRaw = env.SETUP_TOKEN;
   const setupTokenConfigured = nonEmpty(setupTokenRaw) !== undefined;
   const setupTokenLengthOk = setupTokenConfigured && (setupTokenRaw as string).trim().length >= MIN_SECRET_LENGTH;

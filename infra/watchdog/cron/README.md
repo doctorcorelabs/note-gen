@@ -53,7 +53,7 @@ tidak boleh dipasang.
 | Jalur log | `$HOME/.local/state/notegen-watchdog-*/` + format JSONL | `~/workspace/notegen-watchdog-logs/`, satu berkas teks per hari per watchdog, retensi 30 hari (D-W6) |
 | Langkah 4 crontab | Backup dibuat tetapi tidak digabung; berkas baru hanya berisi draf (menimpa crontab lama) | Pola gabung aman seksi 4: crontab lama + fragmen, ditinjau, baru dipasang oleh operator; `merge-check.sh` menolak duplikasi baris notegen |
 | Self-test / check-config | `--self-test`, `--check-config`, `--reset-probe-only`, `--reset-quota` | Trunk TIDAK mem-parsing argv sama sekali; flag itu akan menjalankan RUN LIVE PENUH. Pengganti: `bash -n`, `check-config.sh` (baca-saja), `test-token-format.sh` dari checkout, jalan manual P-1 |
-| Launcher | Nama salah `notegen-tunnel.sh` tanpa override (F-02) | `start-tunnel.sh` lewat `NOTEGEN_TUNNEL_LAUNCHER` sampai default trunk diperbaiki (DA18-K02) |
+| Launcher | Nama salah `notegen-tunnel.sh` tanpa override (F-02) | Default trunk kini `start-tunnel.sh` (F-02 tertutup di trunk sejak landing 0c4b6fbb; DA18-K02); override env tetap didukung |
 | Penempatan token | Asumsi jalan dari VM operator + token di muse-2, tanpa membahas F-03 | AD-187: token hanya di muse-2, menyalin ke VM Muse DILARANG; definisi tunnel TIDAK DAPAT DIAKTIFKAN sampai P-3 diputus (DA18-N06) |
 
 ## 3. Gerbang aktivasi (SEMUA wajib terpenuhi; tidak satu pun terpenuhi kini)

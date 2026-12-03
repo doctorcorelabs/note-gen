@@ -47,9 +47,10 @@ for f in $(git ls-files); do
     *.env.example)
       ;;
     *.env|*.env.*)
-      case "$f" in
-        */.env|*/.env.*|.env|.env.*) report "forbidden-env-file" "$f" ;;
-      esac
+      # DA-20-07: every *.env suffix form is forbidden when tracked, not
+      # only the dot-prefixed .env names. *.env.example stays allowed
+      # (first branch above).
+      report "forbidden-env-file" "$f"
       ;;
   esac
   case "$f" in
@@ -104,23 +105,44 @@ done < "$tmp_list"
 # a secret name still flags. The filter requires a non-identifier
 # character (or line start) before TEST_, so names such as
 # MY_AUTH_SECRET or XTEST_AUTH_SECRET still flag.
-secret_assign="(AUTH_SECRET|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD)[[:space:]]*=[[:space:]]*[\"']?[^[:space:]#\"']"
-test_assign="(^|[^A-Z0-9_])TEST_(AUTH_SECRET|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD)[[:space:]]*="
+secret_assign="(AUTH_SECRET|ENCRYPTION_KEY|ENCRYPTION_PREVIOUS_KEYS|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|POSTGRES_PASSWORD)[[:space:]]*=[[:space:]]*[\"']?[^[:space:]#\"']"
+test_assign="(^|[^A-Z0-9_])TEST_(AUTH_SECRET|ENCRYPTION_KEY|ENCRYPTION_PREVIOUS_KEYS|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|POSTGRES_PASSWORD)[[:space:]]*="
+# DA-20-07 lanjutan (G-F2-6 W7-A): nilai rujukan bukan nilai bocor. Baris yang
+# menetapkan nama secret ke ekspresi anggota bertitik (mis. options.encryptionKey
+# pada harness e2e, nilainya di-generate acak) bukan penetapan nilai literal dan
+# tidak ditandai. Pola ini mensyaratkan minimal satu titik, sehingga literal
+# telanjang satu token (mis. ENCRYPTION_KEY=abcdef123456) tetap ditandai.
+reference_rhs="(AUTH_SECRET|ENCRYPTION_KEY|ENCRYPTION_PREVIOUS_KEYS|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|POSTGRES_PASSWORD)[[:space:]]*=[[:space:]]*[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+[[:space:]]*;?[[:space:]]*$"
 git grep -I -l -E -e "$secret_assign" -- ':!pnpm-lock.yaml' ':!server/pnpm-lock.yaml' ':!scripts/secret-scan.sh' > "$tmp_list" || true
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
     *.env.example) continue ;;
   esac
-  if grep -E "$secret_assign" "$f" | grep -v 'CHANGE_ME' | grep -v '<[^>]*>' | grep -vE "$test_assign" | grep -q .; then
+  if grep -E "$secret_assign" "$f" | grep -v 'CHANGE_ME' | grep -v '<[^>]*>' | grep -vE "$test_assign" | grep -vE "$reference_rhs" | grep -q .; then
     report "secret-assignment" "$f"
+  fi
+done < "$tmp_list"
+
+# DA-20-07 lanjutan (G-F2-6 W7-A): bentuk titik dua / JSON ("KEY": "nilai").
+# Hanya bentuk nilai dikutip yang ditandai; nama kunci tanpa nilai (mis. daftar
+# nama pada dokumen) tidak ditandai. Filter placeholder sama seperti di atas.
+colon_assign="\"(AUTH_SECRET|ENCRYPTION_KEY|ENCRYPTION_PREVIOUS_KEYS|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|POSTGRES_PASSWORD)\"[[:space:]]*:[[:space:]]*\"[^\"]+\""
+git grep -I -l -E -e "$colon_assign" -- ':!pnpm-lock.yaml' ':!server/pnpm-lock.yaml' ':!scripts/secret-scan.sh' > "$tmp_list" || true
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    *.env.example) continue ;;
+  esac
+  if grep -E "$colon_assign" "$f" | grep -v 'CHANGE_ME' | grep -v '<[^>]*>' | grep -q .; then
+    report "secret-assignment-colon" "$f"
   fi
 done < "$tmp_list"
 
 # Example env files: every secret-named assignment must use a CHANGE_ME
 # placeholder. A real-looking value in an example file is a finding.
 for f in $(git ls-files '*.env.example'); do
-  if grep -E '^(AUTH_SECRET|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|DATABASE_URL|POSTGRES_PASSWORD)[[:space:]]*=' "$f" | grep -v 'CHANGE_ME' | grep -q .; then
+  if grep -E '^(AUTH_SECRET|ENCRYPTION_KEY|ENCRYPTION_PREVIOUS_KEYS|SECRETS_ENCRYPTION_KEY|SETUP_TOKEN|INTERNAL_SERVICE_TOKEN|CF_ACCESS_AUD|DATABASE_URL|POSTGRES_PASSWORD)[[:space:]]*=' "$f" | grep -v 'CHANGE_ME' | grep -q .; then
     report "example-without-placeholder" "$f"
   fi
 done

@@ -212,6 +212,17 @@ jobs:
           test -f out/index.html
           test -f public/plugin-runtime.js
           test -f public/markdown-lexer.js
+          # DA-15-15: build gate inventaris artefak. Setiap page.tsx
+          # menghasilkan 1 .html + 1 .txt; 404.html tidak punya .txt.
+          # Gagal keras bila artefak KURANG dari jumlah rute (batas bawah,
+          # bukan kesamaan persis: Next dapat menambah berkas seperti
+          # _not-found.html, yang bukan kegagalan).
+          pages="$(find src/app -name 'page.tsx' | wc -l)"
+          html_count="$(find out -name '*.html' | wc -l)"
+          txt_count="$(find out -name '*.txt' | wc -l)"
+          test -f out/404.html
+          test "$html_count" -ge "$((pages + 1))"
+          test "$txt_count" -ge "$pages"
       # AD-15 bundle proof: no gateway request URL or Config Center
       # identifier in the shipped static export. The purge predicates
       # keep the bare gateway hostname in the bundle by design; the

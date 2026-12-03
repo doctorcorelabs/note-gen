@@ -244,6 +244,46 @@ docker compose exec -e PGPASSWORD='<password-dari-postgres.env>' postgres psql -
 Jangan menambahkan baris trust sementara untuk debug; baris
 sementara yang terlupakan adalah jalur tanpa autentikasi.
 
+### 3.5 Prosedur wipe/reset rakitan produksi (bind volume)
+
+`docker compose down -v` menghapus volume bernama, tetapi TIDAK
+menghapus isi direktori device pada volume bernama yang
+bind-backed. Tiga volume rakitan produksi memakai `driver_opts`
+bind ke host (lihat seksi `volumes:` di
+`infra/docker-compose.deploy.yml`):
+
+- `pgdata` ke `/data/home/note-gen-web/data/pgdata` (data klaster,
+  milik uid 70 postgres),
+- `caddy_data` ke `/data/home/note-gen-web/data/caddy/data` (state
+  Caddy, milik root),
+- `caddy_config` ke `/data/home/note-gen-web/data/caddy/config`
+  (state Caddy, milik root).
+
+Bind mount workspace (`/data/home/note-gen-web/data/workspace` dan
+`/data/home/note-gen-web/data/assets` pada service api) juga tidak
+disentuh `down -v`.
+
+Urutan wipe yang aman (DA-17-04):
+
+1. Hentikan stack: `docker compose -f infra/docker-compose.deploy.yml down -v`.
+2. Kosongkan isi ketiga direktori device di atas, tanpa menghapus
+   direktorinya sendiri (direktori device wajib sudah ada sebelum
+   `up` pertama). Penghapusan butuh hak akses tinggi karena
+   berkas di dalamnya dimiliki uid berbeda (pgdata uid 70, state
+   Caddy root); jangan memakai glob (`rm -rf <dir>/*`) karena
+   glob tidak menangkap berkas tersembunyi dan gagal diam-diam
+   bila ada nama berkas aneh. Kosongkan dengan perintah yang
+   memperlakukan isi direktori secara eksplisit, mis. `find
+   <dir> -mindepth 1 -delete` sesudah memastikan path-nya benar.
+3. Verifikasi kosong: `ls -la` tiap direktori wajib menampilkan
+   hanya `.` dan `..` sebelum stack dinaikkan lagi.
+4. Naikkan stack lagi dan jalankan cek pasca-deploy seksi 2.
+
+Jangan me-wipe bind mount workspace/assets; kedua direktori itu
+berisi kode dan data aplikasi, bukan state yang bisa dibangun
+ulang dari volume. Wipe hanya dilakukan atas instruksi eksplisit;
+prosedur ini tidak pernah berjalan otomatis dari compose atau CI.
+
 ## 4. Mengapa klaster dev tetap memakai default entrypoint
 
 Compose dev (`infra/docker-compose.dev.yml`) TIDAK diubah oleh

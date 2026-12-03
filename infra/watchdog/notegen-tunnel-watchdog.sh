@@ -60,8 +60,14 @@ fi
 
 # ---------------- Konfigurasi ----------------
 
+# DA-18-N04: nilai kanonis PUBLIC_URL adalah https://notegen.synapxs.my.id/api/health/ready
+# (AD-162). Validasi pra-mulai menolak nilai lain apa pun.
 PUBLIC_URL="${NOTEGEN_PUBLIC_URL:-https://notegen.synapxs.my.id/api/health/ready}"
 TOKEN_FILE="${NOTEGEN_TOKEN_FILE:-$HOME/.config/notegen-tunnel/service-token}"
+# DA-18-N05: kedaluwarsa token service Access. Diterbitkan 18 Nov 2026
+# (AD-162), masa berlaku 8760 jam, kedaluwarsa 2027-11-18T04:22:43Z.
+# Override lewat NOTEGEN_TOKEN_EXPIRES_AT bila token diganti lebih awal.
+TOKEN_EXPIRES_AT="${NOTEGEN_TOKEN_EXPIRES_AT:-2027-11-18T04:22:43Z}"
 PROBE_TIMEOUT="${NOTEGEN_PROBE_TIMEOUT:-25}"
 INTERNAL_TIMEOUT="${NOTEGEN_INTERNAL_PROBE_TIMEOUT:-10}"
 IB_PY="${NOTEGEN_IB_PY:-$HOME/workspace/custom-connectors/custom.instabox-muse2/bin/ib.py}"
@@ -428,7 +434,7 @@ rm -f "$STATE_DIR"/.curlcfg.* 2>/dev/null || true
 MAINTENANCE=0
 if [ -e "$MAINTENANCE_FILE" ]; then MAINTENANCE=1; fi
 
-log "INFO run_start utc=$RUN_START_UTC wib=$RUN_START_WIB dry_run=$DRY_RUN maintenance=$MAINTENANCE local_mode=$LOCAL_MODE"
+log "INFO run_start utc=$RUN_START_UTC wib=$RUN_START_WIB dry_run=$DRY_RUN maintenance=$MAINTENANCE local_mode=$LOCAL_MODE public_url=$PUBLIC_URL"
 
 # Flag --reset-probe-only (S-P0-10): keluar dari mode probe-saja secara
 # eksplisit tanpa probe apa pun. Dijalankan SEBELUM validasi konfigurasi
@@ -473,6 +479,15 @@ if [ "$COMPOSE_OVERRIDE_FILE" = "$COMPOSE_FILE" ]; then CONFIG_BAD="NOTEGEN_COMP
 case "$TUNNEL_LAUNCHER" in /*) ;; *) CONFIG_BAD="NOTEGEN_TUNNEL_LAUNCHER";; esac
 if path_has_bad_chars "$TUNNEL_LAUNCHER"; then CONFIG_BAD="NOTEGEN_TUNNEL_LAUNCHER"; fi
 case "$MUSE2_ID" in ''|*[!A-Za-z0-9_-]*) CONFIG_BAD="NOTEGEN_MUSE2_ID";; esac
+# DA-18-N04: PUBLIC_URL wajib sama persis dengan URL kanonis ready
+# (AD-162). Env yang salah ketik atau menunjuk host/path lain akan
+# mem-probe endpoint yang salah dan mengaburkan klasifikasi; gagal
+# konfigurasi, exit 1, tanpa tindakan. Pengujian terhadap host lain
+# membutuhkan perubahan default yang disengaja, bukan env slip.
+if [ "$PUBLIC_URL" != "https://notegen.synapxs.my.id/api/health/ready" ]; then CONFIG_BAD="NOTEGEN_PUBLIC_URL"; fi
+# DA-18-N05: NOTEGEN_TOKEN_EXPIRES_AT wajib dapat di-parse sebagai tanggal.
+TOKEN_EXPIRES_EPOCH="$(date -u -d "$TOKEN_EXPIRES_AT" +%s 2>/dev/null || true)"
+if [ -z "$TOKEN_EXPIRES_EPOCH" ]; then CONFIG_BAD="NOTEGEN_TOKEN_EXPIRES_AT"; fi
 if [ -n "$CONFIG_BAD" ]; then
   log "ERROR konfigurasi tidak valid: $CONFIG_BAD; tanpa tindakan"
   echo "notegen-tunnel-watchdog: konfigurasi tidak valid ($CONFIG_BAD) (exit 1)"
@@ -1060,6 +1075,19 @@ if ! load_token; then
   note_transition "credential"
   finish_run 2 "credential" "$PREV_FIRST_FAIL" "tidak ada" \
     "KREDENSIAL: berkas token tidak ada atau salah format, tanpa probe"
+fi
+
+# DA-18-N05: peringatan kedaluwarsa token. Token kedaluwarsa dicatat
+# ERROR tetapi tidak menghentikan run; penggantian token butuh operator
+# (lihat prosedur rotasi di README). Peringatan muncul 30 hari sebelum
+# kedaluwarsa agar rotasi dapat dijadwalkan.
+if [ -n "${TOKEN_EXPIRES_EPOCH:-}" ]; then
+  DAYS_LEFT=$(( (TOKEN_EXPIRES_EPOCH - RUN_START_EPOCH) / 86400 ))
+  if [ "$DAYS_LEFT" -lt 0 ]; then
+    log "ERROR token service Access kedaluwarsa sejak $TOKEN_EXPIRES_AT; rotasi wajib sebelum probe gagal"
+  elif [ "$DAYS_LEFT" -lt 30 ]; then
+    log "WARN token service Access kedaluwarsa dalam $DAYS_LEFT hari ($TOKEN_EXPIRES_AT); jadwalkan rotasi"
+  fi
 fi
 
 # 2. Probe publik + validasi penuh (seksi 1.2).
