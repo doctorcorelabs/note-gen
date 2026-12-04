@@ -26,7 +26,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { ApiError } from '../src/plugins/envelope.js';
 import {
   activityEvents,
@@ -243,12 +243,12 @@ dbDescribe('tags write handlers against Postgres', () => {
   });
 
   afterAll(async () => {
-    for (const id of workspaceIds) {
-      await db.delete(workspaces).where(eq(workspaces.id, id));
+    if (workspaceIds.length > 0) {
+      await db.delete(workspaces).where(inArray(workspaces.id, workspaceIds));
     }
     await db.delete(users).where(eq(users.id, userId));
     await handle.close();
-  });
+  }, 120_000);
 
   async function freshWorkspace(): Promise<string> {
     const rows = await db
