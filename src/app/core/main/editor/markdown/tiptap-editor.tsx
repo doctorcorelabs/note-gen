@@ -142,6 +142,7 @@ import { isAiSuggestionShortcutVisible } from '@/lib/ai-suggestion-shortcut-stat
 import { getFileManagerDragPath, hasFileManagerDragData } from '@/app/core/main/file/file-dnd'
 import { getMarkLocalAssetPath, type Mark } from '@/db/marks'
 import { SmartFileLink } from './smart-file-link'
+import { escapeMarkdownLinkText, renderMarkdownLink } from './link-markdown'
 import { isLargeMarkdownDocument } from './large-markdown'
 import {
   activateImageSource as activateDeferredImageSource,
@@ -1367,11 +1368,6 @@ function toFileUrl(path: string): string {
 
   return encodedPath
 }
-
-function escapeMarkdownLinkText(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]')
-}
-
 
 function createMarkdownLink(href: string, label: string): string {
   return `[${escapeMarkdownLinkText(label)}](${href})`
@@ -2769,7 +2765,15 @@ export function TipTapEditor({
         placeholder: placeholderText,
         showOnlyCurrent: true,
       }),
-      Link.configure({
+      // D3: upstream Link renderMarkdown emits the href verbatim, so a
+      // note link with a space in the file name serialized as
+      // "[text](Catatan 1.md)", which no CommonMark parser reads back
+      // as a link. renderMarkdownLink percent-encodes the href
+      // (idempotently) and escapes bracket characters in the text, so
+      // a saved link round-trips through the editor's own parser.
+      Link.extend({
+        renderMarkdown: renderMarkdownLink,
+      }).configure({
         openOnClick: false,
         protocols: ['file'],
         // Relative note links such as "nested/deep-note.md" carry no
