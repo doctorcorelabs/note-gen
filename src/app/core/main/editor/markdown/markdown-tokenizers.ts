@@ -4,7 +4,7 @@ import { TaskList } from '@tiptap/extension-list'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import Underline from '@tiptap/extension-underline'
 import { wikiMetadataTokenizer } from './wiki-metadata-tokenizer'
-import { Lexer, type Marked, type MarkedOptions, type Token, type TokenizerExtension } from 'marked'
+import { Lexer, type Marked, type MarkedOptions, type Token, type Tokenizer, type TokenizerExtension, type Tokens } from 'marked'
 import { createCjkMarkdownLexer } from '@/lib/markdown/cjk-emphasis'
 
 // Shared inline-math dollar guard (P1-3): content must not start or
@@ -137,8 +137,95 @@ const markdownTokenizers: readonly MarkdownTokenizer[] = [
 
 export const MARKDOWN_TOKENIZER_NAMES = markdownTokenizers.map(tokenizer => tokenizer.name)
 
+// D3: note file names routinely contain spaces ("Catatan 1.md"), but
+// CommonMark (and marked's built-in link tokenizer) rejects a bare
+// destination with a space, so "[text](Catatan 1.md)" lexed as plain
+// text and the editor showed raw markdown after reload. This override
+// runs before the built-in tokenizer: when the built-in link pattern
+// matches, return false so the original handles the link; otherwise
+// accept a destination with spaces (plus an optional title) and emit
+// a normal `link` token, so the editor parses it into a clickable
+// link mark on load. The label scan also tolerates bracket characters
+// in the display text, so a serialized link whose text contains
+// markdown ("[a]b](u.md)") reads back as the same link instead of
+// nested invalid markdown. Registered on the shared Marked instance
+// (not in markdownTokenizers), so it applies to the worker lexer, the
+// editor manager fallback, and the export manager alike.
+const LOOSE_LINK_OUTPUT_REPLACE_RE = /\\([\[\]])/g
+const LOOSE_LINK_DOUBLE_TITLE_RE = /\s+"((?:\\.|[^"\\])*)"\s*$/
+const LOOSE_LINK_SINGLE_TITLE_RE = /\s+'((?:\\.|[^'\\])*)'\s*$/
+const LOOSE_LINK_PAREN_TITLE_RE = /\s+\(((?:\\.|[^)\\])*)\)\s*$/
+
+function findLooseLinkClose(src: string, start: number): number {
+  let depth = 0
+  for (let index = start; index < src.length; index++) {
+    const char = src[index]
+    if (char === '\\') {
+      index++
+      continue
+    }
+    if (char === '\n') return -1
+    if (char === '(') depth++
+    else if (char === ')') {
+      if (depth === 0) return index
+      depth--
+    }
+  }
+  return -1
+}
+
+function looseLinkTokenizer(this: Tokenizer, src: string): Tokens.Link | Tokens.Image | false {
+  // Images share the built-in link tokenizer ("![alt](src)"), so the
+  // loose form must emit an `image` token for them instead of letting
+  // the "!" fall through as text and the rest parse as a link.
+  const isImage = src.charCodeAt(0) === 33 // "!"
+  const contentStart = isImage ? 1 : 0
+  if (src[contentStart] !== '[') return false
+  // The built-in tokenizer owns every link it accepts; only step in
+  // for the shapes it rejects (bare destinations with spaces).
+  if (this.rules.inline.link.exec(src)) return false
+  // Try each "](" opener left to right on this line: the first one
+  // that yields a valid destination wins, so "[a](b.md) and [c](d.md)"
+  // still lexes as two links and a "](" inside the display text falls
+  // through to the later opener.
+  const lineEnd = src.indexOf('\n')
+  for (let openIndex = src.indexOf('](', contentStart + 1); openIndex !== -1; openIndex = src.indexOf('](', openIndex + 1)) {
+    if (lineEnd !== -1 && openIndex > lineEnd) return false
+    const label = src.slice(contentStart + 1, openIndex)
+    const insideStart = openIndex + 2
+    const closeIndex = findLooseLinkClose(src, insideStart)
+    if (closeIndex === -1) continue
+    const inside = src.slice(insideStart, closeIndex)
+    const trimmedInside = inside.trim()
+    if (!trimmedInside || trimmedInside.startsWith('<')) continue
+    const titleMatch = LOOSE_LINK_DOUBLE_TITLE_RE.exec(inside)
+      ?? LOOSE_LINK_SINGLE_TITLE_RE.exec(inside)
+      ?? LOOSE_LINK_PAREN_TITLE_RE.exec(inside)
+    const title = titleMatch ? titleMatch[1] : null
+    const href = (titleMatch ? inside.slice(0, titleMatch.index) : inside).trim()
+    if (!href || /[\x00-\x1f]/.test(href) || href.includes('](')) continue
+    const text = label.replace(LOOSE_LINK_OUTPUT_REPLACE_RE, '$1')
+    const lexer = this.lexer
+    lexer.state.inLink = true
+    try {
+      return {
+        type: isImage ? 'image' : 'link',
+        raw: src.slice(0, closeIndex + 1),
+        href,
+        title,
+        text,
+        tokens: lexer.inlineTokens(text),
+      }
+    } finally {
+      lexer.state.inLink = false
+    }
+  }
+  return false
+}
+
 export function createIsolatedMarkdownLexer(): Marked {
   const isolated = createCjkMarkdownLexer()
+  isolated.use({ tokenizer: { link: looseLinkTokenizer } })
   // Tiptap constructs helper lexers without options. They must inherit this
   // isolated instance's extensions, including for nested lists and inline marks.
   isolated.Lexer = class EditorLexer<ParserOutput = string, RendererOutput = string>

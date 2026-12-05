@@ -63,6 +63,8 @@ import {
   parseMarkdownToJson,
   renderMarkdownToHtmlDetailed,
 } from "./markdown-export";
+import { renderMarkdownLink } from "./link-markdown";
+import type { MarkdownRendererHelpers } from "@tiptap/core";
 
 type RafCallback = () => void;
 
@@ -590,5 +592,94 @@ describe("main-path image deferral (PB2 BUG2-01/02, PERF-01)", () => {
 
     expect(fakeImages[0].getAttribute("src")).toMatch(/^data:/);
     expect(warnings.filter((warning) => warning.code === "asset-not-embedded")).toHaveLength(0);
+  });
+});
+
+describe("relative note link reload (D3)", () => {
+  interface LinkedTextNode {
+    type?: string;
+    text?: string;
+    marks?: Array<{ type?: string; attrs?: Record<string, unknown> }>;
+  }
+
+  interface WalkNode {
+    type?: string;
+    text?: string;
+    marks?: LinkedTextNode["marks"];
+    content?: WalkNode[];
+  }
+
+  const linkedTexts = (markdown: string): LinkedTextNode[] => {
+    const found: LinkedTextNode[] = [];
+    const walk = (node: WalkNode) => {
+      if (node.type === "text" && node.marks?.some((mark) => mark.type === "link")) {
+        found.push(node);
+      }
+      for (const child of node.content ?? []) walk(child);
+    };
+    walk(parseMarkdownToJson(markdown) as WalkNode);
+    return found;
+  };
+
+  it("parses the demo reload case into a clickable link mark", () => {
+    const linked = linkedTexts(
+      "[Catatan ini merujuk ke Catatan 1 untuk isi demo utama.](Catatan 1.md)",
+    );
+    expect(linked).toHaveLength(1);
+    expect(linked[0].text).toBe("Catatan ini merujuk ke Catatan 1 untuk isi demo utama.");
+    expect(linked[0].marks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "link",
+          attrs: expect.objectContaining({ href: "Catatan 1.md" }),
+        }),
+      ]),
+    );
+  });
+
+  it("parses the percent-encoded and nested relative forms", () => {
+    expect(linkedTexts("[a](Catatan%201.md)")[0]?.marks?.[0]?.attrs?.href).toBe("Catatan%201.md");
+    expect(linkedTexts("[a](nested/deep-note.md)")[0]?.marks?.[0]?.attrs?.href).toBe(
+      "nested/deep-note.md",
+    );
+  });
+
+  it("round-trips a saved link: serialize pieces, then parse back the same mark", () => {
+    const placeholder = "\uE000__TIPTAP_MARKDOWN_PLACEHOLDER__\uE001";
+    const helpers: MarkdownRendererHelpers = {
+      renderChildren: () => placeholder,
+      wrapInBlock: (_prefix, content) => content,
+      indent: (content) => content,
+    };
+    const render = (href: string, displayText: string) => {
+      const rendered = renderMarkdownLink(
+        {
+          type: "link",
+          attrs: { href },
+          content: [{ type: "text", text: placeholder }],
+        },
+        helpers,
+      );
+      const [opening, closing] = rendered.split(placeholder);
+      return `${opening}${displayText}${closing}`;
+    };
+
+    // Demo case: a space in the file name serializes encoded and
+    // parses back into the same link.
+    const demo = render("Catatan 1.md", "Catatan ini merujuk ke Catatan 1 untuk isi demo utama.");
+    expect(demo).toBe(
+      "[Catatan ini merujuk ke Catatan 1 untuk isi demo utama.](Catatan%201.md)",
+    );
+    const demoLinked = linkedTexts(demo);
+    expect(demoLinked).toHaveLength(1);
+    expect(demoLinked[0].text).toBe("Catatan ini merujuk ke Catatan 1 untuk isi demo utama.");
+    expect(demoLinked[0].marks?.[0]?.attrs?.href).toBe("Catatan%201.md");
+
+    // Display text containing a bracket: the serialized form must read
+    // back as the same link instead of nested invalid markdown.
+    expect(linkedTexts(render("u.md", "a]b"))[0]?.text).toBe("a]b");
+
+    // A second save must not change the stored href.
+    expect(render("Catatan%201.md", "Catatan ini merujuk ke Catatan 1 untuk isi demo utama.")).toBe(demo);
   });
 });
