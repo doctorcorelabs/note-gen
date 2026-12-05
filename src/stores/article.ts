@@ -2507,6 +2507,26 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return path
     }
 
+    // D2: the revision guard is keyed by path, so a rename must carry
+    // it along. Without this the moved file has no remembered
+    // revision, and its next save takes the unknown-revision branch
+    // and reports a conflict even though nothing changed outside the
+    // editor. The same rebase applies to the failed-read guard.
+    for (const [savedPath, revision] of [...loadedArticleRevisions]) {
+      const nextPath = mapMovedPath(savedPath)
+      if (nextPath === savedPath) continue
+      loadedArticleRevisions.delete(savedPath)
+      if (!loadedArticleRevisions.has(nextPath)) {
+        loadedArticleRevisions.set(nextPath, revision)
+      }
+    }
+    for (const failedPath of [...failedArticleReads]) {
+      const nextPath = mapMovedPath(failedPath)
+      if (nextPath === failedPath) continue
+      failedArticleReads.delete(failedPath)
+      failedArticleReads.add(nextPath)
+    }
+
     const queuedSavesToRebase: Array<{ path: string; content: string }> = []
     for (const [savePath, pendingSave] of pendingArticleSaves) {
       const nextSavePath = mapMovedPath(savePath)
@@ -3818,6 +3838,13 @@ const useArticleStore = create<NoteState>((set, get) => ({
           prefetchMarkdownTokens(actualPath, remoteContent)
           set({ currentArticle: remoteContent })
           emitter.emit('editor-content-from-remote', { content: remoteContent })
+          // D2: the editor now shows the pulled copy, so the guard
+          // must track the pulled revision. Without this the next
+          // save guards with the pre-pull revision and conflicts.
+          await refreshLoadedArticleRevision(
+            actualPath,
+            await getFilePathOptions(actualPath),
+          )
         }
 
         const cacheTree = cloneDeep(get().fileTree)
@@ -3985,6 +4012,11 @@ const useArticleStore = create<NoteState>((set, get) => ({
             // 拉取了新内容，更新 Store 和已经挂载的源码/章节编辑器。
             set({ currentArticle: result.content, justPulledFile: true })
             emitter.emit('editor-content-from-remote', { content: result.content })
+            // D2: same base-revision refresh as the pull above.
+            await refreshLoadedArticleRevision(
+              actualPath,
+              await getFilePathOptions(actualPath),
+            )
             setTimeout(() => {
               if (isCurrentArticleRead()) {
                 get().setJustPulledFile(false)
@@ -4260,8 +4292,13 @@ const useArticleStore = create<NoteState>((set, get) => ({
               justPulledOutcome = 'conflict'
               return
             }
-            await refreshLoadedArticleRevision(path, pathOptions)
           }
+          // D2: refresh the base revision after every successful
+          // save, whichever writer persisted it. A self-hosted
+          // write that skips this leaves the pre-save revision in
+          // place, so the next save guards with a stale revision
+          // and reports a conflict.
+          await refreshLoadedArticleRevision(path, pathOptions)
           if (get().activeFilePath === path) {
             set({ currentArticle: content })
           }
@@ -4398,8 +4435,13 @@ const useArticleStore = create<NoteState>((set, get) => ({
               commitOutcome = 'conflict'
               return
             }
-            await refreshLoadedArticleRevision(savePath, pathOptions)
           }
+          // D2: refresh the base revision after every successful save,
+          // whichever writer persisted it (see the just-pulled branch
+          // above). A self-hosted write that skips this leaves the
+          // pre-save revision in place, so the next save guards with
+          // a stale revision and reports a conflict.
+          await refreshLoadedArticleRevision(savePath, pathOptions)
           get().markFileDirty(savePath)
 
           // 更新缓存树
