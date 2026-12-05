@@ -8031,7 +8031,7 @@ export function TipTapEditor({
           <div>{t('developerPerformance.documentSize')}: {formatDeveloperDocumentSize(sourceMarkdown)}</div>
           <div>{t('developerPerformance.mode')}: {isLargeDocument ? t('developerPerformance.largeDocument') : t('developerPerformance.standardDocument')}</div>
           <div>{t('developerPerformance.view')}: {effectiveViewMode}</div>
-          <div>{t('developerPerformance.renderTime')}: {editorRenderDurationMs === null ? '—' : `${editorRenderDurationMs.toFixed(1)} ms`}</div>
+          <div>{t('developerPerformance.renderTime')}: {editorRenderDurationMs === null ? '-' : `${editorRenderDurationMs.toFixed(1)} ms`}</div>
         </div>
       ) : null}
       {selfHostedCollaborators.length > 0 ? (
