@@ -418,3 +418,41 @@ describe("applyRevisionConflictChoice", () => {
     expect(fs.files.get("notes/a.md")?.content).toBe(SERVER_CONTENT);
   });
 });
+
+describe("sequential guarded saves", () => {
+  it("a second save with the refreshed revision does not conflict", async () => {
+    const fs = new FakeFs({ "notes/a.md": "v1" });
+    const first = await fs.readTextFileDetailed("notes/a.md");
+
+    await fs.writeTextFile("notes/a.md", "v2", {
+      expectedRevision: first.revision,
+    });
+
+    // D2: the store refreshes the base revision after a successful
+    // save, so the next save guards with the fresh revision.
+    const refreshed = await fs.readTextFileDetailed("notes/a.md");
+    expect(refreshed.revision).not.toBe(first.revision);
+    await fs.writeTextFile("notes/a.md", "v3", {
+      expectedRevision: refreshed.revision,
+    });
+    expect(fs.files.get("notes/a.md")?.content).toBe("v3");
+  });
+
+  it("a second save with the stale pre-save revision still conflicts", async () => {
+    const fs = new FakeFs({ "notes/a.md": "v1" });
+    const first = await fs.readTextFileDetailed("notes/a.md");
+
+    await fs.writeTextFile("notes/a.md", "v2", {
+      expectedRevision: first.revision,
+    });
+
+    // Guarding with the pre-save revision must keep conflicting:
+    // this is the D2 symptom the refresh exists to prevent.
+    await expect(
+      fs.writeTextFile("notes/a.md", "v3", {
+        expectedRevision: first.revision,
+      }),
+    ).rejects.toMatchObject({ code: "revision_conflict" });
+    expect(fs.files.get("notes/a.md")?.content).toBe("v2");
+  });
+});

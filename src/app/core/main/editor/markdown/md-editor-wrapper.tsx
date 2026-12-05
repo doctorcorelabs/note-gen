@@ -18,6 +18,7 @@ import { platform } from '@/lib/platform'
 import { Button } from '@/components/ui/button'
 import { RevisionConflictDialog } from './revision-conflict-dialog'
 import { ArticleSaveStatus } from './article-save-status'
+import { decideExternalChange } from './external-change-decision'
 import { isAlreadyExistsLike, type RevisionConflictChoice } from './revision-conflict'
 import { useShallow } from 'zustand/react/shallow'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
@@ -242,15 +243,26 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   // silently because no work is lost; an editor with unsaved edits gets
   // a non-blocking banner with an explicit reload action. The watcher
   // event carries no actor, so own saves are suppressed by recency.
+  // The decision lives in decideExternalChange (D2): it never reloads
+  // while TipTap still holds unflushed keystrokes or a save for this
+  // path is queued, in flight, or retained after failure, because the
+  // tab cache can still match the server while newer typing is on its
+  // way, and a reload then would wipe it.
   useEffect(() => {
     const handleWorkspaceFileChanged = (event: Events['workspace-file-changed']) => {
       if (event.kind !== 'changed') return
       if (!editorPathsReferToSameFile(event.path, filePath, event.workspaceRoot)) return
       if (!contentInitializedRef.current) return
-      if (Date.now() - lastOwnSaveAtRef.current < 1500) return
-      const cached = tabContentsRef.current?.[filePath]
-      const lastSaved = lastSavedContentRef.current
-      if (cached === undefined || lastSaved === null || cached === lastSaved) {
+      const decision = decideExternalChange({
+        cachedContent: tabContentsRef.current?.[filePath],
+        lastSavedContent: lastSavedContentRef.current,
+        editorHasUnflushedChanges: editorDirtyRef.current,
+        saveStatus: useArticleStore.getState().articleSaveStatus[filePath]?.status,
+        lastOwnSaveAt: lastOwnSaveAtRef.current,
+        now: Date.now(),
+      })
+      if (decision === 'suppress-own-save') return
+      if (decision === 'reload') {
         void reloadFromServer()
         return
       }
@@ -291,6 +303,12 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         lastSavedContentRef.current = conflictEntry?.localContent
           ?? tabContentsRef.current?.[filePath]
           ?? null
+        // The overwrite is this tab's own write: stamp it like a save
+        // so its watcher echo is suppressed, and clear a banner the
+        // conflicted save may have raised. Without this the banner
+        // stayed visible after a successful overwrite (D2 demo).
+        lastOwnSaveAtRef.current = Date.now()
+        setExternalChangeNotice(false)
       }
     } catch (error) {
       setConflictError(error instanceof Error ? error.message : String(error))
