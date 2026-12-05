@@ -36,8 +36,8 @@ import { handleImageUpload } from '@/lib/image-handler'
 import useArticleStore from '@/stores/article'
 import { toast } from '@/hooks/use-toast'
 import { getWorkspacePath, isAbsoluteFsPath } from '@/lib/workspace'
-import { checkIsTauri, isMobileDevice } from '@/lib/check'
-import { pickImagesFromPhotoLibrary } from '@/lib/image-picker'
+import { checkIsTauri } from '@/lib/check'
+import { pickLocalImageFile } from '@/lib/image-picker'
 import { createUploadPlaceholder } from '../async-editor-operations'
 
 export interface SlashCommandItem {
@@ -628,36 +628,32 @@ export const suggestionItems = (t?: SlashCommandTranslations): SlashCommandItem[
           && useArticleStore.getState().activeFilePath === targetFilePath
         if (!isCurrentOperation()) return
 
-        // A07-04: delete the slash range, then anchor a decoration
-        // placeholder that ProseMirror maps through later edits. The
-        // old text placeholder used raw positions captured before
-        // the picker/upload awaits, so typing or undo during the
-        // upload made its deleteRange eat real text.
-        editor.chain().focus().deleteRange({ from: rangeStart, to: rangeEnd }).run()
-        const placeholder = createUploadPlaceholder(editor, rangeStart)
+        // D1: pick the file BEFORE deleting the slash range. The old
+        // order deleted "/image" first, then opened the File System
+        // Access picker; a cancelled or undrivable picker left the
+        // trigger swallowed with no block and no toast. Picking
+        // first keeps the trigger intact on cancel. The picker
+        // below is a plain input element, which browser automation
+        // can drive, unlike showOpenFilePicker.
+        let slashText = ''
+        try {
+          slashText = editor.state.doc.textBetween(rangeStart, rangeEnd)
+        } catch {
+          slashText = ''
+        }
+
+        let rangeDeleted = false
+        let placeholder: ReturnType<typeof createUploadPlaceholder> | null = null
 
         try {
           let fileObj: File | null = null
 
-          if (isMobileDevice()) {
-            fileObj = (await pickImagesFromPhotoLibrary())[0] || null
-          } else if (!checkIsTauri()) {
-            // Web mode has no OS paths: the content-shaped picker
+          if (!checkIsTauri()) {
+            // Web mode has no OS paths: the input-element picker
             // returns the picked File directly. Path-shaped open()
-            // rejects here.
-            const picked = await platform.dialog.openFiles({
-              multiple: false,
-              filters: [
-                {
-                  name: 'Images',
-                  extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
-                },
-              ],
-            })
-
-            if (!isCurrentOperation()) return
-            const firstPicked = Array.isArray(picked) ? picked[0] : picked
-            fileObj = firstPicked?.file ?? null
+            // rejects here, and the File System Access picker is
+            // not automatable, so it is not used for images.
+            fileObj = await pickLocalImageFile()
           } else {
             const file = await platform.dialog.open({
               multiple: false,
@@ -680,7 +676,20 @@ export const suggestionItems = (t?: SlashCommandTranslations): SlashCommandItem[
           }
 
           if (!isCurrentOperation()) return
-          if (!fileObj || placeholder.position() === undefined) return
+          // Cancelled pick: the slash text was never deleted, so
+          // there is nothing to restore and nothing to report.
+          if (!fileObj) return
+
+          // A07-04: delete the slash range, then anchor a decoration
+          // placeholder that ProseMirror maps through later edits. The
+          // old text placeholder used raw positions captured before
+          // the picker/upload awaits, so typing or undo during the
+          // upload made its deleteRange eat real text.
+          editor.chain().focus().deleteRange({ from: rangeStart, to: rangeEnd }).run()
+          rangeDeleted = true
+          placeholder = createUploadPlaceholder(editor, rangeStart)
+
+          if (placeholder.position() === undefined) return
 
           const result = await handleImageUpload(fileObj, targetFilePath)
 
@@ -688,6 +697,7 @@ export const suggestionItems = (t?: SlashCommandTranslations): SlashCommandItem[
           const position = placeholder.position()
           if (position === undefined) return
           placeholder.remove()
+          placeholder = null
           editor.chain().focus().insertContentAt(position, {
             type: 'image',
             attrs: {
@@ -698,13 +708,22 @@ export const suggestionItems = (t?: SlashCommandTranslations): SlashCommandItem[
           }).run()
         } catch (error) {
           if (!isCurrentOperation()) return
+          // D1: an upload failure after the range was deleted must
+          // not eat the user's trigger text; put it back.
+          if (rangeDeleted && slashText) {
+            try {
+              editor.chain().focus().insertContentAt(rangeStart, slashText).run()
+            } catch {
+              // Restoration is best effort; the toast below still fires.
+            }
+          }
           toast({
             title: tr.imageUpload.failed,
             description: tr.errorMessage?.(error) ?? undefined,
             variant: 'destructive',
           })
         } finally {
-          placeholder.remove()
+          placeholder?.remove()
         }
       },
     },
