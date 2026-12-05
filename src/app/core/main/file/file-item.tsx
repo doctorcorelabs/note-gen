@@ -1,6 +1,6 @@
 import { useEditorReadingStore } from '@/stores/editor-reading'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
-import { isMobileDevice } from '@/lib/check'
+import { isMobileDevice, checkIsTauri } from '@/lib/check'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from "@/components/ui/enhanced-context-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -681,6 +681,9 @@ export function FileItem({
   }
 
   async function handleUploadFile() {
+    // D1: web mode has no sync repository; the file already lives on
+    // the server, so there is nothing to upload. Desktop unchanged.
+    if (!checkIsTauri()) return
     if (operationPending || item.loading || isUploading || !item.isLocale || item.name === '') return
     const sync = await getSyncConfiguration()
     if (!sync.configured) {
@@ -923,10 +926,14 @@ export function FileItem({
                       {t('context.paste')}
                     </MobileMenuItem>
                     <MobileSeparator />
-                    <MobileMenuItem disabled={isUploading || !item.isLocale || item.name === ''} onClick={() => void handleUploadFile()}>
-                      {t('context.uploadFile')}
-                    </MobileMenuItem>
-                    <MobileSeparator />
+                    {checkIsTauri() && (
+                      <>
+                        <MobileMenuItem disabled={isUploading || !item.isLocale || item.name === ''} onClick={() => void handleUploadFile()}>
+                          {t('context.uploadFile')}
+                        </MobileMenuItem>
+                        <MobileSeparator />
+                      </>
+                    )}
                     <MobileMenuItem disabled={!item.isLocale} onClick={handleStartRename}>
                       {t('context.rename')}
                     </MobileMenuItem>
@@ -977,10 +984,14 @@ export function FileItem({
                       {t('context.paste')}
                     </MobileMenuItem>
                     <MobileSeparator />
-                    <MobileMenuItem disabled={isUploading || !item.isLocale || item.name === ''} onClick={() => void handleUploadFile()}>
-                      {t('context.uploadFile')}
-                    </MobileMenuItem>
-                    <MobileSeparator />
+                    {checkIsTauri() && (
+                      <>
+                        <MobileMenuItem disabled={isUploading || !item.isLocale || item.name === ''} onClick={() => void handleUploadFile()}>
+                          {t('context.uploadFile')}
+                        </MobileMenuItem>
+                        <MobileSeparator />
+                      </>
+                    )}
                     <MobileMenuItem disabled={!item.isLocale} onClick={handleStartRename}>
                       {t('context.rename')}
                     </MobileMenuItem>
@@ -1078,18 +1089,22 @@ export function FileItem({
                 </ContextMenuSubContent>
               </ContextMenuSub>
               <ContextMenuSeparator />
-              <ContextMenuItem
-                inset
-                disabled={isUploading || !item.isLocale || item.name === ''}
-                onClick={() => void handleUploadFile()}
-                menuType="file"
-              >
-                {isUploading
-                  ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-                  : <FileUp className="mr-2 h-4 w-4" />}
-                {t('context.uploadFile')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
+              {checkIsTauri() && (
+                <>
+                  <ContextMenuItem
+                    inset
+                    disabled={isUploading || !item.isLocale || item.name === ''}
+                    onClick={() => void handleUploadFile()}
+                    menuType="file"
+                  >
+                    {isUploading
+                      ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
+                      : <FileUp className="mr-2 h-4 w-4" />}
+                    {t('context.uploadFile')}
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                </>
+              )}
               <VectorKnowledgeMenu
                 item={item}
                 hasVector={hasVector}

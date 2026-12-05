@@ -16,6 +16,7 @@ import useCloudLibraryStore from '@/stores/cloud-library'
 import useVectorStore from '@/stores/vector'
 import { cn } from '@/lib/utils'
 import { getSyncConfiguration } from './file-tree-action-policy'
+import { checkIsTauri } from '@/lib/check'
 
 type CloudLibraryMenuSortOptions = {
   direction: SortDirection
@@ -289,16 +290,22 @@ export function CloudLibraryMenu({
           icon: sortOptions.direction === 'asc' ? <SortDesc /> : <SortAsc />,
           onSelect: () => sortOptions.setDirection(sortOptions.direction === 'asc' ? 'desc' : 'asc'),
         }] : []),
-        {
-          key: 'upload-files',
-          label: t('uploadFiles'),
-          icon: <Upload />,
-          separatorBefore: true,
-          groupLabel: t('syncFiles'),
-          onSelect: handleUploadAll,
-          disabled: busy,
-        },
-        { key: 'download-files', label: t('downloadFiles'), icon: <Download />, onSelect: handlePullAll, disabled: busy },
+        // D1: sync transfer needs a configured git sync repository,
+        // which web mode never has; these items used to open Settings
+        // Sync instead of transferring anything. Hide them in web
+        // mode (desktop unchanged).
+        ...(checkIsTauri() ? [
+          {
+            key: 'upload-files',
+            label: t('uploadFiles'),
+            icon: <Upload />,
+            separatorBefore: true,
+            groupLabel: t('syncFiles'),
+            onSelect: handleUploadAll,
+            disabled: busy,
+          },
+          { key: 'download-files', label: t('downloadFiles'), icon: <Download />, onSelect: handlePullAll, disabled: busy },
+        ] : []),
         {
           key: 'auto-vector',
           label: t('autoUpdate'),
@@ -318,8 +325,11 @@ export function CloudLibraryMenu({
           ),
         },
         { key: 'recalculate', label: t('recalculate'), icon: <Database />, onSelect: processAllDocuments, disabled: busy },
-        { key: 'upload-kb', label: t('uploadKnowledgeBase'), icon: <Upload />, onSelect: handleUploadKnowledgeBase, disabled: busy },
-        { key: 'download-kb', label: t('downloadKnowledgeBase'), icon: <Download />, onSelect: handleDownloadKnowledgeBase, disabled: busy },
+        // D1: same dead-route gate as upload-files above.
+        ...(checkIsTauri() ? [
+          { key: 'upload-kb', label: t('uploadKnowledgeBase'), icon: <Upload />, onSelect: handleUploadKnowledgeBase, disabled: busy },
+          { key: 'download-kb', label: t('downloadKnowledgeBase'), icon: <Download />, onSelect: handleDownloadKnowledgeBase, disabled: busy },
+        ] : []),
       ]}
     />
   )

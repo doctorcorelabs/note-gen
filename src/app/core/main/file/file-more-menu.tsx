@@ -43,6 +43,7 @@ import useArticleStore from '@/stores/article'
 import useCloudLibraryStore from '@/stores/cloud-library'
 import useVectorStore from '@/stores/vector'
 import { getSyncConfiguration } from './file-tree-action-policy'
+import { checkIsTauri } from '@/lib/check'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import useSettingStore from '@/stores/setting'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
@@ -393,14 +394,22 @@ export function FileMoreMenu({
             aria-label={t('syncStaticAssets')}
           />
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void handleUploadFiles()}>
-          <Upload className="mr-2 size-4" />
-          {t('uploadFiles')}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void handleDownloadFiles()}>
-          <Download className="mr-2 size-4" />
-          {t('downloadFiles')}
-        </DropdownMenuItem>
+        {/* D1: sync transfer needs a configured git sync repository,
+            which web mode never has; the items used to open Settings
+            Sync instead of uploading anything. Hide them in web mode
+            (desktop unchanged). */}
+        {checkIsTauri() && (
+          <>
+            <DropdownMenuItem onSelect={() => void handleUploadFiles()}>
+              <Upload className="mr-2 size-4" />
+              {t('uploadFiles')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void handleDownloadFiles()}>
+              <Download className="mr-2 size-4" />
+              {t('downloadFiles')}
+            </DropdownMenuItem>
+          </>
+        )}
 
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t('knowledgeBase')}</DropdownMenuLabel>
@@ -424,14 +433,19 @@ export function FileMoreMenu({
           <Database className="mr-2 size-4" />
           {t('recalculate')}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void handleUploadKnowledgeBase()}>
-          <Upload className="mr-2 size-4" />
-          {t('uploadKnowledgeBase')}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void handleDownloadKnowledgeBase()}>
-          <Download className="mr-2 size-4" />
-          {t('downloadKnowledgeBase')}
-        </DropdownMenuItem>
+        {/* D1: same dead-route gate as Upload/Download Files above. */}
+        {checkIsTauri() && (
+          <>
+            <DropdownMenuItem onSelect={() => void handleUploadKnowledgeBase()}>
+              <Upload className="mr-2 size-4" />
+              {t('uploadKnowledgeBase')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void handleDownloadKnowledgeBase()}>
+              <Download className="mr-2 size-4" />
+              {t('downloadKnowledgeBase')}
+            </DropdownMenuItem>
+          </>
+        )}
 
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onImportMarkdown}>

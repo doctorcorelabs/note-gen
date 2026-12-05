@@ -49,7 +49,7 @@ import {
   isAbsoluteFsPath,
 } from '@/lib/workspace'
 import { checkIsTauri, isMobileDevice } from '@/lib/check'
-import { pickImagesFromPhotoLibrary } from '@/lib/image-picker'
+import { pickImagesFromPhotoLibrary, pickLocalImageFile } from '@/lib/image-picker'
 import { useTranslations } from 'next-intl'
 import { useUserErrorMessage } from '@/lib/use-user-error-message'
 import { replaceLinesInRange } from '@/lib/agent/react-diff-helpers'
@@ -5736,30 +5736,22 @@ export function TipTapEditor({
     if (!isCurrentOperation()) return
     const targetFilePath = activeFilePathRef.current
 
-    const placeholder = createUploadPlaceholder(editor, editor.state.selection.from)
-    editorOperationCleanupsRef.current.add(placeholder.remove)
+    // D1: pick the file BEFORE creating the upload placeholder. The
+    // old order opened the File System Access picker first; that
+    // picker opens a native OS dialog browser automation cannot
+    // drive, so a toolbar Image click ended with no block and no
+    // feedback. The input-element picker below is automatable and
+    // works in every browser. A cancelled pick returns here with
+    // the editor untouched.
+    let fileObject: File | null = null
 
     try {
-      let fileObject: File | null = null
-
       if (isMobile) {
         fileObject = (await pickImagesFromPhotoLibrary())[0] || null
       } else if (!checkIsTauri()) {
-        // Web mode has no OS paths: the content-shaped picker returns
+        // Web mode has no OS paths: the input-element picker returns
         // the picked File directly. Path-shaped open() rejects here.
-        const picked = await platform.dialog.openFiles({
-          multiple: false,
-          filters: [
-            {
-              name: 'Images',
-              extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
-            },
-          ],
-        })
-
-        if (!isCurrentOperation()) return
-        const firstPicked = Array.isArray(picked) ? picked[0] : picked
-        fileObject = firstPicked?.file ?? null
+        fileObject = await pickLocalImageFile()
       } else {
         const file = await platform.dialog.open({
           multiple: false,
@@ -5780,9 +5772,24 @@ export function TipTapEditor({
           fileObject = new File([arrayBuffer], fileName, { type: `image/${ext}` })
         }
       }
-
+    } catch (error) {
       if (!isCurrentOperation()) return
-      if (!fileObject || placeholder.position() === undefined) return
+      toast({
+        title: tImage('failed'),
+        description: userErrorMessage(error) ?? undefined,
+        variant: 'destructive',
+      })
+      return
+    }
+
+    if (!isCurrentOperation()) return
+    if (!fileObject) return
+
+    const placeholder = createUploadPlaceholder(editor, editor.state.selection.from)
+    editorOperationCleanupsRef.current.add(placeholder.remove)
+
+    try {
+      if (placeholder.position() === undefined) return
 
       const result = await handleImageUpload(fileObject, targetFilePath)
 
