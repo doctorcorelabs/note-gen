@@ -46,19 +46,40 @@
 //    AD-133/AD-148): alias and ready are exempt ONLY for loopback
 //    peers, exactly like ready. Treating the alias as live-exempt
 //    would open the ready check without a token.
+// 4. POST /api/auth/setup, POST /api/auth/login, and POST
+//    /api/auth/login/totp are exempt ONLY for loopback peers
+//    (AD-1212, C-13 opsi b). These three are the pre-session
+//    auth-entry routes (routes/auth-core.ts): the only routes that
+//    must be reachable before a session exists, and a session is
+//    only born through login. The exemption skips only the Access
+//    perimeter; the layers below it are untouched (SETUP_TOKEN,
+//    password, TOTP, Origin check, rate limit), so no request gains
+//    a session without valid credentials. The list is CLOSED by
+//    AD-1212: adding any other route to this predicate requires a
+//    new AD. The paths are shared constants imported from
+//    routes/auth-core.ts, so a renamed route cannot drift silently
+//    from this list. Matching is exact after stripping the query
+//    string, using requestPath below: a near path such as
+//    /api/auth/login/totp-extra or /api/auth/login/ is not exempt.
+//    A request from a non-loopback peer, including one carrying a
+//    forged loopback header, is never exempt by this item, because
+//    the peer is read from the socket only (see below).
 //
 // What is NOT exempt: every other method and path, including POST to
-// a health path (the exemptions are GET-only), every session-public
-// path (session exemptions in middleware/auth-hook.ts are a
-// different layer and never imply an Access exemption), and every
-// unmatched path (an unknown path without a JWT answers 401, not
-// 404, while verification is enabled; with a valid JWT it answers
-// 404 as before). Static files are out of scope here: the API serves
-// no static routes, so the section 7.5 static-files paragraph does
-// not apply to this service; the web service is a separate
-// deployment question (AD-133(4)).
+// a health path (the health exemptions are GET-only) and every other
+// method on an auth-entry path, every session-public path other than
+// the three auth-entry paths above (session exemptions in
+// middleware/auth-hook.ts are a different layer and never imply an
+// Access exemption), every plugin mutation and host-state route, and
+// every unmatched path (an unknown path without a JWT answers 401,
+// not 404, while verification is enabled; with a valid JWT it
+// answers 404 as before). Static files are out of scope here: the
+// API serves no static routes, so the section 7.5 static-files
+// paragraph does not apply to this service; the web service is a
+// separate deployment question (AD-133(4)).
 
 import type { FastifyRequest } from 'fastify';
+import { AUTH_ENTRY_PATHS } from '../routes/auth-core.js';
 import { HEALTH_ALIAS_PATH, HEALTH_LIVE_PATH, HEALTH_READY_PATH } from '../routes/health.js';
 
 // Loopback peer addresses, including the IPv4-mapped IPv6 form a
@@ -100,15 +121,28 @@ function requestPath(request: FastifyRequest): string {
 }
 
 export function isCfAccessExemptRequest(request: FastifyRequest): boolean {
-  if (request.method !== 'GET') {
+  const path = requestPath(request);
+  if (request.method === 'GET') {
+    if (path === HEALTH_LIVE_PATH) {
+      return true;
+    }
+    if (path === HEALTH_READY_PATH || path === HEALTH_ALIAS_PATH) {
+      return isLoopbackPeerAddress(requestPeerAddress(request));
+    }
     return false;
   }
-  const path = requestPath(request);
-  if (path === HEALTH_LIVE_PATH) {
+  if (request.method === 'POST' && AUTH_ENTRY_PATHS.includes(path)) {
+    if (!isLoopbackPeerAddress(requestPeerAddress(request))) {
+      return false;
+    }
+    // Categorical audit log for the new loopback exemption only
+    // (AD-168 butir 9b): method, path, and reason. No token, no
+    // credential, and no header value is ever logged here.
+    request.log.info(
+      { layer: 'cf-access', method: request.method, path, reason: 'loopback_auth_entry' },
+      'request exempt from Cloudflare Access verification',
+    );
     return true;
-  }
-  if (path === HEALTH_READY_PATH || path === HEALTH_ALIAS_PATH) {
-    return isLoopbackPeerAddress(requestPeerAddress(request));
   }
   return false;
 }

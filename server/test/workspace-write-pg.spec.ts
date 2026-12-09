@@ -55,6 +55,7 @@ describePg('workspace writes against Postgres', () => {
   let db: Database;
   let app: FastifyInstance;
   let root: string;
+  let parentRoot: string;
   let bundle: TestPortsBundle;
 
   beforeAll(async () => {
@@ -75,8 +76,16 @@ describePg('workspace writes against Postgres', () => {
       ownerUserId: TEST_USER_ID,
       name: 'v3-04b workspace',
     });
-    root = await mkdtemp(join(tmpdir(), 'notegen-write-pg-'));
-    bundle = createTestPorts(root);
+    parentRoot = await mkdtemp(join(tmpdir(), 'notegen-write-pg-'));
+    bundle = createTestPorts(parentRoot);
+    // The write service derives the per-workspace directory as
+    // <parentRoot>/<userId>/<workspaceId>/ (AD-1112 D1/D2,
+    // workspaceRootFor in src/services/workspace/roots.ts), so the
+    // on-disk assertion must read under bundle.workspaceRoot, not
+    // under the mkdtemp parent. workspace-write.spec.ts uses the
+    // same root; this spec previously read one level too high and
+    // always missed the file even though the write succeeded.
+    root = bundle.workspaceRoot;
     const ports: WorkspaceWritePorts = {
       ...bundle.ports,
       index: createPgWorkspaceIndex(db),
@@ -87,7 +96,7 @@ describePg('workspace writes against Postgres', () => {
 
   afterAll(async () => {
     await app?.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(parentRoot, { recursive: true, force: true });
     await handle?.close();
   });
 

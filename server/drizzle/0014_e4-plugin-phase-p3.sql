@@ -1,0 +1,2 @@
+ALTER TABLE "plugin_control" DROP CONSTRAINT "plugin_control_phase_check";--> statement-breakpoint
+ALTER TABLE "plugin_control" ADD CONSTRAINT "plugin_control_phase_check" CHECK ("plugin_control"."phase" IN ('off', 'p1', 'p2', 'p3'));

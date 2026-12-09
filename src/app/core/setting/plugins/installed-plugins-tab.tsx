@@ -64,6 +64,7 @@ import type {
   PluginWorkspaceState,
 } from '@/lib/plugins/types'
 import { getPluginManifestFingerprint, isPluginEnabledInWorkspace } from '@/lib/plugins/types'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
 import { usePluginStore } from '@/stores/plugins'
 import {
   getInstalledPluginText,
@@ -82,6 +83,47 @@ import useSettingStore from '@/stores/setting'
 
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength
+}
+
+/**
+ * K-UI-12 (desain E3 seksi 4.6): while the kill switch is active,
+ * an already-disabled plugin cannot be enabled (its switch locks),
+ * but an enabled plugin can still be disabled (the disable-only
+ * path, Jalan A). Pure so the unit test can pin the rule without
+ * rendering.
+ */
+export function isPluginEnableLocked(killSwitchActive: boolean, enabled: boolean): boolean {
+  return killSwitchActive && !enabled
+}
+
+/**
+ * K-UI-5 (desain E3 seksi 4.3): map a host-state commit failure
+ * to the i18n key that tells the user what to do next, instead of
+ * showing the raw server code. Returns null when the error
+ * carries none of the three codes and the caller should show the
+ * raw message. The matcher reads the error message, the
+ * PluginError code, and the nativeCode detail, because the code
+ * can travel in any of the three depending on the platform seam.
+ *
+ * Honest limit (see the E3 client report): on web the invoke
+ * adapter collapses a handler failure to a generic backend_error
+ * before the UI sees it, so this mapping only fires when the
+ * server code survives in the message. The mapping itself is
+ * pinned by unit test (E3-39); making the code survive on web
+ * needs a web.ts change outside this task's file list.
+ */
+export function mapPluginCommitErrorToMessageKey(reason: unknown): string | null {
+  const message = reason instanceof Error ? reason.message : String(reason ?? '')
+  const code = typeof (reason as { code?: unknown } | null)?.code === 'string'
+    ? (reason as { code: string }).code
+    : ''
+  const details = (reason as { details?: Record<string, unknown> } | null)?.details
+  const nativeCode = typeof details?.nativeCode === 'string' ? details.nativeCode : ''
+  const text = `${message} ${code} ${nativeCode}`.toLowerCase()
+  if (text.includes('plugin_phase_off') || text.includes('http_403')) return 'installed.enablePhaseOff'
+  if (text.includes('plugin_disabled') || text.includes('http_503')) return 'installed.enableKillSwitch'
+  if (text.includes('revision_conflict') || text.includes('http_409') || code.toLowerCase() === 'conflict') return 'installed.revisionConflictRetry'
+  return null
 }
 
 export function PluginSettingField({
@@ -278,6 +320,17 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
   const [changingPluginId, setChangingPluginId] = useState<string | null>(null)
   const [clearingFailureId, setClearingFailureId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // K-UI-11 companion read (same render-time read as the page
+  // banner): no polling, no new subscription.
+  const killSwitchActive = isPluginKillSwitchActive()
+
+  function commitErrorMessage(reason: unknown): string {
+    const key = mapPluginCommitErrorToMessageKey(reason)
+    if (key === 'installed.enablePhaseOff') return t('installed.enablePhaseOff')
+    if (key === 'installed.enableKillSwitch') return t('installed.enableKillSwitch')
+    if (key === 'installed.revisionConflictRetry') return t('installed.revisionConflictRetry')
+    return reason instanceof Error ? reason.message : String(reason)
+  }
 
   const currentStates = currentWorkspaceId ? workspaceStates[currentWorkspaceId] ?? {} : {}
   useEffect(() => {
@@ -312,7 +365,7 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
       await setEnablement(plugin.manifest.id, enablement)
       if (enablement !== 'disabled') setExpanded(current => new Set(current).add(plugin.manifest.id))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError(commitErrorMessage(reason))
       throw reason
     } finally {
       setChangingPluginId(null)
@@ -349,7 +402,7 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
     try {
       await clearFailure(pluginId)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError(commitErrorMessage(reason))
     } finally {
       setClearingFailureId(null)
     }
@@ -360,7 +413,7 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
     try {
       await refreshInstalled()
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError(commitErrorMessage(reason))
     }
   }
 
@@ -470,7 +523,7 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
                       {changing ? <Spinner /> : null}
                       <Switch
                         checked={enabled && revoked === undefined}
-                        disabled={revoked !== undefined || changing || Boolean(operationPluginId)}
+                        disabled={revoked !== undefined || changing || Boolean(operationPluginId) || isPluginEnableLocked(killSwitchActive, enabled)}
                         aria-label={enabled
                           ? t('installed.disableAria', { name: pluginText.name })
                           : t('installed.enableAria', { name: pluginText.name })}
@@ -519,8 +572,8 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
                           <SelectContent>
                             <SelectGroup>
                               <SelectItem value="disabled">{t('installed.enablement.disabled')}</SelectItem>
-                              <SelectItem value="workspace">{t('installed.enablement.workspace')}</SelectItem>
-                              <SelectItem value="all-workspaces">{t('installed.enablement.allWorkspaces')}</SelectItem>
+                              <SelectItem value="workspace" disabled={killSwitchActive}>{t('installed.enablement.workspace')}</SelectItem>
+                              <SelectItem value="all-workspaces" disabled={killSwitchActive}>{t('installed.enablement.allWorkspaces')}</SelectItem>
                             </SelectGroup>
                           </SelectContent>
                         </Select>

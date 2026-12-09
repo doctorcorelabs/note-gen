@@ -47,6 +47,35 @@
  * are not wired here either; the settings dialog gate that already
  * exists is unchanged. This module closes the host/broker/seam layers,
  * which are the layers that can execute plugin code.
+ *
+ * Runtime override (AD-1207, desain E1 seksi 2.6 butir iv and
+ * seksi 4.2.5, langkah (g)): the server kill-switch state is
+ * fetched with every host-state GET (stores/plugins.ts) and kept
+ * here as a mutable override. The override is tri-state: null
+ * means no GET has succeeded yet. isPluginKillSwitchActive()
+ * answers true when the override is active OR the build-static
+ * condition above holds, so the override can only ever close
+ * the switch further, never open it while the build phase is
+ * off. While the build phase is off the web answer stays true
+ * whatever the server says; the override becomes the live
+ * switch once the phase constant flips (E3), when a null
+ * override still fails closed on web until the first GET.
+ *
+ * The null default is deliberately NOT a plain "active"
+ * initial value on the desktop shell: the host bridge (G0)
+ * and the host initialize (G1) both consult this function
+ * before the plugin store ever runs its first GET, and the
+ * store initialize is only reached through the host on the
+ * boot path. A default-active override would therefore
+ * deadlock desktop startup (the host would never start, so
+ * the first GET would never happen and the override would
+ * never clear). The desktop shell is exempt by the same
+ * build-static condition that exempted it before, so a null
+ * override reads as inactive there, exactly like the old
+ * condition; a successful local read then sets it false
+ * explicitly. On web the null override reads as active
+ * through the build-static condition, which is the fail-closed
+ * default the design asks for.
  */
 
 import { isTauri } from '../platform/detect'
@@ -59,13 +88,43 @@ export const PLUGIN_KILL_SWITCH_MESSAGE =
   'Plugins are off in this build. Plugin execution is disabled by the plugin kill switch.'
 
 /**
- * True when no plugin may run in this runtime: the build phase is off
- * and the runtime is not the Tauri desktop shell. Call sites must gate
+ * Last killSwitchActive value received from a host-state GET, or
+ * null when no GET has succeeded yet. Set only through
+ * setPluginKillSwitchOverride, called by stores/plugins.ts on
+ * every successful host-state read.
+ */
+let runtimeKillSwitchOverride: boolean | null = null
+
+/**
+ * Record the server kill-switch state from a successful
+ * host-state GET. The store calls this after every successful
+ * read: with the server value on the web slice path, and with
+ * false on the desktop full-document path (no server switch
+ * exists on the local desktop store).
+ */
+export function setPluginKillSwitchOverride(active: boolean): void {
+  runtimeKillSwitchOverride = active
+}
+
+/** Test-only reset: forget the last GET value (back to null). */
+export function __resetPluginKillSwitchOverrideForTests(): void {
+  runtimeKillSwitchOverride = null
+}
+
+/**
+ * True when no plugin may run in this runtime: the runtime
+ * override is active, or the build phase is off and the
+ * runtime is not the Tauri desktop shell. Call sites must gate
  * on this function, never on a local copy of the phase value.
+ * While the build phase is off the override can only add a
+ * true, never remove one; once the phase flips, a null
+ * override fails closed on web until the first GET, and the
+ * desktop shell stays exempt until its first local read.
  */
 export function isPluginKillSwitchActive(): boolean {
-  if (PLUGIN_WEB_PHASE !== 'off') return false
-  return !isTauri()
+  if (runtimeKillSwitchOverride === true) return true
+  if (PLUGIN_WEB_PHASE === 'off') return !isTauri()
+  return runtimeKillSwitchOverride ?? !isTauri()
 }
 
 /** Throw the explicit kill-switch rejection unless plugins may run. */

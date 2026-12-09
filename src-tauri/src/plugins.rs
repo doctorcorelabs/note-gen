@@ -1645,7 +1645,7 @@ fn validate_public_metadata_url(raw: &str, field: &str) -> PluginResult<()> {
 fn validate_permissions(manifest: &PluginManifestV1) -> PluginResult<()> {
     for (permission, declaration) in &manifest.permissions {
         let valid = match permission.as_str() {
-            "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open" => declaration.scope == "application",
+            "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" => declaration.scope == "application",
             "editor.read" | "editor.write" => declaration.scope == "active-editor",
             "notes.read" | "attachments.read" => matches!(
                 declaration.scope.as_str(),
@@ -3457,7 +3457,7 @@ fn validate_market_permissions(permissions: &[String]) -> PluginResult<()> {
         if !matches!(
             permission.as_str(),
             "editor.read" | "editor.write" | "notes.read" | "notes.create" | "notes.open"
-                | "notes.list" | "notes.write" | "notes.delete" | "notes.move" | "network.fetch" | "attachments.read" | "attachments.create" | "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open"
+                | "notes.list" | "notes.write" | "notes.delete" | "notes.move" | "network.fetch" | "attachments.read" | "attachments.create" | "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style"
         ) || !unique.insert(permission)
         {
             return Err(plugin_error(

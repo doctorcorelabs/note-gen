@@ -52,6 +52,7 @@ export const API_ERROR_CODES = [
   'invalid_query',
   'invalid_cursor',
   'invalid_limit',
+  'key_limit',
   'invalid_precondition',
   'invalid_patch_range',
   'invalid_upload',
@@ -108,6 +109,8 @@ export const API_ERROR_CODES = [
   'restore_unavailable',
   'service_unavailable',
   'write_queue_timeout',
+  'plugin_phase_off',
+  'plugin_disabled',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];

@@ -4,6 +4,8 @@ import { platform } from '@/lib/platform'
 import { isPluginError, PluginError } from '@notegen/plugin-api'
 import { create } from 'zustand'
 import { getWorkspacePath } from '@/lib/workspace'
+import { checkIsTauri } from '@/lib/check'
+import { deriveWebWorkspaceId } from '@/lib/plugins/workspace-id'
 import {
   confirmPluginPackageActivation,
   commitPluginHostState,
@@ -19,6 +21,7 @@ import {
   uninstallPluginPackage,
 } from '@/lib/plugins/backend'
 import { assertPluginCompatibility } from '@/lib/plugins/manifest'
+import { setPluginKillSwitchOverride } from '@/lib/plugins/plugin-kill-switch'
 import { getPluginSourceIdentity, isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
 import type {
   InstalledPlugin,
@@ -186,6 +189,15 @@ function clonePersistedState(state: PersistedPluginsStateV1): PersistedPluginsSt
 }
 
 let persistedState = newPersistedState()
+
+// Per-workspace server revision map (desain E1 seksi 2.6 butir
+// ii): the server revision of the last successful host-state GET
+// for each workspace. It lives outside the V1 document and is
+// never persisted into it. A commit sends as expectedRevision
+// the map value for its workspace, not the local document
+// revision: the server counter is per (user, workspace) row,
+// the document revision stays a local monotonic counter.
+const hostStateRevisions = new Map<string, number>()
 let initPromise: Promise<void> | null = null
 let persistQueue: Promise<void> = Promise.resolve()
 let stateSyncPollInFlight = false
@@ -200,13 +212,58 @@ let packageSyncFailureLogged = false
 let stateBroadcastFailureLogged = false
 const stateSourceId = createOpaqueId()
 
-async function readPersistedPluginState(): Promise<PersistedPluginsStateV1> {
-  const stored = await readPluginHostState()
-  if (stored === null || stored === undefined) return newPersistedState()
+async function readPersistedPluginState(workspaceId: string | null): Promise<PersistedPluginsStateV1> {
+  const stored = await readPluginHostState(workspaceId)
+  if (stored === null || stored === undefined) {
+    // No stored document (desktop first run): a successful read
+    // of nothing. No server kill switch exists on the local
+    // desktop path, so the fail-closed override is cleared.
+    setPluginKillSwitchOverride(false)
+    return newPersistedState()
+  }
+  // Web slice (desain E1 seksi 2.6 butir iii): the server returns
+  // { revision, state, killSwitchActive, phase } with state the
+  // per-workspace slice for the requested workspace, never the
+  // full V1 document. Validate every slice value, merge the slice
+  // into the local V1 document at workspaces[workspaceId], keep
+  // every other workspace and every local-only field
+  // (deviceSettings, failures, developerSources, pendingUpdates,
+  // allWorkspacePlugins, workspaceIds, packageRevision, document
+  // revision) from the local document, record the per-workspace
+  // server revision, and forward killSwitchActive to the
+  // kill-switch override.
+  if (isHostStateSlice(stored)) {
+    if (workspaceId === null) {
+      throw new PluginError('RuntimeFailure', 'The plugin workspace is not known')
+    }
+    const slice: Record<string, PluginWorkspaceState> = {}
+    for (const [pluginId, entry] of Object.entries(stored.state)) {
+      if (!isWorkspaceStateValue(entry)) {
+        throw new PluginError('RuntimeFailure', 'The shared plugin state is invalid')
+      }
+      slice[pluginId] = entry as PluginWorkspaceState
+    }
+    hostStateRevisions.set(workspaceId, stored.revision)
+    setPluginKillSwitchOverride(stored.killSwitchActive)
+    const merged = clonePersistedState(persistedState)
+    merged.workspaces[workspaceId] = slice
+    ensurePersistedStateDefaults(merged)
+    return merged
+  }
+  // Desktop full document: the Tauri host-state store keeps the
+  // whole V1 document locally. No server kill switch exists on
+  // that path, so a successful local read clears the fail-closed
+  // override. The document revision is also the expected revision
+  // for the next desktop commit (the Tauri command checks the
+  // document revision, not a per-row server revision).
   if (!isPersistedState(stored)) {
     throw new PluginError('RuntimeFailure', 'The shared plugin state is invalid')
   }
   ensurePersistedStateDefaults(stored)
+  if (workspaceId !== null) {
+    hostStateRevisions.set(workspaceId, stored.revision)
+  }
+  setPluginKillSwitchOverride(false)
   return stored
 }
 
@@ -221,6 +278,15 @@ function createOpaqueId(): string {
   return `workspace-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+function resolveWorkspaceId(workspaceKey: string): string {
+  // F4 (desain F4 seksi 3.2): on web the id is derived from the
+  // workspace key, so it survives reloads; on desktop the
+  // persisted workspaceIds map wins and a fresh opaque id is
+  // minted only when the key has no stored id yet.
+  if (!checkIsTauri()) return deriveWebWorkspaceId(workspaceKey)
+  return persistedState.workspaceIds[workspaceKey] ?? createOpaqueId()
+}
+
 function normalizeWorkspaceKey(path: string, isCustom: boolean): string {
   if (!isCustom) return '@notegen-default-workspace'
   const slashNormalized = path.trim().replace(/\\/g, '/')
@@ -229,6 +295,36 @@ function normalizeWorkspaceKey(path: string, isCustom: boolean): string {
     ? slashNormalized
     : slashNormalized.replace(/\/+$/, '')
   return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized
+}
+
+/**
+ * Prime read for the kill-switch override (T-C3, desain E3 seksi
+ * 4.9.3 K-C3-1). On web in phase p1 the override starts null and
+ * the bridge gate G0 reads it before any host start, so without
+ * this read the GET that would clear the override can never
+ * happen: a boot deadlock, not a transient window. The bridge
+ * awaits this prime BEFORE checking G0.
+ *
+ * One GET host-state for the current workspace (workspaceId from
+ * resolveWorkspaceId, F4-stable on web); the setPluginKillSwitchOverride
+ * call already inside readPersistedPluginState does the work.
+ * This does NOT initialize the store (no initialize(), no state
+ * sync, no polling) and never throws: a failed GET leaves the
+ * override null, which fails closed, and the bridge still returns.
+ * Desktop is unchanged: the Tauri shell is already exempt from
+ * G0, so there is nothing to prime there.
+ */
+export async function primePluginKillSwitch(): Promise<void> {
+  if (checkIsTauri()) return
+  try {
+    const workspace = await getWorkspacePath()
+    const workspaceKey = normalizeWorkspaceKey(workspace.path, workspace.isCustom)
+    const workspaceId = resolveWorkspaceId(workspaceKey)
+    await readPersistedPluginState(workspaceId)
+  } catch {
+    // Fail closed: the override stays null and the bridge gate
+    // keeps the host stopped. The next mount or reload retries.
+  }
 }
 
 function permissionChangesRequireReview(
@@ -375,6 +471,28 @@ function ensurePersistedStateDefaults(state: PersistedPluginsStateV1): void {
   }
 }
 
+/**
+ * The web host-state slice envelope (desain E1 seksi 2.6 butir
+ * iii): { revision, state, killSwitchActive, phase }. It is
+ * deliberately distinct from the full V1 document: the slice
+ * has no schemaVersion and no workspaces at the top level, so
+ * it must never be fed to isPersistedState.
+ */
+function isHostStateSlice(value: unknown): value is {
+  revision: number
+  state: Record<string, unknown>
+  killSwitchActive: boolean
+  phase: string
+} {
+  return isRecordValue(value)
+    && typeof value.revision === 'number'
+    && Number.isSafeInteger(value.revision)
+    && value.revision >= 0
+    && isRecordValue(value.state)
+    && typeof value.killSwitchActive === 'boolean'
+    && typeof value.phase === 'string'
+}
+
 function isPersistedState(value: unknown): value is PersistedPluginsStateV1 {
   if (!isRecordValue(value)) return false
   const candidate = value as Partial<PersistedPluginsStateV1>
@@ -434,12 +552,18 @@ async function commitPersistedStateMutation(
   mutate: (candidate: PersistedPluginsStateV1) => void,
   publish: (committed: PersistedPluginsStateV1) => void,
   packagesChanged = false,
+  // Workspace the mutation targets. Defaults to the current
+  // workspace; initialize passes its local id explicitly
+  // because currentWorkspaceId is not set yet at that point.
+  // The same id is the read selector and the commit selector
+  // (desain E1 seksi 2.6 butir i and iv).
+  workspaceId: string | null = usePluginStore.getState().currentWorkspaceId,
 ): Promise<void> {
   const operation = persistQueue
     .catch(() => undefined)
     .then(async () => {
       for (let attempt = 0; attempt < 5; attempt += 1) {
-        const authoritative = await readPersistedPluginState()
+        const authoritative = await readPersistedPluginState(workspaceId)
         const candidate = clonePersistedState(authoritative)
         mutate(candidate)
         candidate.revision = authoritative.revision + 1
@@ -449,7 +573,15 @@ async function commitPersistedStateMutation(
           // The native lock makes the revision check and durable save one
           // operation shared by every window. On conflict, replay this scoped
           // mutation against the latest snapshot without losing other edits.
-          await commitPluginHostState(authoritative.revision, candidate)
+          // expectedRevision is the per-workspace server revision from
+          // the last GET for this workspace (desain E1 seksi 2.6
+          // butir ii), falling back to the document revision when
+          // no GET has recorded one (desktop first commit, or a
+          // mutation with no workspace selector).
+          const expectedRevision = workspaceId === null
+            ? authoritative.revision
+            : hostStateRevisions.get(workspaceId) ?? authoritative.revision
+          await commitPluginHostState(expectedRevision, candidate, workspaceId)
         } catch (error) {
           if (isPluginError(error) && error.code === 'Conflict' && attempt < 4) continue
           throw error
@@ -535,7 +667,7 @@ async function pollPersistedState(
   if (stateSyncPollInFlight || !get().initialized) return
   stateSyncPollInFlight = true
   try {
-    const stored = await readPersistedPluginState()
+    const stored = await readPersistedPluginState(get().currentWorkspaceId)
     await queueSynchronizedState(stored, set, get)
     stateSyncPollFailureLogged = false
   } catch (error) {
@@ -612,7 +744,7 @@ export async function readAuthoritativePluginWorkspaceState(
   pluginId: string,
   binding: PluginWorkspaceBinding,
 ): Promise<PluginWorkspaceState | undefined> {
-  const stored = await readPersistedPluginState()
+  const stored = await readPersistedPluginState(binding.workspaceId)
   if (stored.workspaceIds[binding.workspaceKey] !== binding.workspaceId) {
     throw new Error('The shared plugin workspace binding has changed')
   }
@@ -772,10 +904,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       set({ initializing: true })
       try {
         await startPluginStateSync(set, get)
-        persistedState = await readPersistedPluginState()
+        // The workspace selector comes first now (desain E1 seksi
+        // 2.6 butir i): the read is a GET with ?workspaceId=, so
+        // the id must exist before the read, not after it. On web
+        // the id is derived from the key (F4); on desktop a fresh
+        // local document mints a new opaque id, and the returned
+        // document may carry a stored id for this key, which wins
+        // on the re-derivation below.
         const workspace = await getWorkspacePath()
         const workspaceKey = normalizeWorkspaceKey(workspace.path, workspace.isCustom)
-        let workspaceId = persistedState.workspaceIds[workspaceKey] ?? createOpaqueId()
+        let workspaceId = resolveWorkspaceId(workspaceKey)
+        persistedState = await readPersistedPluginState(workspaceId)
+        workspaceId = persistedState.workspaceIds[workspaceKey] ?? workspaceId
 
         // An unreadable registry is not an empty installation. Leave startup
         // retryable instead of persisting a fabricated empty package snapshot.
@@ -796,7 +936,12 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         if (isStandaloneEditorWindow()) {
           prepareWorkspaceState(persistedState)
         } else {
-          await commitPersistedStateMutation(prepareWorkspaceState, () => undefined)
+          // The explicit workspaceId is the id the read used.
+          // prepareWorkspaceState may re-derive it from the
+          // candidate document on desktop, where the commit
+          // argument is ignored by the Tauri command; on web
+          // the id is stable across the read and the commit.
+          await commitPersistedStateMutation(prepareWorkspaceState, () => undefined, false, workspaceId)
         }
         set({
           initialized: true,
@@ -837,6 +982,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           workspaceStates: { ...committed.workspaces },
         }),
         true,
+        workspaceId,
       )
     } finally {
       set({ operationPluginId: null })
@@ -846,7 +992,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   refreshWorkspace: async () => {
     const workspace = await getWorkspacePath()
     const workspaceKey = normalizeWorkspaceKey(workspace.path, workspace.isCustom)
-    let workspaceId = persistedState.workspaceIds[workspaceKey] ?? createOpaqueId()
+    let workspaceId = resolveWorkspaceId(workspaceKey)
     const installed = get().installed
     await commitPersistedStateMutation(
       (candidateState) => {
@@ -861,6 +1007,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         currentWorkspaceKey: workspaceKey,
         workspaceStates: { ...committed.workspaces },
       }),
+      false,
+      workspaceId,
     )
   },
 
@@ -947,6 +1095,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         if (enablement !== 'disabled') currentPluginState.enabledFingerprint = expectedFingerprint
       },
       (committed) => set({ workspaceStates: { ...committed.workspaces } }),
+      false,
+      workspaceId,
     )
   },
 
@@ -1014,6 +1164,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         }
       },
       (committed) => set({ workspaceStates: { ...committed.workspaces } }),
+      false,
+      workspaceId,
     )
   },
 
@@ -1075,6 +1227,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         workspaceStates: { ...committed.workspaces },
         deviceSettings: { ...committed.deviceSettings },
       }),
+      false,
+      workspaceId,
     )
   },
 
@@ -1122,6 +1276,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           workspaceStates: { ...committed.workspaces },
         }),
         true,
+        workspaceId,
       )
     } catch (error) {
       if (committedPlugin) throw committedPackageError(committedPlugin, error)
@@ -1165,6 +1320,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           workspaceStates: { ...committed.workspaces },
         }),
         true,
+        workspaceId,
       )
       return result.plugin.manifest.id
     } catch (error) {
@@ -1274,6 +1430,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           workspaceStates: { ...committed.workspaces },
         }),
         true,
+        workspaceId,
       )
     } catch (error) {
       if (committedPlugin) throw committedPackageError(committedPlugin, error)

@@ -1,6 +1,9 @@
 'use client'
 import { DisabledSettingSection } from '../components/setting-disabled-notice'
 import { isTauri } from '@/lib/platform/detect'
+import { getEffectivePluginWebPhase, phaseAtLeast } from '@/lib/plugins/plugin-phase-sets'
+import type { PluginWebPhase } from '@/lib/plugins/plugin-web-phase'
+import { isPluginKillSwitchActive } from '@/lib/plugins/plugin-kill-switch'
 
 import { useEffect, useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
@@ -21,6 +24,28 @@ import { InstalledPluginsTab } from './installed-plugins-tab'
 import { MarketplaceTab } from './marketplace-tab'
 import { UpdatesTab } from './updates-tab'
 
+// Phase order (desain E3 seksi 8 butir 1): 'off' < 'p1' < 'p2' <
+// 'p3'. The shared phaseAtLeast helper lives in
+// plugin-phase-sets.ts (E4 K-P3-2 promotes the local copy that
+// used to live here); never compare with === 'p2', that would
+// close p3.
+
+/** Gate decision for the plugins settings page (E3-37): the page
+ * opens at effective phase p2 and stays open at p3; off and p1
+ * keep the disabled panel. Pure so the unit test can pin it
+ * without rendering. */
+export function pluginsSettingsPageOpenForPhase(phase: PluginWebPhase): boolean {
+  return phaseAtLeast(phase, 'p2')
+}
+
+/** The marketplace tab stays closed on web in E4 (desain E4
+ * seksi 4.5, R3): opening it needs a separate design decision.
+ * The E3 comment that it "opens in E4" was an assumption, not a
+ * decision; E4 corrects it. Desktop keeps it. */
+export function isPluginMarketplaceOpen(): boolean {
+  return isTauri()
+}
+
 function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
   const t = useTranslations('settings.plugins')
   const locale = useLocale()
@@ -30,6 +55,10 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
   const logs = usePluginStore((state) => state.logs)
   const developerMode = useSettingStore(state => state.developerMode)
   const [tab, setTab] = useState('installed')
+  const marketOpen = isPluginMarketplaceOpen()
+  // K-UI-11: read at render, like settings-dialog.tsx does; no
+  // polling and no new subscription.
+  const killSwitchActive = isPluginKillSwitchActive()
   const [marketQuery, setMarketQuery] = useState('')
   const [marketInstallPluginId, setMarketInstallPluginId] = useState<string | null>(null)
   const discoveryRequest = useSettingsDialogStore(state => state.pluginDiscoveryRequest)
@@ -58,7 +87,10 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
     setInitializationError(null)
     try {
       await initialize()
-      if (!mobile) await refreshMarket()
+      // K-UI-6: the marketplace is closed on web in p2, so there
+      // is no catalog to refresh; the updates tab reads the empty
+      // catalog as "no updates known", not an error.
+      if (!mobile && marketOpen) await refreshMarket()
     } catch (reason) {
       setInitializationError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -68,20 +100,20 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
     if (!discoveryRequest || mobile) return
     setMarketQuery(discoveryRequest.query)
     setMarketInstallPluginId(discoveryRequest.installPluginId ?? null)
-    setTab('market')
+    if (marketOpen) setTab('market')
     clearDiscoveryRequest()
-    void refreshMarket(true)
-  }, [discoveryRequest, mobile, clearDiscoveryRequest, refreshMarket])
+    if (marketOpen) void refreshMarket(true)
+  }, [discoveryRequest, mobile, clearDiscoveryRequest, refreshMarket, marketOpen])
 
   useEffect(() => {
     void initializePage()
   }, [])
 
   useEffect(() => {
-    if ((mobile && tab !== 'installed') || (!developerMode && tab === 'developer')) {
+    if ((mobile && tab !== 'installed') || (!developerMode && tab === 'developer') || (!marketOpen && tab === 'market')) {
       setTab('installed')
     }
-  }, [developerMode, mobile, tab])
+  }, [developerMode, mobile, tab, marketOpen])
 
   useEffect(() => {
     if (!initialized) return
@@ -113,12 +145,19 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
         </div>
       ) : (
         <Tabs value={tab} onValueChange={setTab} className="gap-5">
+          {killSwitchActive ? (
+            <Alert>
+              <CircleAlert />
+              <AlertTitle>{t('killSwitchBanner.title')}</AlertTitle>
+              <AlertDescription>{t('killSwitchBanner.desc')}</AlertDescription>
+            </Alert>
+          ) : null}
           <TabsList className="max-w-full justify-start">
             <TabsTrigger value="installed">
               {t('tabs.installed')}
               <Badge variant="secondary">{installed.length}</Badge>
             </TabsTrigger>
-            {!mobile ? <TabsTrigger value="market">
+            {!mobile ? <TabsTrigger value="market" disabled={!marketOpen}>
               {t('ux.discover')}
               {catalog ? <Badge variant="secondary">{catalog.plugins.length}</Badge> : null}
             </TabsTrigger> : null}
@@ -131,7 +170,8 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
               {logs.some(entry => entry.level === 'error') ? <CircleAlert aria-label={t('labels.attention')} /> : null}
             </TabsTrigger> : null}
           </TabsList>
-          {!mobile ? <TabsContent value="market"><MarketplaceTab query={marketQuery} onQueryChange={setMarketQuery} onInstalled={offerEnablement} installPluginId={marketInstallPluginId} onInstallRequestHandled={() => setMarketInstallPluginId(null)} /></TabsContent> : null}
+          {!mobile && !marketOpen ? <p className="text-sm text-muted-foreground">{t('marketClosedNote')}</p> : null}
+          {!mobile && marketOpen ? <TabsContent value="market"><MarketplaceTab query={marketQuery} onQueryChange={setMarketQuery} onInstalled={offerEnablement} installPluginId={marketInstallPluginId} onInstallRequestHandled={() => setMarketInstallPluginId(null)} /></TabsContent> : null}
           <TabsContent value="installed" className="flex flex-col gap-4">
             <InstalledPluginsTab enablePluginId={enablePluginId} onEnablePromptHandled={() => setEnablePluginId(null)} />
           </TabsContent>
@@ -148,9 +188,14 @@ function PluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
 // disabled marker for this section, but the direct route mounted
 // the full upstream page in web mode. The upstream page stays in
 // the tree for later phases; desktop behavior is unchanged.
+//
+// E3 (K-UI-2, desain seksi 4.2): the gate is the EFFECTIVE phase,
+// not the Tauri marker and not the build constant. Off and p1 keep
+// the disabled panel; p2 opens the full page, and p3 opens it too
+// (phaseAtLeast, never === 'p2').
 export default function GatedPluginsSettingPage({ mobile = false }: { mobile?: boolean }) {
-  if (!isTauri()) {
-    return <DisabledSettingSection section="plugins" />
+  if (isTauri() || pluginsSettingsPageOpenForPhase(getEffectivePluginWebPhase())) {
+    return <PluginsSettingPage mobile={mobile} />
   }
-  return <PluginsSettingPage mobile={mobile} />
+  return <DisabledSettingSection section="plugins" />
 }
