@@ -27,12 +27,14 @@ import { sortReferences } from './represent.js';
 import type {
   CitationsRepository,
   CreateReferenceResult,
+  DeleteResult,
   MapFactResult,
 } from './repository.js';
 import type {
   BibliographicInput,
   CreateFactInput,
   CreateReferenceInput,
+  PatchFactInput,
 } from './validation.js';
 
 export type FakeCitationsRepository = CitationsRepository;
@@ -136,6 +138,60 @@ export function createFakeCitationsRepository(workspaceId: string): FakeCitation
       );
     },
 
+    async patchReference(
+      requestedWorkspaceId: string,
+      referenceId: string,
+      input: BibliographicInput,
+    ): Promise<ReferenceRow> {
+      checkWorkspace(requestedWorkspaceId);
+      const current = referencesStore.get(referenceId);
+      if (current === undefined) throw referenceNotFound();
+      const merged = {
+        title: input.title ?? current.title,
+        authors: input.authors ?? current.authors,
+        journal: input.journal ?? current.journal,
+        year: input.year ?? current.year,
+        doi: input.doi ?? current.doi,
+        pmid: input.pmid ?? current.pmid,
+        pmcid: input.pmcid ?? current.pmcid,
+        url: input.url ?? current.url,
+        oaFlag: input.oaFlag ?? current.oaFlag,
+      };
+      for (const other of referencesStore.values()) {
+        if (other.id === referenceId) continue;
+        if (
+          (merged.doi !== null && other.doi !== null && other.doi === merged.doi) ||
+          (merged.pmid !== null && other.pmid !== null && other.pmid === merged.pmid)
+        ) {
+          throw new ApiError(
+            409,
+            'already_exists',
+            'Another reference already carries the same DOI or PMID.',
+            { details: { referenceId: other.id } },
+          );
+        }
+      }
+      const updated: ReferenceRow = { ...current, ...merged, updatedAt: now() };
+      referencesStore.set(referenceId, updated);
+      return { ...updated };
+    },
+
+    // Links are removed here to mirror the FK ON DELETE CASCADE in
+    // Postgres. The high-water counter is deliberately NOT reset:
+    // a deleted number is never reused.
+    async deleteReference(
+      requestedWorkspaceId: string,
+      referenceId: string,
+    ): Promise<DeleteResult> {
+      checkWorkspace(requestedWorkspaceId);
+      if (!referencesStore.has(referenceId)) throw referenceNotFound();
+      referencesStore.delete(referenceId);
+      for (let i = links.length - 1; i >= 0; i--) {
+        if (links[i]?.referenceId === referenceId) links.splice(i, 1);
+      }
+      return { id: referenceId, deleted: true };
+    },
+
     async createFact(
       requestedWorkspaceId: string,
       input: CreateFactInput,
@@ -161,6 +217,36 @@ export function createFakeCitationsRepository(workspaceId: string): FakeCitation
       const row = factsStore.get(factId);
       if (row === undefined) throw factNotFound();
       return { ...row };
+    },
+
+    async patchFact(
+      requestedWorkspaceId: string,
+      factId: string,
+      input: PatchFactInput,
+    ): Promise<FactRow> {
+      checkWorkspace(requestedWorkspaceId);
+      const current = factsStore.get(factId);
+      if (current === undefined) throw factNotFound();
+      const updated: FactRow = {
+        ...current,
+        text: input.text ?? current.text,
+        score: input.score ?? current.score,
+        updatedAt: now(),
+      };
+      factsStore.set(factId, updated);
+      return { ...updated };
+    },
+
+    // Links are removed here to mirror the FK ON DELETE CASCADE in
+    // Postgres.
+    async deleteFact(requestedWorkspaceId: string, factId: string): Promise<DeleteResult> {
+      checkWorkspace(requestedWorkspaceId);
+      if (!factsStore.has(factId)) throw factNotFound();
+      factsStore.delete(factId);
+      for (let i = links.length - 1; i >= 0; i--) {
+        if (links[i]?.factId === factId) links.splice(i, 1);
+      }
+      return { id: factId, deleted: true };
     },
 
     async listFacts(requestedWorkspaceId: string, projectKey: string): Promise<FactRow[]> {

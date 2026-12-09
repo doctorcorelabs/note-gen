@@ -37,6 +37,12 @@ const UNAVAILABLE_CITATIONS: CitationsRepository = {
   async getReference(): Promise<never> {
     return unavailable();
   },
+  async patchReference(): Promise<never> {
+    return unavailable();
+  },
+  async deleteReference(): Promise<never> {
+    return unavailable();
+  },
   async listReferences(): Promise<never> {
     return unavailable();
   },
@@ -44,6 +50,12 @@ const UNAVAILABLE_CITATIONS: CitationsRepository = {
     return unavailable();
   },
   async getFact(): Promise<never> {
+    return unavailable();
+  },
+  async patchFact(): Promise<never> {
+    return unavailable();
+  },
+  async deleteFact(): Promise<never> {
     return unavailable();
   },
   async listFacts(): Promise<never> {

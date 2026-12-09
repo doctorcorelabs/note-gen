@@ -27,6 +27,7 @@ import type {
   BibliographicInput,
   CreateFactInput,
   CreateReferenceInput,
+  PatchFactInput,
 } from './validation.js';
 
 export interface CreateReferenceResult {
@@ -41,6 +42,11 @@ export interface MapFactResult {
   reference: ReferenceRow;
 }
 
+export interface DeleteResult {
+  id: string;
+  deleted: boolean;
+}
+
 export interface CitationsRepository {
   // Create a reference in a project, or return the existing one with
   // duplicate: true when the workspace already holds a reference with
@@ -53,6 +59,27 @@ export interface CitationsRepository {
   // A single reference. Unknown id answers 404.
   getReference(workspaceId: string, referenceId: string): Promise<ReferenceRow>;
 
+  // Correct the bibliographic fields of a reference (title, authors,
+  // journal, year, doi, pmid, pmcid, url, oaFlag). Fields absent
+  // from the input keep their stored value. number, projectKey and
+  // sourceRecordId are not patchable: the number is stable once
+  // assigned, the project key is create-time identity, and the
+  // source record id is provenance. Changing doi or pmid to a value
+  // already carried by another reference in the workspace answers
+  // 409 already_exists. Unknown id answers 404.
+  patchReference(
+    workspaceId: string,
+    referenceId: string,
+    input: BibliographicInput,
+  ): Promise<ReferenceRow>;
+
+  // Hard-delete a reference. Its fact_references links cascade
+  // (FK ON DELETE CASCADE); the citation map and bibliography are
+  // rebuilt from the surviving rows, so no stale marker remains. A
+  // deleted number is never reused. Unknown id answers 404, so a
+  // repeated DELETE answers 404 rather than an idempotent 200.
+  deleteReference(workspaceId: string, referenceId: string): Promise<DeleteResult>;
+
   // All references of a project, numbered first by number ascending,
   // then unnumbered by creation order.
   listReferences(workspaceId: string, projectKey: string): Promise<ReferenceRow[]>;
@@ -62,6 +89,16 @@ export interface CitationsRepository {
 
   // A single fact. Unknown id answers 404.
   getFact(workspaceId: string, factId: string): Promise<FactRow>;
+
+  // Correct the text and/or score of a fact. Status is not
+  // patchable: it is owned by the mapping lifecycle. Unknown id
+  // answers 404.
+  patchFact(workspaceId: string, factId: string, input: PatchFactInput): Promise<FactRow>;
+
+  // Hard-delete a fact. Its fact_references links cascade (FK ON
+  // DELETE CASCADE). Unknown id answers 404, so a repeated DELETE
+  // answers 404 rather than an idempotent 200.
+  deleteFact(workspaceId: string, factId: string): Promise<DeleteResult>;
 
   // All facts of a project, creation order.
   listFacts(workspaceId: string, projectKey: string): Promise<FactRow[]>;

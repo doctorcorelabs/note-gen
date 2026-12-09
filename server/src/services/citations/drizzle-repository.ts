@@ -10,7 +10,7 @@
 // and the citation map is built by the shared pure builder so the
 // two implementations cannot drift.
 
-import { and, asc, eq, max, or } from 'drizzle-orm';
+import { and, asc, eq, max, ne, or } from 'drizzle-orm';
 import { ApiError } from '../../plugins/envelope.js';
 import {
   citationReferences,
@@ -32,12 +32,14 @@ import { sortReferences } from './represent.js';
 import type {
   CitationsRepository,
   CreateReferenceResult,
+  DeleteResult,
   MapFactResult,
 } from './repository.js';
 import type {
   BibliographicInput,
   CreateFactInput,
   CreateReferenceInput,
+  PatchFactInput,
 } from './validation.js';
 
 type DbReferenceRow = typeof citationReferences.$inferSelect;
@@ -202,6 +204,106 @@ export function createDrizzleCitationsRepository(db: Database): CitationsReposit
       return sortReferences(rows.map(toReferenceRow));
     },
 
+    async patchReference(
+      workspaceId: string,
+      referenceId: string,
+      input: BibliographicInput,
+    ): Promise<ReferenceRow> {
+      return db.transaction(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(citationReferences)
+          .where(
+            and(
+              eq(citationReferences.workspaceId, workspaceId),
+              eq(citationReferences.id, referenceId),
+            ),
+          )
+          .limit(1);
+        if (rows[0] === undefined) throw referenceNotFound();
+        const current = rows[0];
+        // Merge like mergeBibliography: absent fields keep the
+        // stored value. The number, project key and source record
+        // id are never touched here (see the port comment).
+        const merged = {
+          title: input.title ?? current.title,
+          authors: input.authors ?? current.authors,
+          journal: input.journal ?? current.journal,
+          year: input.year ?? current.year,
+          doi: input.doi ?? current.doi,
+          pmid: input.pmid ?? current.pmid,
+          pmcid: input.pmcid ?? current.pmcid,
+          url: input.url ?? current.url,
+          oaFlag: input.oaFlag ?? current.oaFlag,
+        };
+        // A corrected DOI/PMID must not collide with another
+        // reference in the workspace (unique partial indexes).
+        const collisionConditions = [];
+        if (merged.doi !== null) {
+          collisionConditions.push(eq(citationReferences.doi, merged.doi));
+        }
+        if (merged.pmid !== null) {
+          collisionConditions.push(eq(citationReferences.pmid, merged.pmid));
+        }
+        if (collisionConditions.length > 0) {
+          const collisions = await tx
+            .select({ id: citationReferences.id })
+            .from(citationReferences)
+            .where(
+              and(
+                eq(citationReferences.workspaceId, workspaceId),
+                ne(citationReferences.id, referenceId),
+                or(...collisionConditions),
+              ),
+            )
+            .limit(1);
+          if (collisions[0] !== undefined) {
+            throw new ApiError(
+              409,
+              'already_exists',
+              'Another reference already carries the same DOI or PMID.',
+              { details: { referenceId: collisions[0].id } },
+            );
+          }
+        }
+        const updated = await tx
+          .update(citationReferences)
+          .set({ ...merged, updatedAt: new Date() })
+          .where(eq(citationReferences.id, referenceId))
+          .returning();
+        if (updated[0] === undefined) throw ApiError.internalError();
+        return toReferenceRow(updated[0]);
+      });
+    },
+
+    // Known limitation, recorded honestly: the Drizzle numbering
+    // assigns max + 1 at map time, so deleting the highest-numbered
+    // reference of a project lets a later mapping reuse that number.
+    // The fake keeps a per-project high-water counter instead, so it
+    // never reuses. A per-project counter in Postgres needs a schema
+    // change (migration) and is follow-up work, not part of this
+    // endpoint: the delete itself is correct, the links cascade, and
+    // the map is rebuilt from surviving rows.
+    async deleteReference(workspaceId: string, referenceId: string): Promise<DeleteResult> {
+      return db.transaction(async (tx) => {
+        const rows = await tx
+          .select({ id: citationReferences.id })
+          .from(citationReferences)
+          .where(
+            and(
+              eq(citationReferences.workspaceId, workspaceId),
+              eq(citationReferences.id, referenceId),
+            ),
+          )
+          .limit(1);
+        if (rows[0] === undefined) throw referenceNotFound();
+        await tx
+          .delete(citationReferences)
+          .where(eq(citationReferences.id, referenceId));
+        return { id: referenceId, deleted: true };
+      });
+    },
+
     async createFact(workspaceId: string, input: CreateFactInput): Promise<FactRow> {
       const inserted = await db
         .insert(facts)
@@ -225,6 +327,46 @@ export function createDrizzleCitationsRepository(db: Database): CitationsReposit
         .limit(1);
       if (rows[0] === undefined) throw factNotFound();
       return toFactRow(rows[0]);
+    },
+
+    async patchFact(
+      workspaceId: string,
+      factId: string,
+      input: PatchFactInput,
+    ): Promise<FactRow> {
+      return db.transaction(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(facts)
+          .where(and(eq(facts.workspaceId, workspaceId), eq(facts.id, factId)))
+          .limit(1);
+        if (rows[0] === undefined) throw factNotFound();
+        const current = rows[0];
+        const updated = await tx
+          .update(facts)
+          .set({
+            factText: input.text ?? current.factText,
+            score: input.score ?? current.score,
+            updatedAt: new Date(),
+          })
+          .where(eq(facts.id, factId))
+          .returning();
+        if (updated[0] === undefined) throw ApiError.internalError();
+        return toFactRow(updated[0]);
+      });
+    },
+
+    async deleteFact(workspaceId: string, factId: string): Promise<DeleteResult> {
+      return db.transaction(async (tx) => {
+        const rows = await tx
+          .select({ id: facts.id })
+          .from(facts)
+          .where(and(eq(facts.workspaceId, workspaceId), eq(facts.id, factId)))
+          .limit(1);
+        if (rows[0] === undefined) throw factNotFound();
+        await tx.delete(facts).where(eq(facts.id, factId));
+        return { id: factId, deleted: true };
+      });
     },
 
     async listFacts(workspaceId: string, projectKey: string): Promise<FactRow[]> {

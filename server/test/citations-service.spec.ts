@@ -26,6 +26,8 @@ import {
 import {
   parseCreateFactBody,
   parseCreateReferenceBody,
+  parsePatchFactBody,
+  parsePatchReferenceBody,
   parseUpsertBibliographyBody,
 } from '../src/services/citations/validation.js';
 
@@ -95,6 +97,26 @@ describe('validation', () => {
     const input = parseUpsertBibliographyBody({ pmid: '777', oaFlag: true });
     expect(input.pmid).toBe('777');
     expect(input.oaFlag).toBe(true);
+  });
+
+  it('parses PATCH bodies and rejects non-patchable fields', () => {
+    const refPatch = parsePatchReferenceBody({ title: 'Baru', doi: '10.1000/ABC', year: 2020 });
+    expect(refPatch.title).toBe('Baru');
+    expect(refPatch.doi).toBe('10.1000/abc');
+    expect(refPatch.year).toBe(2020);
+    expect(() => parsePatchReferenceBody({ number: 3 })).toThrow(ApiError);
+    expect(() => parsePatchReferenceBody({ projectKey: 'x' })).toThrow(ApiError);
+    expect(() => parsePatchReferenceBody({ sourceRecordId: 1 })).toThrow(ApiError);
+    expect(() => parsePatchReferenceBody({})).not.toThrow();
+
+    const factPatch = parsePatchFactBody({ text: '  Baru  ', score: 55 });
+    expect(factPatch.text).toBe('Baru');
+    expect(factPatch.score).toBe(55);
+    // Status is owned by the mapping lifecycle, not by PATCH.
+    expect(() => parsePatchFactBody({ status: 'mapped' })).toThrow(ApiError);
+    expect(() => parsePatchFactBody({ score: -1 })).toThrow(ApiError);
+    expect(() => parsePatchFactBody({ text: '   ' })).toThrow(ApiError);
+    expect(() => parsePatchFactBody({})).not.toThrow();
   });
 });
 
@@ -179,6 +201,158 @@ describe('fake repository: stable numbering', () => {
       }),
     );
     await expect(repo.mapFactToReference(WS, otherFact.id, ref.id)).rejects.toThrow(ApiError);
+  });
+});
+
+describe('fake repository: patch and delete', () => {
+  it('patches a reference, keeps absent fields, and bumps updatedAt', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const created = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({
+          projectKey: PROJECT,
+          doi: '10.1000/a',
+          title: 'Lama',
+          journal: 'J Lama',
+        }),
+      )
+    ).row;
+    const patched = await repo.patchReference(
+      WS,
+      created.id,
+      parsePatchReferenceBody({ title: 'Baru' }),
+    );
+    expect(patched.title).toBe('Baru');
+    expect(patched.journal).toBe('J Lama');
+    expect(patched.doi).toBe('10.1000/a');
+    expect(patched.updatedAt).toBeGreaterThan(created.updatedAt);
+    expect(patched.createdAt).toBe(created.createdAt);
+    // An empty patch is a no-op that still returns the row.
+    const noop = await repo.patchReference(WS, created.id, parsePatchReferenceBody({}));
+    expect(noop.title).toBe('Baru');
+  });
+
+  it('rejects a PATCH reference DOI/PMID collision with 409', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const first = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({ projectKey: PROJECT, doi: '10.1000/a' }),
+      )
+    ).row;
+    const second = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({ projectKey: PROJECT, pmid: '111' }),
+      )
+    ).row;
+    await expect(
+      repo.patchReference(WS, second.id, parsePatchReferenceBody({ doi: '10.1000/A' })),
+    ).rejects.toThrow(ApiError);
+    await expect(
+      repo.patchReference(WS, first.id, parsePatchReferenceBody({ pmid: '111' })),
+    ).rejects.toThrow(ApiError);
+    // Its own identifiers are not a collision.
+    const own = await repo.patchReference(
+      WS,
+      first.id,
+      parsePatchReferenceBody({ doi: '10.1000/a' }),
+    );
+    expect(own.id).toBe(first.id);
+  });
+
+  it('patches a fact text/score and keeps its status', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const created = await repo.createFact(
+      WS,
+      parseCreateFactBody({ projectKey: PROJECT, text: 'Lama', score: 10, status: 'mapped' }),
+    );
+    const patched = await repo.patchFact(
+      WS,
+      created.id,
+      parsePatchFactBody({ score: 95 }),
+    );
+    expect(patched.text).toBe('Lama');
+    expect(patched.score).toBe(95);
+    expect(patched.status).toBe('mapped');
+    expect(patched.updatedAt).toBeGreaterThan(created.updatedAt);
+  });
+
+  it('deletes a reference, drops its links, and never reuses its number', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const refA = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({ projectKey: PROJECT, doi: '10.1000/a' }),
+      )
+    ).row;
+    const fact = await repo.createFact(
+      WS,
+      parseCreateFactBody({ projectKey: PROJECT, text: 'F.', score: 90, status: 'mapped' }),
+    );
+    const mapped = await repo.mapFactToReference(WS, fact.id, refA.id);
+    expect(mapped.reference.number).toBe(1);
+    const deleted = await repo.deleteReference(WS, refA.id);
+    expect(deleted).toEqual({ id: refA.id, deleted: true });
+    await expect(repo.getReference(WS, refA.id)).rejects.toThrow(ApiError);
+    await expect(repo.deleteReference(WS, refA.id)).rejects.toThrow(ApiError);
+    expect(await repo.getCitationMap(WS, PROJECT)).toEqual([]);
+    // The next mapped reference gets number 2, not a reused 1.
+    const refB = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({ projectKey: PROJECT, doi: '10.1000/b' }),
+      )
+    ).row;
+    const factB = await repo.createFact(
+      WS,
+      parseCreateFactBody({ projectKey: PROJECT, text: 'G.', score: 90, status: 'mapped' }),
+    );
+    const mappedB = await repo.mapFactToReference(WS, factB.id, refB.id);
+    expect(mappedB.reference.number).toBe(2);
+  });
+
+  it('deletes a fact, drops its links, and 404s afterwards', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const ref = (
+      await repo.createReference(
+        WS,
+        parseCreateReferenceBody({ projectKey: PROJECT, doi: '10.1000/a' }),
+      )
+    ).row;
+    const fact = await repo.createFact(
+      WS,
+      parseCreateFactBody({ projectKey: PROJECT, text: 'F.', score: 90, status: 'mapped' }),
+    );
+    await repo.mapFactToReference(WS, fact.id, ref.id);
+    expect(await repo.getCitationMap(WS, PROJECT)).toEqual([{ factId: fact.id, numbers: [1] }]);
+    const deleted = await repo.deleteFact(WS, fact.id);
+    expect(deleted).toEqual({ id: fact.id, deleted: true });
+    await expect(repo.getFact(WS, fact.id)).rejects.toThrow(ApiError);
+    await expect(repo.deleteFact(WS, fact.id)).rejects.toThrow(ApiError);
+    await expect(repo.patchFact(WS, fact.id, parsePatchFactBody({ text: 'x' }))).rejects.toThrow(
+      ApiError,
+    );
+    expect(await repo.getCitationMap(WS, PROJECT)).toEqual([]);
+    // The reference survives the fact delete, still numbered.
+    expect((await repo.getReference(WS, ref.id)).number).toBe(1);
+  });
+
+  it('rejects patch/delete on unknown ids and a foreign workspace', async () => {
+    const repo = createFakeCitationsRepository(WS);
+    const missing = '00000000-0000-4000-8000-000000000099';
+    await expect(
+      repo.patchReference(WS, missing, parsePatchReferenceBody({ title: 'x' })),
+    ).rejects.toThrow(ApiError);
+    await expect(repo.deleteReference(WS, missing)).rejects.toThrow(ApiError);
+    await expect(repo.patchFact(WS, missing, parsePatchFactBody({ text: 'x' }))).rejects.toThrow(
+      ApiError,
+    );
+    await expect(repo.deleteFact(WS, missing)).rejects.toThrow(ApiError);
+    await expect(
+      repo.deleteReference('other-ws', missing),
+    ).rejects.toThrow(ApiError);
   });
 });
 

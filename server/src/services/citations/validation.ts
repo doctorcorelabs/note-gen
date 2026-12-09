@@ -43,6 +43,17 @@ export interface CreateFactInput {
   status: FactStatus;
 }
 
+// PATCH fact input: text and score only. Status is deliberately
+// absent: it is owned by the mapping lifecycle (mapFactToReference
+// rejects unmapped facts with 409 and buildCitationMap only lists
+// facts whose status is 'mapped'; no code path ever mutates status
+// after create), so a PATCH body carrying 'status' is rejected as
+// an unknown field (400) by parsePatchFactBody below.
+export interface PatchFactInput {
+  text: string | undefined;
+  score: number | undefined;
+}
+
 const BIBLIOGRAPHIC_KEYS: ReadonlySet<string> = new Set([
   'title',
   'authors',
@@ -203,4 +214,46 @@ export function parseUpsertBibliographyBody(body: unknown): BibliographicInput {
   const record = asRecord(body);
   rejectUnknownKeys(record, BIBLIOGRAPHIC_KEYS);
   return parseBibliographic(record);
+}
+
+// PATCH reference body: bibliographic fields only, mirroring the
+// structured-records PATCH ("corrects bibliography fields only").
+// number, projectKey and sourceRecordId are not patchable: the
+// number is stable once assigned (repository port binding rule),
+// the project key is create-time identity, and the source record
+// id is provenance. A body carrying any of those is rejected as an
+// unknown field (400). Absent fields keep their stored value;
+// explicit null counts as absent, like create and upsert.
+export function parsePatchReferenceBody(body: unknown): BibliographicInput {
+  const record = asRecord(body);
+  rejectUnknownKeys(record, BIBLIOGRAPHIC_KEYS);
+  return parseBibliographic(record);
+}
+
+export function parsePatchFactBody(body: unknown): PatchFactInput {
+  const record = asRecord(body);
+  rejectUnknownKeys(record, new Set(['text', 'score']));
+
+  let text: string | undefined;
+  const rawText = record['text'];
+  if (rawText !== undefined && rawText !== null) {
+    if (typeof rawText !== 'string' || rawText.trim() === '') {
+      throw ApiError.validation('The fact text is required.', { field: 'text' });
+    }
+    text = rawText.trim();
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw ApiError.validation('The fact text is too long.', { field: 'text' });
+    }
+  }
+
+  let score: number | undefined;
+  const rawScore = record['score'];
+  if (rawScore !== undefined && rawScore !== null) {
+    if (typeof rawScore !== 'number' || !Number.isInteger(rawScore) || rawScore < 0 || rawScore > 100) {
+      throw ApiError.validation('The score must be an integer from 0 to 100.', { field: 'score' });
+    }
+    score = rawScore;
+  }
+
+  return { text, score };
 }

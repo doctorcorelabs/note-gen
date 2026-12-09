@@ -5,7 +5,11 @@
 // Citations routes (F2-1 design 2.1, wave G-F2-1b): the cookie-auth
 // HTTP surface over the citations service landed in G-F2-1a.
 // References, facts, fact-to-reference mapping, the per-project
-// bibliography text, and the citation map.
+// bibliography text, and the citation map. PATCH/DELETE for
+// references and facts landed in wave G5-1 (AD-1228 butir 1):
+// PATCH corrects bibliographic fields (references) or text/score
+// (facts); DELETE is a hard delete whose fact_references links
+// cascade, and a repeated DELETE answers 404.
 //
 // Auth comes from the frozen global hook (requiresAuth; mutations
 // also get Origin and CSRF checks). The workspace never comes from
@@ -26,6 +30,8 @@ import { toApiFact, toApiReference } from '../services/citations/represent.js';
 import {
   parseCreateFactBody,
   parseCreateReferenceBody,
+  parsePatchFactBody,
+  parsePatchReferenceBody,
 } from '../services/citations/validation.js';
 
 export const CITATIONS_REFERENCES_PATH = '/api/citations/references';
@@ -129,6 +135,33 @@ export async function registerCitationsRoutes(
     },
   );
 
+  app.patch(
+    CITATIONS_REFERENCE_PATH,
+    { config: { requiresAuth: true }, bodyLimit: CITATIONS_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest) => {
+      const workspaceId = await workspaceIdOf(request, deps.resolveWorkspaceId);
+      const referenceId = parseUuidParam(
+        (request.params as { referenceId?: unknown }).referenceId,
+      );
+      const patch = parsePatchReferenceBody(request.body);
+      const row = await deps.citations.patchReference(workspaceId, referenceId, patch);
+      return successEnvelope(toApiReference(row));
+    },
+  );
+
+  app.delete(
+    CITATIONS_REFERENCE_PATH,
+    { config: { requiresAuth: true } },
+    async (request: FastifyRequest) => {
+      const workspaceId = await workspaceIdOf(request, deps.resolveWorkspaceId);
+      const referenceId = parseUuidParam(
+        (request.params as { referenceId?: unknown }).referenceId,
+      );
+      const result = await deps.citations.deleteReference(workspaceId, referenceId);
+      return successEnvelope({ id: result.id, deleted: result.deleted, permanent: true });
+    },
+  );
+
   app.get(
     CITATIONS_PROJECT_REFERENCES_PATH,
     { config: { requiresAuth: true } },
@@ -188,6 +221,29 @@ export async function registerCitationsRoutes(
       const factId = parseUuidParam((request.params as { factId?: unknown }).factId);
       const row = await deps.citations.getFact(workspaceId, factId);
       return successEnvelope(toApiFact(row));
+    },
+  );
+
+  app.patch(
+    CITATIONS_FACT_PATH,
+    { config: { requiresAuth: true }, bodyLimit: CITATIONS_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest) => {
+      const workspaceId = await workspaceIdOf(request, deps.resolveWorkspaceId);
+      const factId = parseUuidParam((request.params as { factId?: unknown }).factId);
+      const patch = parsePatchFactBody(request.body);
+      const row = await deps.citations.patchFact(workspaceId, factId, patch);
+      return successEnvelope(toApiFact(row));
+    },
+  );
+
+  app.delete(
+    CITATIONS_FACT_PATH,
+    { config: { requiresAuth: true } },
+    async (request: FastifyRequest) => {
+      const workspaceId = await workspaceIdOf(request, deps.resolveWorkspaceId);
+      const factId = parseUuidParam((request.params as { factId?: unknown }).factId);
+      const result = await deps.citations.deleteFact(workspaceId, factId);
+      return successEnvelope({ id: result.id, deleted: result.deleted, permanent: true });
     },
   );
 

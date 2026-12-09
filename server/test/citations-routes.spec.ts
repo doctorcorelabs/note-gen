@@ -85,6 +85,16 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   };
 }
 
+// Mutations without a body must not carry a JSON content-type:
+// Fastify answers 400 for an empty body under application/json.
+function authHeadersNoBody(): Record<string, string> {
+  return {
+    cookie: 'notegen_session=good-session',
+    origin: TEST_ORIGIN,
+    'x-csrf-token': 'good-csrf',
+  };
+}
+
 function dataOf<T>(response: LightMyRequestResponse): T {
   const body = response.json() as { ok: boolean; data: T };
   expect(body.ok).toBe(true);
@@ -95,12 +105,15 @@ interface ApiReferenceShape {
   id: string;
   projectKey: string;
   number: number | null;
+  title: string | null;
+  journal: string | null;
   doi: string | null;
   duplicate?: boolean;
 }
 
 interface ApiFactShape {
   id: string;
+  text: string;
   status: string;
   score: number;
 }
@@ -249,5 +262,317 @@ describe('citations routes', () => {
       payload: { projectKey: 'deck-x', doi: '10.1000/abc', surprise: true },
     });
     expect(res.statusCode).toBe(400);
+  });
+
+  it('patches a reference and the change persists on GET', async () => {
+    const { app } = await setup();
+    const created = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', title: 'Judul lama', doi: '10.1000/abc' },
+      }),
+    );
+    const patchedRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/references/${created.id}`,
+      headers: authHeaders(),
+      payload: { title: 'Judul baru', journal: 'J Baru' },
+    });
+    expect(patchedRes.statusCode).toBe(200);
+    const patched = dataOf<ApiReferenceShape>(patchedRes);
+    expect(patched.title).toBe('Judul baru');
+    expect(patched.journal).toBe('J Baru');
+    expect(patched.doi).toBe('10.1000/abc');
+
+    const reread = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'GET',
+        url: `/api/citations/references/${created.id}`,
+        headers: authHeaders(),
+      }),
+    );
+    expect(reread.title).toBe('Judul baru');
+    expect(reread.journal).toBe('J Baru');
+  });
+
+  it('rejects a PATCH reference that collides on DOI with 409', async () => {
+    const { app } = await setup();
+    const first = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', doi: '10.1000/aaa' },
+      }),
+    );
+    const second = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', doi: '10.1000/bbb' },
+      }),
+    );
+    const collision = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/references/${second.id}`,
+      headers: authHeaders(),
+      payload: { doi: '10.1000/AAA' },
+    });
+    expect(collision.statusCode).toBe(409);
+    // Patching a reference with its own DOI is not a collision.
+    const ownDoi = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/references/${first.id}`,
+      headers: authHeaders(),
+      payload: { doi: 'https://doi.org/10.1000/aaa', title: 'Tetap satu' },
+    });
+    expect(ownDoi.statusCode).toBe(200);
+    expect(dataOf<ApiReferenceShape>(ownDoi).title).toBe('Tetap satu');
+  });
+
+  it('rejects bad PATCH reference bodies with 400 and guards with 404/401', async () => {
+    const { app } = await setup();
+    const created = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', doi: '10.1000/abc' },
+      }),
+    );
+    // number, projectKey and sourceRecordId are not patchable.
+    for (const payload of [
+      { number: 5 },
+      { projectKey: 'deck-lain' },
+      { sourceRecordId: 9 },
+      { year: 99 },
+      { doi: 'bukan-doi' },
+    ]) {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/citations/references/${created.id}`,
+        headers: authHeaders(),
+        payload,
+      });
+      expect(res.statusCode).toBe(400);
+    }
+    const unknown = await app.inject({
+      method: 'PATCH',
+      url: '/api/citations/references/00000000-0000-4000-8000-000000000099',
+      headers: authHeaders(),
+      payload: { title: 'x' },
+    });
+    expect(unknown.statusCode).toBe(404);
+    const anonymous = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/references/${created.id}`,
+      payload: { title: 'x' },
+    });
+    expect(anonymous.statusCode).toBe(401);
+  });
+
+  it('patches a fact and the change persists on GET', async () => {
+    const { app } = await setup();
+    const created = dataOf<ApiFactShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/facts',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', text: 'Teks lama', score: 40 },
+      }),
+    );
+    const patchedRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/facts/${created.id}`,
+      headers: authHeaders(),
+      payload: { text: 'Teks baru', score: 85 },
+    });
+    expect(patchedRes.statusCode).toBe(200);
+    const patched = dataOf<ApiFactShape>(patchedRes);
+    expect(patched.text).toBe('Teks baru');
+    expect(patched.score).toBe(85);
+    expect(patched.status).toBe('unmapped');
+
+    const reread = dataOf<ApiFactShape>(
+      await app.inject({
+        method: 'GET',
+        url: `/api/citations/facts/${created.id}`,
+        headers: authHeaders(),
+      }),
+    );
+    expect(reread.text).toBe('Teks baru');
+    expect(reread.score).toBe(85);
+  });
+
+  it('rejects PATCH fact with status or bad score (400) and guards with 404/401', async () => {
+    const { app } = await setup();
+    const created = dataOf<ApiFactShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/facts',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-patch', text: 'Teks', score: 40 },
+      }),
+    );
+    // Status is owned by the mapping lifecycle, not by PATCH.
+    const withStatus = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/facts/${created.id}`,
+      headers: authHeaders(),
+      payload: { status: 'mapped' },
+    });
+    expect(withStatus.statusCode).toBe(400);
+    const badScore = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/facts/${created.id}`,
+      headers: authHeaders(),
+      payload: { score: 101 },
+    });
+    expect(badScore.statusCode).toBe(400);
+    const unknown = await app.inject({
+      method: 'PATCH',
+      url: '/api/citations/facts/00000000-0000-4000-8000-000000000099',
+      headers: authHeaders(),
+      payload: { text: 'x' },
+    });
+    expect(unknown.statusCode).toBe(404);
+    const anonymous = await app.inject({
+      method: 'PATCH',
+      url: `/api/citations/facts/${created.id}`,
+      payload: { text: 'x' },
+    });
+    expect(anonymous.statusCode).toBe(401);
+  });
+
+  it('deletes a reference, drops it from the map, and a repeat DELETE is 404', async () => {
+    const { app } = await setup();
+    const reference = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-del', title: 'Akan dihapus', doi: '10.1000/del' },
+      }),
+    );
+    const fact = dataOf<ApiFactShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/facts',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-del', text: 'Fakta', score: 90, status: 'mapped' },
+      }),
+    );
+    await app.inject({
+      method: 'POST',
+      url: `/api/citations/facts/${fact.id}/map`,
+      headers: authHeaders(),
+      payload: { referenceId: reference.id },
+    });
+    const before = dataOf<{ entries: Array<{ factId: string; numbers: number[] }> }>(
+      await app.inject({
+        method: 'GET',
+        url: '/api/citations/projects/deck-del/map',
+        headers: authHeaders(),
+      }),
+    );
+    expect(before.entries).toEqual([{ factId: fact.id, numbers: [1] }]);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/citations/references/${reference.id}`,
+      headers: authHeadersNoBody(),
+    });
+    expect(deleted.statusCode).toBe(200);
+    const body = dataOf<{ id: string; deleted: boolean; permanent: boolean }>(deleted);
+    expect(body).toEqual({ id: reference.id, deleted: true, permanent: true });
+
+    const gone = await app.inject({
+      method: 'GET',
+      url: `/api/citations/references/${reference.id}`,
+      headers: authHeaders(),
+    });
+    expect(gone.statusCode).toBe(404);
+    // The link cascades: the fact leaves the citation map.
+    const after = dataOf<{ entries: Array<{ factId: string; numbers: number[] }> }>(
+      await app.inject({
+        method: 'GET',
+        url: '/api/citations/projects/deck-del/map',
+        headers: authHeaders(),
+      }),
+    );
+    expect(after.entries).toEqual([]);
+    // A repeated DELETE answers 404, not an idempotent 200.
+    const repeat = await app.inject({
+      method: 'DELETE',
+      url: `/api/citations/references/${reference.id}`,
+      headers: authHeadersNoBody(),
+    });
+    expect(repeat.statusCode).toBe(404);
+    const anonymous = await app.inject({
+      method: 'DELETE',
+      url: `/api/citations/references/${reference.id}`,
+    });
+    expect(anonymous.statusCode).toBe(401);
+  });
+
+  it('deletes a fact, drops it from the map, and a repeat DELETE is 404', async () => {
+    const { app } = await setup();
+    const reference = dataOf<ApiReferenceShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/references',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-del', doi: '10.1000/del2' },
+      }),
+    );
+    const fact = dataOf<ApiFactShape>(
+      await app.inject({
+        method: 'POST',
+        url: '/api/citations/facts',
+        headers: authHeaders(),
+        payload: { projectKey: 'deck-del', text: 'Fakta', score: 90, status: 'mapped' },
+      }),
+    );
+    await app.inject({
+      method: 'POST',
+      url: `/api/citations/facts/${fact.id}/map`,
+      headers: authHeaders(),
+      payload: { referenceId: reference.id },
+    });
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/citations/facts/${fact.id}`,
+      headers: authHeadersNoBody(),
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(dataOf<{ id: string; deleted: boolean; permanent: boolean }>(deleted)).toEqual({
+      id: fact.id,
+      deleted: true,
+      permanent: true,
+    });
+    const gone = await app.inject({
+      method: 'GET',
+      url: `/api/citations/facts/${fact.id}`,
+      headers: authHeaders(),
+    });
+    expect(gone.statusCode).toBe(404);
+    const after = dataOf<{ entries: Array<{ factId: string; numbers: number[] }> }>(
+      await app.inject({
+        method: 'GET',
+        url: '/api/citations/projects/deck-del/map',
+        headers: authHeaders(),
+      }),
+    );
+    expect(after.entries).toEqual([]);
+    const repeat = await app.inject({
+      method: 'DELETE',
+      url: `/api/citations/facts/${fact.id}`,
+      headers: authHeadersNoBody(),
+    });
+    expect(repeat.statusCode).toBe(404);
   });
 });
