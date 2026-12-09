@@ -16,6 +16,8 @@ import {
   getCapabilitiesForSurface,
   getEffectivePluginWebPhase,
   getPluginMethodsForPhase,
+  isPluginMethodAllowedForPhase,
+  phaseAtLeast,
   PLUGIN_CAPABILITY_METHODS,
   PLUGIN_CAPABILITY_ORDER,
   PLUGIN_PHASE_GATE_IMPLEMENTED,
@@ -78,10 +80,13 @@ describe('phase-honest capabilities (DA13-N03)', () => {
     ])
   })
 
-  it('adds ai-generation at p3 and lists all 16', () => {
+  it('adds no ai-generation at p3 and lists 15 (E4, desain E4 seksi 4.1 R2)', () => {
     const capabilities = getCapabilitiesForPhase('p3')
-    expect(capabilities).toEqual([...PLUGIN_CAPABILITY_ORDER])
-    expect(capabilities).toHaveLength(16)
+    expect(capabilities).toEqual(
+      PLUGIN_CAPABILITY_ORDER.filter((capability) => capability !== 'ai-generation'),
+    )
+    expect(capabilities).toHaveLength(15)
+    expect(capabilities).not.toContain('ai-generation')
     expect(capabilities).not.toContain('terminal')
   })
 
@@ -107,17 +112,50 @@ describe('phase-honest capabilities (DA13-N03)', () => {
   })
 })
 
-describe('effective phase (fail-closed)', () => {
-  it('the enforcement gate is not implemented yet', () => {
-    expect(PLUGIN_PHASE_GATE_IMPLEMENTED).toBe(false)
+describe('effective phase (E4 flip, Tahap 1b)', () => {
+  it('the enforcement gate is implemented', () => {
+    expect(PLUGIN_PHASE_GATE_IMPLEMENTED).toBe(true)
   })
 
-  it('effective phase is off while the gate is missing', () => {
-    expect(getEffectivePluginWebPhase()).toBe('off')
+  it('effective phase is p3', () => {
+    expect(getEffectivePluginWebPhase()).toBe('p3')
   })
 
-  it('advertises nothing while the gate is missing', () => {
-    expect(getAdvertisedPluginCapabilities('main')).toEqual([])
-    expect(getAdvertisedPluginCapabilities('editor-window')).toEqual([])
+  it('advertises 15 capabilities on main and 6 on the editor window, never ai-generation', () => {
+    expect(getAdvertisedPluginCapabilities('main')).toHaveLength(15)
+    expect(getAdvertisedPluginCapabilities('main')).not.toContain('ai-generation')
+    expect(getAdvertisedPluginCapabilities('editor-window')).toEqual([...EDITOR_WINDOW_CAPABILITIES])
+    expect(getAdvertisedPluginCapabilities('editor-window')).not.toContain('ai-generation')
+  })
+})
+
+describe('phaseAtLeast (E4 K-P3-2, promoted to the shared module)', () => {
+  it('orders off < p1 < p2 < p3', () => {
+    expect(phaseAtLeast('off', 'p2')).toBe(false)
+    expect(phaseAtLeast('p1', 'p2')).toBe(false)
+    expect(phaseAtLeast('p2', 'p2')).toBe(true)
+    expect(phaseAtLeast('p3', 'p2')).toBe(true)
+    expect(phaseAtLeast('p3', 'p3')).toBe(true)
+    expect(phaseAtLeast('p2', 'p3')).toBe(false)
+  })
+})
+
+describe('per-method phase gate decision (E4-37 core)', () => {
+  it('rejects the three p3 methods below p3 and allows them at p3', () => {
+    for (const method of ['network.fetch', 'ai.generate', 'ai.cancel'] as const) {
+      expect(isPluginMethodAllowedForPhase(method, 'off')).toBe(false)
+      expect(isPluginMethodAllowedForPhase(method, 'p1')).toBe(false)
+      expect(isPluginMethodAllowedForPhase(method, 'p2')).toBe(false)
+      expect(isPluginMethodAllowedForPhase(method, 'p3')).toBe(true)
+    }
+  })
+
+  it('leaves p1 and p2 methods unchanged', () => {
+    expect(isPluginMethodAllowedForPhase('notes.read', 'p1')).toBe(true)
+    expect(isPluginMethodAllowedForPhase('notes.read', 'p2')).toBe(true)
+    expect(isPluginMethodAllowedForPhase('notes.write', 'p1')).toBe(false)
+    expect(isPluginMethodAllowedForPhase('notes.write', 'p2')).toBe(true)
+    expect(isPluginMethodAllowedForPhase('notes.write', 'p3')).toBe(true)
+    expect(isPluginMethodAllowedForPhase('storage.get', 'off')).toBe(false)
   })
 })

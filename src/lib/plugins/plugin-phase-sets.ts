@@ -21,6 +21,15 @@
 // community-runtime.ts / invokePluginCapability. Until then the
 // effective phase is always 'off' and no capability is advertised,
 // whatever the build constant says.
+//
+// E4 (Tahap 1b, desain E4 seksi 12.2 R7): the gate landed at the
+// head of invokePluginCapability (broker.ts) in the same change
+// that flips PLUGIN_PHASE_GATE_IMPLEMENTED below to true and
+// PLUGIN_WEB_PHASE to 'p3', after the T-C3 prime read was
+// verified in place (plugin-host-bridge.tsx). The build flip is
+// not a live rollout: the p3 flip for web users stays held until
+// the browser cells E4-47 (C3 on p3) and E4-48 (reload F4 on p3)
+// pass and the E4 closeout AD is recorded.
 
 import type { PluginCapability } from '@notegen/plugin-api'
 
@@ -60,6 +69,16 @@ export const WEB_P3_METHODS: ReadonlySet<PluginRpcMethod> = new Set([
   'ai.generate', 'ai.cancel', 'network.fetch',
 ])
 
+/** Canonical phase order, shared (E4 K-P3-2): promoted from the
+ * local copy in the plugins settings page, which carried the
+ * comparison locally until this helper existed. Never compare
+ * with === 'p2': that would close p3. */
+export const PLUGIN_PHASE_ORDER: readonly PluginWebPhase[] = ['off', 'p1', 'p2', 'p3']
+
+export function phaseAtLeast(phase: PluginWebPhase, minimum: PluginWebPhase): boolean {
+  return PLUGIN_PHASE_ORDER.indexOf(phase) >= PLUGIN_PHASE_ORDER.indexOf(minimum)
+}
+
 /** Cumulative methods allowed at each phase (off allows none). */
 export function getPluginMethodsForPhase(phase: PluginWebPhase): ReadonlySet<PluginRpcMethod> {
   if (phase === 'off') return new Set()
@@ -69,12 +88,23 @@ export function getPluginMethodsForPhase(phase: PluginWebPhase): ReadonlySet<Plu
 }
 
 /**
- * True once the per-method phase enforcement gate (DA14-K01) exists.
- * False until then: flipping the build constant alone must not open
- * any method. Flip this only in the same change that lands the
- * enforcement check.
+ * Pure phase-gate decision (E4, desain E4 seksi 4.2): is this RPC
+ * method allowed at this phase? invokePluginCapability calls this
+ * with the effective phase at its head; it is the single gate, so
+ * no call site checks a phase of its own. fetchNetwork itself
+ * does not check a phase (it checks the grant, not the phase).
  */
-export const PLUGIN_PHASE_GATE_IMPLEMENTED = false
+export function isPluginMethodAllowedForPhase(method: PluginRpcMethod, phase: PluginWebPhase): boolean {
+  return getPluginMethodsForPhase(phase).has(method)
+}
+
+/**
+ * True once the per-method phase enforcement gate (DA14-K01) exists.
+ * E4 flips this to true together with the enforcement check at
+ * the head of invokePluginCapability (desain E4 seksi 4.2, R7,
+ * Tahap 1b) and with PLUGIN_WEB_PHASE set to 'p3'.
+ */
+export const PLUGIN_PHASE_GATE_IMPLEMENTED = true
 
 /**
  * The phase that actually governs behavior. While the enforcement
@@ -139,11 +169,25 @@ export const EDITOR_WINDOW_CAPABILITIES: readonly AdvertisedPluginCapability[] =
 
 export type PluginRuntimeSurface = 'main' | 'editor-window'
 
-/** Capabilities honestly advertised at a declared phase. */
+/**
+ * Capabilities honestly advertised at a declared phase.
+ *
+ * E4 (desain E4 seksi 4.1, R2): 'ai-generation' is NEVER
+ * advertised, at any phase, until a separate AI-transport design
+ * builds the route, provider, credentials, limits, and audit for
+ * ai.generate / ai.cancel. The p3 method set still contains the
+ * two AI methods (the per-method gate covers them), but no
+ * transport exists behind them, so advertising the capability
+ * would promise a method that always fails. Only an AI-transport
+ * design may remove this filter, never an implementation pass.
+ * network.fetch has no capability (like notes.read and
+ * storage.* it is governed by the phase sets, not this list).
+ */
 export function getCapabilitiesForPhase(phase: PluginWebPhase): AdvertisedPluginCapability[] {
   const allowed = getPluginMethodsForPhase(phase)
   return PLUGIN_CAPABILITY_ORDER.filter((capability) =>
-    PLUGIN_CAPABILITY_METHODS[capability].every((method) => allowed.has(method)),
+    capability !== 'ai-generation'
+    && PLUGIN_CAPABILITY_METHODS[capability].every((method) => allowed.has(method)),
   )
 }
 

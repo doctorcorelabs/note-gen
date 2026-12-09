@@ -10,22 +10,24 @@
 // leaf; the marker is always restored, because the kill switch reads
 // it uncached.
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { isPluginError, PluginError } from "@notegen/plugin-api";
 
 import { __setTauriInternalsForTests } from "../platform/detect";
 
 import {
+  __resetPluginKillSwitchOverrideForTests,
   assertPluginsEnabled,
   isPluginKillSwitchActive,
   PLUGIN_KILL_SWITCH_MESSAGE,
   PLUGIN_WEB_PHASE,
+  setPluginKillSwitchOverride,
 } from "./plugin-kill-switch";
 
 describe("plugin kill switch", () => {
-  it("pins the build phase to off", () => {
-    expect(PLUGIN_WEB_PHASE).toBe("off");
+  it("pins the build phase to p3 (E4 Tahap 1b flip)", () => {
+    expect(PLUGIN_WEB_PHASE).toBe("p3");
   });
 
   it("is active in a non-Tauri runtime", () => {
@@ -54,5 +56,55 @@ describe("plugin kill switch", () => {
     expect(caught).toBeInstanceOf(PluginError);
     expect((caught as PluginError).code).toBe("UnavailableOnPlatform");
     expect((caught as PluginError).message).toBe(PLUGIN_KILL_SWITCH_MESSAGE);
+  });
+});
+
+describe("plugin kill switch runtime override (AD-1207 langkah (g))", () => {
+  beforeEach(() => {
+    __resetPluginKillSwitchOverrideForTests();
+  });
+
+  it("starts unset: active on web, inactive under the Tauri marker", () => {
+    expect(isPluginKillSwitchActive()).toBe(true);
+    __setTauriInternalsForTests(true);
+    try {
+      expect(isPluginKillSwitchActive()).toBe(false);
+    } finally {
+      __setTauriInternalsForTests(false);
+    }
+    expect(isPluginKillSwitchActive()).toBe(true);
+  });
+
+  it("a true override activates the switch on desktop", () => {
+    __setTauriInternalsForTests(true);
+    try {
+      expect(isPluginKillSwitchActive()).toBe(false);
+      setPluginKillSwitchOverride(true);
+      expect(isPluginKillSwitchActive()).toBe(true);
+      expect(() => assertPluginsEnabled()).toThrow(PLUGIN_KILL_SWITCH_MESSAGE);
+      setPluginKillSwitchOverride(false);
+      expect(isPluginKillSwitchActive()).toBe(false);
+      expect(() => assertPluginsEnabled()).not.toThrow();
+    } finally {
+      __setTauriInternalsForTests(false);
+    }
+  });
+
+  it("a false override opens the switch on web at p3 (E4 flip: the B3 cell)", () => {
+    setPluginKillSwitchOverride(false);
+    expect(isPluginKillSwitchActive()).toBe(false);
+    expect(() => assertPluginsEnabled()).not.toThrow();
+  });
+
+  it("reset restores the unset default", () => {
+    __setTauriInternalsForTests(true);
+    try {
+      setPluginKillSwitchOverride(true);
+      expect(isPluginKillSwitchActive()).toBe(true);
+      __resetPluginKillSwitchOverrideForTests();
+      expect(isPluginKillSwitchActive()).toBe(false);
+    } finally {
+      __setTauriInternalsForTests(false);
+    }
   });
 });

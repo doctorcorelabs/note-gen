@@ -982,6 +982,11 @@
       "descMobile": "Manage installed extensions for NoteGen. Plugin code runs only on desktop, so discovery and installation are unavailable on mobile.",
       "loading": "Loading plugins...",
       "initializationFailed": "Plugins could not be initialized",
+      "marketClosedNote": "The marketplace opens in E4. On the web, install plugins from the developer tab for now.",
+      "killSwitchBanner": {
+        "title": "Plugins are switched off",
+        "desc": "The kill switch is active: no plugin can be enabled or run. Disabling a plugin still works."
+      },
       "required": "Required",
       "optional": "Optional",
       "tabs": {
@@ -1103,6 +1108,9 @@
         "searchPlaceholder": "Search installed plugins",
         "searchLabel": "Search installed plugins",
         "operationFailed": "Plugin state could not be changed",
+        "enablePhaseOff": "Plugins cannot be enabled while the plugin phase is off. Refresh the page and try again; if the phase is still off, ask an admin to open the next plugin phase.",
+        "enableKillSwitch": "Plugins are switched off by the kill switch, so no plugin can be enabled right now. Disabling a plugin still works; to enable one again, ask an admin to switch plugins back on.",
+        "revisionConflictRetry": "The saved plugin state changed while this was saving. NoteGen retries automatically up to 5 times; refresh the page and try again if it still fails.",
         "noDescription": "No description provided.",
         "allWorkspaces": "Enabled in all workspaces",
         "enablementLabel": "Enablement scope",

@@ -33,9 +33,22 @@ describe("DA-4 A30-01 direct-route settings gates", () => {
       const wrapperStart = source.indexOf("export default function Gated");
       expect(wrapperStart, section).toBeGreaterThanOrEqual(0);
       const wrapper = source.slice(wrapperStart);
-      expect(wrapper, section).toContain("if (!isTauri())");
+      // Plugins is the exception: E3 (K-UI-2) gates it on the
+      // effective phase, not on the Tauri marker, so its pin lives
+      // in the test below instead of here.
+      if (section !== "plugins") {
+        expect(wrapper, section).toContain("if (!isTauri())");
+      }
       expect(wrapper, section).toContain(`<DisabledSettingSection section="${section}" />`);
     }
+  });
+
+  it("the plugins gate is phase-based (E3 K-UI-2), not marker-based", () => {
+    const source = readPage("plugins");
+    const wrapper = source.slice(source.indexOf("export default function Gated"));
+    expect(wrapper).toContain("pluginsSettingsPageOpenForPhase(getEffectivePluginWebPhase())");
+    expect(wrapper).toContain('<DisabledSettingSection section="plugins" />');
+    expect(wrapper).not.toContain("if (!isTauri())");
   });
 
   it("the upstream page stays in the tree behind each wrapper", () => {

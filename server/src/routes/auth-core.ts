@@ -106,6 +106,19 @@ export interface AuthCoreRouteDeps {
   auth: AuthContext;
 }
 
+// Single source of truth for the pre-session auth-entry paths. The
+// Cloudflare Access exemption predicate
+// (middleware/cf-access-exemptions.ts) imports these constants, so a
+// path renamed here can never drift silently from the exemption list
+// (AD-1212, C-13 opsi b). The list is closed by that AD: adding a
+// path to this list does not exempt it, and adding a path to the
+// predicate requires a new AD. Keep the registrations below on these
+// constants.
+export const AUTH_SETUP_PATH = '/api/auth/setup';
+export const AUTH_LOGIN_PATH = '/api/auth/login';
+export const AUTH_LOGIN_TOTP_PATH = '/api/auth/login/totp';
+export const AUTH_ENTRY_PATHS: readonly string[] = [AUTH_SETUP_PATH, AUTH_LOGIN_PATH, AUTH_LOGIN_TOTP_PATH];
+
 const DEFAULT_WORKSPACE_NAME = 'Workspace';
 
 function requestIp(request: FastifyRequest, auth: AuthContext): string | undefined {
@@ -226,7 +239,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // POST /api/auth/setup: first account, only while installation is
   // open. 201 with account id, email, and workspace id. No session
   // is created: the operator logs in through the normal flow.
-  app.post('/api/auth/setup', publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post(AUTH_SETUP_PATH, publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
     noStore(reply);
     const body = requireBodyObject(request.body);
     const issues: FieldIssue[] = [...unknownFieldIssues(body, ['setupToken', 'email', 'password', 'workspaceName'])];
@@ -333,7 +346,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // TOTP is off; 202 with a challenge token and no cookie when TOTP
   // is on. Failures are generic and costed identically (see the
   // module header).
-  app.post('/api/auth/login', publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post(AUTH_LOGIN_PATH, publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
     noStore(reply);
     const body = requireBodyObject(request.body);
     const issues: FieldIssue[] = [...unknownFieldIssues(body, ['email', 'password'])];
@@ -453,7 +466,7 @@ export async function registerAuthCoreRoutes(app: FastifyInstance, deps: AuthCor
   // POST /api/auth/login/totp: step 2 (TOTP code or recovery code).
   // 200 with the same login success shape. Every failure mode shares
   // one 401 invalid_verification_code.
-  app.post('/api/auth/login/totp', publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post(AUTH_LOGIN_TOTP_PATH, publicRoute(), async (request: FastifyRequest, reply: FastifyReply) => {
     noStore(reply);
     const body = requireBodyObject(request.body);
     const issues: FieldIssue[] = [...unknownFieldIssues(body, ['challengeToken', 'code', 'recoveryCode'])];

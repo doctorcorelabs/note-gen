@@ -101,6 +101,29 @@ import { createWebChannelAdapter } from "./invoke/channel.web";
 import { createWebInvokeAdapter } from "./invoke/web";
 import { createHandlerRegistry } from "./invoke/handlers";
 import { createValidatePluginPackageHandler } from "./invoke/plugin-validate-package-handler";
+import { createListInstalledPluginsHandler } from "./invoke/plugin-list-installed-handler";
+import { createReadPluginHostStateHandler } from "./invoke/plugin-read-host-state-handler";
+import { createReadPluginEntryHandler } from "./invoke/plugin-read-entry-handler";
+import { createPluginStorageGetHandler } from "./invoke/plugin-storage-get-handler";
+import { createPluginStorageSetHandler } from "./invoke/plugin-storage-set-handler";
+import { createPluginStorageRemoveHandler } from "./invoke/plugin-storage-remove-handler";
+import { createPluginNetworkFetchHandler } from "./invoke/plugin-network-fetch-handler";
+import { createReadPluginLocaleHandler } from "./invoke/plugin-read-locale-handler";
+import { createReadPluginResourceHandler } from "./invoke/plugin-read-resource-handler";
+import { createOpenOrCreatePluginNoteHandler } from "./invoke/plugin-open-or-create-note-handler";
+import { createReadPluginWorkspaceNoteHandler } from "./invoke/plugin-read-workspace-note-handler";
+import { createListPluginWorkspaceNotesHandler } from "./invoke/plugin-list-workspace-notes-handler";
+import { createWritePluginWorkspaceNoteHandler } from "./invoke/plugin-write-workspace-note-handler";
+import { createDeletePluginWorkspaceNoteHandler } from "./invoke/plugin-delete-workspace-note-handler";
+import { createMovePluginWorkspaceNoteHandler } from "./invoke/plugin-move-workspace-note-handler";
+import { createReadPluginAttachmentHandler } from "./invoke/plugin-read-attachment-handler";
+import { createCreatePluginAttachmentHandler } from "./invoke/plugin-create-attachment-handler";
+import { createReadPluginPreviewChunkHandler } from "./invoke/plugin-read-preview-chunk-handler";
+import { createCommitPluginHostStateHandler } from "./invoke/plugin-commit-host-state-handler";
+import { createImportPluginLocalHandler } from "./invoke/plugin-import-local-handler";
+import { createRollbackPluginHandler } from "./invoke/plugin-rollback-handler";
+import { createConfirmPluginActivationHandler } from "./invoke/plugin-confirm-activation-handler";
+import { createUninstallPluginHandler } from "./invoke/plugin-uninstall-handler";
 import { createEmptyWorkspaceTrashHandler,
   createListWorkspaceTrashHandler,
   createMovePathsToTrashHandler,
@@ -361,6 +384,175 @@ export function registerWebAdapters(
   invokeHandlers.register(
     "plugin_validate_package",
     createValidatePluginPackageHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin host-state read and installed list (AD-1207, desain E1
+  // seksi 5 endpoints 1 and 3): GET routes through the invoke
+  // router; the server filters by the principal user_id, and
+  // host-state also by the workspaceId query.
+  invokeHandlers.register(
+    "plugin_read_host_state",
+    createReadPluginHostStateHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_list_installed",
+    createListInstalledPluginsHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin package entry (E2, desain E2 seksi 1.1 and 2.3): the
+  // GET entry read through the invoke router; the handler returns
+  // the entry source string, so backend.ts readPluginEntry keeps
+  // its Promise<string> contract on both platforms.
+  invokeHandlers.register(
+    "plugin_read_entry",
+    createReadPluginEntryHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin storage (E3, desain E3 seksi 2.6, rank 163): the three
+  // storage commands through the invoke router; the server
+  // parses and canonicalizes the broker composite key.
+  invokeHandlers.register(
+    "plugin_storage_get",
+    createPluginStorageGetHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_storage_set",
+    createPluginStorageSetHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_storage_remove",
+    createPluginStorageRemoveHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin network fetch (E4, desain E4 seksi 3.5-3.6, rank 167):
+  // the proxy command through the invoke router; the broker
+  // carries pluginId and workspaceId in the arguments, and the
+  // handler forwards them to POST /api/plugins/network/fetch.
+  // Desktop is unchanged: the Tauri plugin_network_fetch command
+  // (if any) stays the native path; this handler is web only.
+  invokeHandlers.register(
+    "plugin_network_fetch",
+    createPluginNetworkFetchHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin package locale and resources (E3, desain E3 seksi
+  // 3.4, rank 164): GET locale and resource reads through the
+  // invoke router; usage stays without a handler (desain E3
+  // seksi 3.4).
+  invokeHandlers.register(
+    "plugin_read_locale",
+    createReadPluginLocaleHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_read_resource",
+    createReadPluginResourceHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin workspace notes (E3, desain E3 seksi 3.5, rank 165)
+  // and attachments with preview-chunk (E3, desain E3 seksi
+  // 3.6, rank 166): the nine workspace commands through the
+  // invoke router; the broker adds pluginId and workspaceId to
+  // the arguments, the web adapter turns GET arguments into the
+  // query and the rest into the JSON body, and the server
+  // enforces the permission check.
+  invokeHandlers.register(
+    "plugin_open_or_create_note",
+    createOpenOrCreatePluginNoteHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_read_workspace_note",
+    createReadPluginWorkspaceNoteHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_list_workspace_notes",
+    createListPluginWorkspaceNotesHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_write_workspace_note",
+    createWritePluginWorkspaceNoteHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_delete_workspace_note",
+    createDeletePluginWorkspaceNoteHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_move_workspace_note",
+    createMovePluginWorkspaceNoteHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_read_attachment",
+    createReadPluginAttachmentHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_create_attachment",
+    createCreatePluginAttachmentHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_read_preview_chunk",
+    createReadPluginPreviewChunkHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  // Plugin host-state commit, import, and lifecycle (AD-1207, desain
+  // E1 seksi 5 endpoints 2 and 4 to 7): the write routes through the
+  // invoke router, same CSRF seam as the read handlers above.
+  invokeHandlers.register(
+    "plugin_commit_host_state",
+    createCommitPluginHostStateHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_import_local",
+    createImportPluginLocalHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_rollback",
+    createRollbackPluginHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_confirm_activation",
+    createConfirmPluginActivationHandler({
+      getCsrfToken: options.getFsCsrfToken,
+    }),
+  );
+  invokeHandlers.register(
+    "plugin_uninstall",
+    createUninstallPluginHandler({
       getCsrfToken: options.getFsCsrfToken,
     }),
   );

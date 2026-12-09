@@ -59,10 +59,11 @@ export const API_EXPORT_LIMIT_PER_10_MINUTES = 5;
 // Plugin proxy rate limits (AD-1192, D-4; DA-14-K02). Fixed window
 // 60 seconds, no separate burst (burst = minute limit). On limit:
 // 429 + Retry-After 60 seconds, mapped to RuntimeFailure by the
-// proxy module (AD-1160 D-4/D-8). The proxy module itself does not
-// exist yet (gate P3 not passed); these numbers are the single
-// source of truth it will enforce, and the counting helpers in
-// middleware/rate-limit.ts already implement them.
+// proxy module (AD-1160 D-4/D-8). The proxy route (POST
+// /api/plugins/network/fetch, E4, rank 167, phase gate p3)
+// enforces these numbers through the counting helpers in
+// middleware/rate-limit.ts; they are the single source of truth
+// for the proxy meter.
 export const PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE = 60;
 export const PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE = 240;
 export const PLUGIN_PROXY_WINDOW_MS = 60 * 1000;
@@ -148,6 +149,35 @@ export const AUDIT_EVENT_TYPES = {
   // rejected; no schema change.
   pluginProxyFetch: 'plugin_proxy_fetch',
   pluginProxySsrfRejected: 'plugin_proxy_ssrf_rejected',
+  // Plugin host and installation events (AD-1207, desain E1 seksi
+  // 6): written by the E1 host-state and import routes (PUT
+  // /api/plugins/host-state diffs enablement per plugin; POST
+  // /api/plugins/import records installs and validation
+  // rejections). The remaining types (uninstalled, rollback,
+  // activation confirmed, kill switch changed) are written by the
+  // E1 steps that own those routes. Same table, no schema change;
+  // retention stays 90 days (purge-expired.ts).
+  pluginInstalled: 'plugin_installed',
+  pluginUninstalled: 'plugin_uninstalled',
+  pluginEnabled: 'plugin_enabled',
+  pluginDisabled: 'plugin_disabled',
+  pluginRollback: 'plugin_rollback',
+  pluginActivationConfirmed: 'plugin_activation_confirmed',
+  pluginImportRejected: 'plugin_import_rejected',
+  pluginKillSwitchChanged: 'plugin_kill_switch_changed',
+  // Plugin storage and workspace note events (E3, AD-1217,
+  // desain E3 seksi 2.9 and 3.7 butir 8): written by the
+  // storage routes (removed, quota exceeded) and the workspace
+  // routes (note and attachment mutations).
+  // plugin_storage_set is deliberately NOT audited per call
+  // (volume); a storage value never enters audit metadata.
+  pluginStorageRemoved: 'plugin_storage_removed',
+  pluginStorageQuotaExceeded: 'plugin_storage_quota_exceeded',
+  pluginNoteWritten: 'plugin_note_written',
+  pluginNoteCreated: 'plugin_note_created',
+  pluginNoteDeleted: 'plugin_note_deleted',
+  pluginNoteMoved: 'plugin_note_moved',
+  pluginAttachmentCreated: 'plugin_attachment_created',
 } as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[keyof typeof AUDIT_EVENT_TYPES];

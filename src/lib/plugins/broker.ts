@@ -13,8 +13,14 @@ import {
   PluginError,
   type OpenOrCreateNoteOptions,
   type OpenOrCreateResult,
+  type DeleteNoteOptions,
+  type NoteSnapshot,
+  type ReadNoteOptions,
+  type WriteNoteOptions,
+  type WriteNoteResult,
   type PluginContext,
   type PluginDisposable,
+  type PluginErrorCode,
   type PluginJsonValue,
   type PluginPermissionName,
   type PluginPermissionScope,
@@ -24,7 +30,6 @@ import {
   type NoteChangeEvent,
   type PluginNetworkResponse,
   type ResolvedDay,
-  type SearchNotesResult,
   type SearchNotesOptions,
   type SearchRelatedNotesOptions,
   type SearchRelatedNotesResult,
@@ -56,7 +61,11 @@ import { readPluginEditorTarget } from '@/lib/plugins/editor-targets'
 import { registerPluginCommandHandler } from '@/lib/plugins/command-registry'
 import { invokePluginBackend } from '@/lib/plugins/backend'
 import { assertPluginsEnabled } from '@/lib/plugins/plugin-kill-switch'
-import { getAdvertisedPluginCapabilities } from '@/lib/plugins/plugin-phase-sets'
+import {
+  getAdvertisedPluginCapabilities,
+  getEffectivePluginWebPhase,
+  isPluginMethodAllowedForPhase,
+} from '@/lib/plugins/plugin-phase-sets'
 import {
   getPluginManifestFingerprint,
   type InstalledPlugin,
@@ -86,10 +95,43 @@ const MAX_NOTICE_LENGTH = 500
 const MAX_STATUS_TEXT_LENGTH = 160
 const MIN_STATUS_UPDATE_INTERVAL_MS = 100
 
+// E3 (desain seksi 3.5 butir 6): the server note revision is an
+// opaque string, so the broker speaks string revisions end to
+// end (NativeNoteSnapshot, writeNote, deleteNote). The SDK still
+// types NoteSnapshot, WriteNoteOptions, WriteNoteResult, and
+// DeleteNoteOptions with number revisions; the fork context
+// overrides just the notes surface until the SDK catches up.
+// The worker proxy only forwards JSON, so a string revision
+// crosses the runtime boundary unchanged. Storage calls are NOT
+// given a workspaceId field here: the workspace scope already
+// travels inside the composite storage key (workspace:{id}:...),
+// and the storage wire is { pluginId, key, value }.
+// Workspace calls carry pluginId in the invoke arguments too
+// (desain E3 seksi 3.7 butir 2): the server requires it as a
+// query field for GET and a body field for mutations, and
+// answers 400 without it. The web adapter turns GET arguments
+// into the query string and mutation arguments into the JSON
+// body, so the broker field reaches the server unchanged.
+export type ForkNoteSnapshot = Omit<NoteSnapshot, 'revision'> & { revision: string }
+export type ForkWriteNoteOptions = Omit<WriteNoteOptions, 'expectedRevision'> & { expectedRevision?: string }
+export type ForkWriteNoteResult = Omit<WriteNoteResult, 'revision'> & { revision: string }
+export type ForkDeleteNoteOptions = Omit<DeleteNoteOptions, 'expectedRevision'> & { expectedRevision: string }
+export type ForkSearchNotesResult = {
+  matches: ReadonlyArray<{ path: string; revision: string; line: number; preview: string }>
+  truncated: boolean
+}
+
 // Describe this host's actual surface while other capability-gated SDK additions are developed separately.
-export type HostPluginContext = Omit<PluginContext, 'canvas' | 'sources' | 'knowledge' | 'diagrams' | 'files' | 'ai'> & {
+export type HostPluginContext = Omit<PluginContext, 'canvas' | 'sources' | 'knowledge' | 'diagrams' | 'files' | 'ai' | 'notes'> & {
   files: Pick<PluginContext['files'], 'export'>
   ai: Pick<PluginContext['ai'], 'generate' | 'cancel' | 'onDidStream'>
+  notes: Omit<PluginContext['notes'], 'read' | 'write' | 'delete' | 'search' | 'prepareForWrite'> & {
+    read: (options: ReadNoteOptions) => Promise<ForkNoteSnapshot>
+    prepareForWrite: (options: ReadNoteOptions) => Promise<ForkNoteSnapshot>
+    write: (options: ForkWriteNoteOptions) => Promise<ForkWriteNoteResult>
+    delete: (options: ForkDeleteNoteOptions) => Promise<void>
+    search: (options: SearchNotesOptions) => Promise<ForkSearchNotesResult>
+  }
 }
 const statusUpdateTimes = new Map<string, number>()
 const pendingStatusUpdates = new Map<string, {
@@ -105,7 +147,11 @@ const activeNetworkRequestsByPlugin = new Map<string, number>()
 interface NativeNoteSnapshot {
   modifiedAt?: number
   content: string
-  revision: number
+  // E3 (desain seksi 3.5 butir 6): the server revision is an
+  // opaque string (write-file.ts), not a number. The broker
+  // speaks string revisions end to end; see ForkNoteSnapshot
+  // below for the plugin-facing side of the same change.
+  revision: string
   path: string
 }
 
@@ -690,7 +736,9 @@ async function readNote(pluginId: string, path: string) {
   assertPermission(pluginId, 'notes.read', normalizedPath, workspace.id)
   await assertWorkspaceStillCurrent(workspace)
   const note = await invokePluginBackend<NativeNoteSnapshot>('plugin_read_workspace_note', {
+    pluginId,
     workspaceRoot: workspace.root,
+    workspaceId: workspace.id,
     relativePath: normalizedPath,
   })
   await assertWorkspaceStillCurrent(workspace)
@@ -716,7 +764,7 @@ async function listNotes(pluginId: string, folder = '', recursive = false, limit
   assertPermission(pluginId, 'notes.list', normalizedFolder, workspace.id)
   const result = await invokePluginBackend<{ entries: Array<{ path: string; name: string; size: number; modifiedAt?: number }>; truncated: boolean; nextCursor?: string }>(
     'plugin_list_workspace_notes',
-    { workspaceRoot: workspace.root, folder: normalizedFolder, recursive, limit, cursor },
+    { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, folder: normalizedFolder, recursive, limit, cursor },
   )
   await assertWorkspaceStillCurrent(workspace)
   assertPermission(pluginId, 'notes.list', normalizedFolder, workspace.id)
@@ -855,7 +903,7 @@ async function prepareNoteForWrite(pluginId: string, pathValue: string, assertCu
   } finally { unlock() }
 }
 
-async function writeNote(pluginId: string, options: { path: string; content: string; expectedRevision?: number; create?: boolean }, assertCurrent: () => Promise<void>) {
+async function writeNote(pluginId: string, options: { path: string; content: string; expectedRevision?: string; create?: boolean }, assertCurrent: () => Promise<void>) {
   const path = normalizeRelativeMarkdownPath(options.path)
   const workspace = await getCurrentWorkspaceSnapshot()
   assertPermission(pluginId, 'notes.write', path, workspace.id)
@@ -866,9 +914,9 @@ async function writeNote(pluginId: string, options: { path: string; content: str
     await assertCurrent()
     assertPermission(pluginId, 'notes.write', path, workspace.id)
   }, async () => {
-    const result = await invokePluginBackend<{ path: string; revision: number; created: boolean }>(
+    const result = await invokePluginBackend<{ path: string; revision: string; created: boolean }>(
       'plugin_write_workspace_note',
-      { workspaceRoot: workspace.root, relativePath: path, content: options.content, expectedRevision: options.expectedRevision, create: options.create === true },
+      { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: path, content: options.content, expectedRevision: options.expectedRevision, create: options.create === true },
     )
     markEditorPathMutation(path, workspace.root)
     await reconcileCommittedNoteMutation(workspace, path, async () => {
@@ -884,7 +932,7 @@ async function writeNote(pluginId: string, options: { path: string; content: str
   })
 }
 
-async function deleteNote(pluginId: string, pathValue: string, expectedRevision: number | undefined, assertCurrent: () => Promise<void>): Promise<void> {
+async function deleteNote(pluginId: string, pathValue: string, expectedRevision: string | undefined, assertCurrent: () => Promise<void>): Promise<void> {
   const path = normalizeRelativeMarkdownPath(pathValue)
   const workspace = await getCurrentWorkspaceSnapshot()
   assertPermission(pluginId, 'notes.delete', path, workspace.id)
@@ -892,7 +940,7 @@ async function deleteNote(pluginId: string, pathValue: string, expectedRevision:
     await assertCurrent()
     assertPermission(pluginId, 'notes.delete', path, workspace.id)
   }, async () => {
-    await invokePluginBackend('plugin_delete_workspace_note', { workspaceRoot: workspace.root, relativePath: path, expectedRevision })
+    await invokePluginBackend('plugin_delete_workspace_note', { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: path, expectedRevision })
     markEditorPathMutation(path, workspace.root)
     await reconcileCommittedNoteMutation(workspace, path, async () => {
       await useArticleStore.getState().cleanTabsByDeletedFile(path, workspace.root)
@@ -921,7 +969,7 @@ async function moveNote(pluginId: string, fromValue: string, toValue: string, as
     assertPermission(pluginId, 'notes.move', from, workspace.id)
     assertPermission(pluginId, 'notes.move', to, workspace.id)
   }, async () => {
-    await invokePluginBackend('plugin_move_workspace_note', { workspaceRoot: workspace.root, from, to })
+    await invokePluginBackend('plugin_move_workspace_note', { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, from, to })
     markEditorPathMutation(from, workspace.root)
     markEditorPathMutation(to, workspace.root)
     await reconcileCommittedNoteMutation(workspace, to, async () => {
@@ -946,6 +994,64 @@ function normalizeNetworkOrigin(urlValue: string): { url: string; origin: string
     throw new PluginError('PermissionDenied', 'Only plain HTTPS URLs are allowed')
   }
   return { url: parsed.toString(), origin: parsed.origin.toLowerCase() }
+}
+
+/**
+ * Map a failed plugin_network_fetch invoke to the PluginError the
+ * plugin sees (E4 K-NET-5, desain E4 seksi 3.4). The envelope code
+ * is read from the nativeCode detail invokePluginBackend preserves
+ * (the handler throws a coded error; see E4-OPEN-1) or, failing
+ * that, parsed from the '(CODE)' pattern in the message with an
+ * exact allowlist, never a free regex. An error that already
+ * carries a non-RuntimeFailure PluginError code (kill switch,
+ * workspace change) passes through unchanged. Anything unknown
+ * stays a RuntimeFailure with the original message, so a new
+ * server code can never be silently reclassified.
+ *
+ * Timeout covers both the handler abort ('timeout') and the
+ * server timeout (504 'upstream_timeout'). A response over 2 MiB
+ * is 502 'upstream_too_large' (desain E4 seksi 7 R9), not 413:
+ * 413 is only for a request body over 2 MiB.
+ */
+const NETWORK_FETCH_ERROR_MAP: Readonly<Record<string, PluginErrorCode>> = {
+  timeout: 'Timeout',
+  upstream_timeout: 'Timeout',
+  ssrf_rejected: 'PermissionDenied',
+  rate_limited: 'RuntimeFailure',
+  payload_too_large: 'QuotaExceeded',
+  upstream_too_large: 'RuntimeFailure',
+  upstream_error: 'RuntimeFailure',
+  upstream_too_many_redirects: 'RuntimeFailure',
+  plugin_phase_off: 'PermissionDenied',
+  plugin_disabled: 'UnavailableOnPlatform',
+  not_found: 'NotFound',
+  validation_failed: 'InvalidPath',
+}
+
+function readNetworkFetchEnvelopeCode(error: unknown): string | undefined {
+  if (isPluginError(error)) {
+    const nativeCode = error.details?.['nativeCode']
+    if (typeof nativeCode === 'string' && nativeCode in NETWORK_FETCH_ERROR_MAP) return nativeCode
+    const match = /\(([a-z0-9_]+)\)/.exec(error.message)
+    if (match && match[1] in NETWORK_FETCH_ERROR_MAP) return match[1]
+    return undefined
+  }
+  if (error instanceof Error) {
+    const match = /\(([a-z0-9_]+)\)/.exec(error.message)
+    if (match && match[1] in NETWORK_FETCH_ERROR_MAP) return match[1]
+  }
+  return undefined
+}
+
+function mapNetworkFetchError(error: unknown): unknown {
+  if (isPluginError(error) && error.code !== 'RuntimeFailure') return error
+  const envelopeCode = readNetworkFetchEnvelopeCode(error)
+  if (envelopeCode === undefined) {
+    if (isPluginError(error)) return error
+    return error
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return new PluginError(NETWORK_FETCH_ERROR_MAP[envelopeCode], message)
 }
 
 async function fetchNetwork(pluginId: string, request: {
@@ -976,6 +1082,7 @@ async function fetchNetwork(pluginId: string, request: {
   assertPermission(pluginId, 'network.fetch', origin, workspace.id)
   const headers: Record<string, string> = {}
   const forbidden = new Set([
+    'authorization',
     'connection',
     'content-length',
     'cookie',
@@ -983,11 +1090,13 @@ async function fetchNetwork(pluginId: string, request: {
     'host',
     'keep-alive',
     'origin',
+    'proxy-authorization',
     'referer',
     'te',
     'trailer',
     'transfer-encoding',
     'upgrade',
+    'x-csrf-token',
   ])
   if (Object.keys(request.headers ?? {}).length > 100) {
     throw new PluginError('QuotaExceeded', 'Network request declares too many headers')
@@ -1021,13 +1130,28 @@ async function fetchNetwork(pluginId: string, request: {
   activeNetworkRequests += 1
   activeNetworkRequestsByPlugin.set(pluginId, pluginRequests + 1)
   try {
-    const response = await invokePluginBackend<PluginNetworkResponse>('plugin_network_fetch', {
-      url,
-      method,
-      headers,
-      body: request.body,
-      timeoutMs,
-    })
+    let response: PluginNetworkResponse
+    try {
+      // E4 K-NET-1 (desain E4 seksi 3.1): pluginId and workspaceId
+      // travel in the invoke arguments. The proxy route carries no
+      // pluginId in its path, and the server needs pluginId as the
+      // meter, permission, and audit key; workspaceId is the opaque
+      // snapshot id this function already uses for assertPermission.
+      // pluginId here is a self-asserted claim (no per-plugin token
+      // exists on web); the per-workspace ceiling still binds any
+      // claim, and the audit records the claimed id as-is.
+      response = await invokePluginBackend<PluginNetworkResponse>('plugin_network_fetch', {
+        pluginId,
+        workspaceId: workspace.id,
+        url,
+        method,
+        headers,
+        body: request.body,
+        timeoutMs,
+      })
+    } catch (error) {
+      throw mapNetworkFetchError(error)
+    }
     await assertWorkspaceStillCurrent(workspace)
     assertCurrent()
     assertPermission(pluginId, 'network.fetch', origin, workspace.id)
@@ -1129,13 +1253,17 @@ async function openOrCreateNote(
   if (options.create === false) {
     // Existence is checked by the native workspace reader. Never invoke a creation operation.
     await invokePluginBackend<NativeNoteSnapshot>('plugin_read_workspace_note', {
+      pluginId,
       workspaceRoot: workspace.root,
+      workspaceId: workspace.id,
       relativePath: path,
     })
     nativeResult = { status: 'opened-existing', path }
   } else {
     nativeResult = await invokePluginBackend<NativeOpenOrCreateResult>('plugin_open_or_create_note', {
+      pluginId,
       workspaceRoot: workspace.root,
+      workspaceId: workspace.id,
       relativePath: path,
       initialContent: options.initialContent,
       idempotencyKey: options.idempotencyKey,
@@ -1473,7 +1601,7 @@ export function createPluginContext(options: {
       const workspace = await getCurrentWorkspaceSnapshot()
       await guardCurrent('attachments.read', normalized)
       const result = await invokePluginBackend<PluginAttachment>('plugin_read_attachment', {
-        workspaceRoot: workspace.root, relativePath: normalized,
+        pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: normalized,
       })
       await guardCurrent('attachments.read', normalized)
       return result
@@ -1600,7 +1728,7 @@ export function createPluginContext(options: {
         await guardCurrent('attachments.read', path)
         const workspace = await getCurrentWorkspaceSnapshot()
         await guardCurrent('attachments.read', path)
-        const result = await invokePluginBackend<PluginAttachment>('plugin_read_attachment', { workspaceRoot: workspace.root, relativePath: path })
+        const result = await invokePluginBackend<PluginAttachment>('plugin_read_attachment', { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: path })
         await guardCurrent('attachments.read', path)
         return result
       },
@@ -1610,7 +1738,7 @@ export function createPluginContext(options: {
         await guardCurrent('attachments.create', path)
         const workspace = await getCurrentWorkspaceSnapshot()
         await guardCurrent('attachments.create', path)
-        const result = await invokePluginBackend<{ path: string; size: number }>('plugin_create_attachment', { workspaceRoot: workspace.root, relativePath: path, base64: options.base64 })
+        const result = await invokePluginBackend<{ path: string; size: number }>('plugin_create_attachment', { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: path, base64: options.base64 })
         try { await guardCurrent('attachments.create', path) } catch {
           throw new PluginError('Cancelled', 'Attachment was created before the plugin context changed', { committed: true, path })
         }
@@ -1618,15 +1746,15 @@ export function createPluginContext(options: {
       },
     },
     notes: {
-      search: async (searchOptions: SearchNotesOptions): Promise<SearchNotesResult> => {
+      search: async (searchOptions: SearchNotesOptions): Promise<ForkSearchNotesResult> => {
         const { query, folder = '', caseSensitive = false, limit = 50 } = searchOptions
-        if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new PluginError('InvalidPath', 'Search query must contain 1–500 characters')
+        if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new PluginError('InvalidPath', 'Search query must contain 1-500 characters')
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new PluginError('InvalidPath', 'Search limit must be between 1 and 100')
         await guardCurrent('notes.list', folder)
         await guardCurrent('notes.read')
         const listed = await listNotes(pluginId, folder, true, 200)
         const needle = caseSensitive ? query : query.toLowerCase()
-        const matches: Array<SearchNotesResult['matches'][number]> = []
+        const matches: Array<ForkSearchNotesResult['matches'][number]> = []
         let scannedBytes = 0
         let truncated = listed.truncated
         for (const entry of listed.entries) {
@@ -1656,7 +1784,7 @@ export function createPluginContext(options: {
       },
       searchRelated: async ({ query, folder = '', limit = 15, excludePaths = [] }: SearchRelatedNotesOptions): Promise<SearchRelatedNotesResult> => {
         if (typeof window !== 'undefined' && window.location.pathname === '/editor-window') throw new PluginError('UnavailableOnPlatform', 'Related search requires the main window')
-        if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new PluginError('InvalidPath', 'Search query must contain 1–500 characters')
+        if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new PluginError('InvalidPath', 'Search query must contain 1-500 characters')
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30) throw new PluginError('InvalidPath', 'Related search limit must be between 1 and 30')
         if (typeof folder !== 'string' || folder.startsWith('/') || /^[A-Za-z]:[\\/]/.test(folder)) throw new PluginError('InvalidPath', 'Expected a workspace-relative folder')
         if (!Array.isArray(excludePaths) || excludePaths.length > 200) throw new PluginError('InvalidPath', 'Expected at most 200 excluded note paths')
@@ -1940,6 +2068,23 @@ export async function invokePluginCapability(
   // methods are blocked, including read methods, with the explicit
   // kill-switch error. No per-case check exists or is needed.
   assertPluginsEnabled()
+  // E4 phase gate (DA14-K01, desain E4 seksi 4.2): the single
+  // per-method phase check, at the head next to G2. A method the
+  // effective phase does not allow is rejected here, before the
+  // switch and before dispatch to context.network.fetch or
+  // context.ai.*. fetchNetwork itself does not check a phase (it
+  // checks the grant, not the phase), so there is no second source
+  // of truth. A phase below p3 rejects network.fetch, ai.generate,
+  // and ai.cancel with PermissionDenied; the server answers the
+  // same denial with 403 plugin_phase_off when its own phase is
+  // below p3, and there is no direct-fetch fallback.
+  const effectivePhase = getEffectivePluginWebPhase()
+  if (!isPluginMethodAllowedForPhase(method, effectivePhase)) {
+    throw new PluginError(
+      'PermissionDenied',
+      `Plugin method ${method} is not available in phase ${effectivePhase}`,
+    )
+  }
   assertPluginWorkspaceBinding(workspaceBinding)
   const plugin = currentPlugin(pluginId)
   if (expectedPlugin && getPluginManifestFingerprint(plugin) !== getPluginManifestFingerprint(expectedPlugin)) {
@@ -2036,13 +2181,16 @@ export async function invokePluginCapability(
       return context.notes.write({
         path: requireString(record.path, 'path'),
         content: requireString(record.content, 'content'),
-        expectedRevision: typeof record.expectedRevision === 'number' ? record.expectedRevision : undefined,
+        expectedRevision: typeof record.expectedRevision === 'string' ? record.expectedRevision : undefined,
         create: record.create === true,
       })
     case 'notes.move':
       return context.notes.move({ from: requireString(record.from, 'from'), to: requireString(record.to, 'to'), overwrite: false })
     case 'notes.delete':
-      if (typeof record.expectedRevision !== 'number' || !Number.isSafeInteger(record.expectedRevision) || record.expectedRevision < 0) {
+      // E3: the server revision is an opaque string, so the guard
+      // must be a non-empty string (the value notes.read returned),
+      // not a number.
+      if (typeof record.expectedRevision !== 'string' || !record.expectedRevision) {
         throw new PluginError('StaleRevision', 'Read the note and provide expectedRevision before deleting')
       }
       return context.notes.delete({
@@ -2159,7 +2307,7 @@ export async function readPluginPreviewChunk(
   await guard()
   const workspace = await getCurrentWorkspaceSnapshot()
   await guard()
-  const base64 = await invokePluginBackend<string>('plugin_read_preview_chunk', { workspaceRoot: workspace.root, relativePath: path, offset, length })
+  const base64 = await invokePluginBackend<string>('plugin_read_preview_chunk', { pluginId, workspaceRoot: workspace.root, workspaceId: workspace.id, relativePath: path, offset, length })
   await guard()
   return Uint8Array.from(atob(base64), c => c.charCodeAt(0))
 }

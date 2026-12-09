@@ -589,6 +589,107 @@ export async function checkAndCountPluginProxyEgress(input: {
   };
 }
 
+export const PLUGIN_METER_PLUGIN_SCOPE = 'plugin_meter:plugin';
+export const PLUGIN_METER_WORKSPACE_SCOPE = 'plugin_meter:workspace';
+export const PLUGIN_METER_EGRESS_PLUGIN_SCOPE = 'plugin_meter:egress_plugin';
+export const PLUGIN_METER_EGRESS_WORKSPACE_SCOPE = 'plugin_meter:egress_workspace';
+
+// Generic plugin meter (E3, desain E3 seksi 6 R7 and 9): the
+// AD-1192 D-4 ceilings applied to the E3 storage and workspace
+// endpoints, not only to the E4 proxy fetch. Same fixed window
+// (60 seconds), same limits (60/min per plugin, 240/min per
+// workspace, egress 20 MiB/min per plugin and 80 MiB/min per
+// workspace), same 429 + Retry-After answer as the proxy
+// helpers above, but under meter scopes: these are NOT proxy
+// fetches, so they must not share the proxy buckets (a plugin
+// doing 60 storage calls in a minute has not spent its fetch
+// budget, and vice versa). When the E4 proxy route lands, its
+// integrator decides whether the two meters stay separate or
+// merge; merging changes enforcement and needs its own record.
+// One atomic increment per bucket (the setup-scope discipline),
+// so concurrent requests cannot overshoot by more than the
+// increment race the store already accepts. A denial is
+// answered 429 with Retry-After 60 and mapped to
+// RuntimeFailure by the client (AD-1160 D-8: the broker maps
+// any non-PluginError to RuntimeFailure); this module only
+// decides, it does not send.
+export async function checkAndCountPluginMeteredCall(input: {
+  store: AuthStore;
+  pluginId: string;
+  workspaceId: string;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  const windowMs = PLUGIN_PROXY_WINDOW_MS;
+  const pluginHits = await recordFailureBucket({
+    store: input.store,
+    scope: PLUGIN_METER_PLUGIN_SCOPE,
+    rawKey: input.pluginId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  const workspaceHits = await recordFailureBucket({
+    store: input.store,
+    scope: PLUGIN_METER_WORKSPACE_SCOPE,
+    rawKey: input.workspaceId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+  });
+  return {
+    allowed:
+      pluginHits <= PLUGIN_PROXY_PER_PLUGIN_LIMIT_PER_MINUTE &&
+      workspaceHits <= PLUGIN_PROXY_PER_WORKSPACE_LIMIT_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
+// Meter egress (AD-1192, D-4(f)): 20 MiB per minute per plugin,
+// 80 MiB per minute per workspace, counted from response bytes.
+// The meter calls this once per response with the byte count
+// already sent (or about to be sent); the total is the window
+// budget consumed so far. A denial means the window budget is
+// exhausted and the response is answered 429 / RuntimeFailure
+// instead (the meter drops the body, the proxy discipline).
+export async function checkAndCountPluginMeteredEgress(input: {
+  store: AuthStore;
+  pluginId: string;
+  workspaceId: string;
+  responseBytes: number;
+  authSecret: string | undefined;
+  nowMs: number;
+}): Promise<RateLimitDecision> {
+  if (!Number.isInteger(input.responseBytes) || input.responseBytes < 0) {
+    throw new Error('responseBytes must be a non-negative integer.');
+  }
+  const windowMs = PLUGIN_PROXY_WINDOW_MS;
+  const pluginBytes = await recordBucketAmount({
+    store: input.store,
+    scope: PLUGIN_METER_EGRESS_PLUGIN_SCOPE,
+    rawKey: input.pluginId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+    amount: input.responseBytes,
+  });
+  const workspaceBytes = await recordBucketAmount({
+    store: input.store,
+    scope: PLUGIN_METER_EGRESS_WORKSPACE_SCOPE,
+    rawKey: input.workspaceId,
+    authSecret: input.authSecret,
+    windowMs,
+    nowMs: input.nowMs,
+    amount: input.responseBytes,
+  });
+  return {
+    allowed:
+      pluginBytes <= PLUGIN_PROXY_EGRESS_PER_PLUGIN_BYTES_PER_MINUTE &&
+      workspaceBytes <= PLUGIN_PROXY_EGRESS_PER_WORKSPACE_BYTES_PER_MINUTE,
+    retryAfterSeconds: secondsUntilWindowEnd(input.nowMs, windowMs),
+  };
+}
+
 // Lockout ladder (section 6.3, mechanism C): level 1 is 15 minutes,
 // 2 is 1 hour, 3 is 4 hours, 4 and above cap at 24 hours.
 export function lockoutDurationMs(level: number): number {

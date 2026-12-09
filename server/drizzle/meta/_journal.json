@@ -78,6 +78,34 @@
       "when": 1796194627436,
       "tag": "0010_compaction-revision-unique",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796717413496,
+      "tag": "0011_e1-plugin-tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796735545614,
+      "tag": "0012_plugin-previous-package",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796788953892,
+      "tag": "0013_e3-plugin-storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796839460256,
+      "tag": "0014_e4-plugin-phase-p3",
+      "breakpoints": true
     }
   ]
 }

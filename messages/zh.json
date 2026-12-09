@@ -982,6 +982,11 @@
       "descMobile": "管理已安装的 NoteGen 扩展。插件代码仅在桌面端运行，因此无法在移动端发现或安装插件。",
       "loading": "正在加载插件...",
       "initializationFailed": "插件初始化失败",
+      "marketClosedNote": "应用市场将于 E4 开放。在网页端，请暂时通过开发者选项卡安装插件。",
+      "killSwitchBanner": {
+        "title": "插件已关闭",
+        "desc": "Kill switch 处于活动状态：无法启用或运行任何插件。停用插件仍可操作。"
+      },
       "required": "必需",
       "optional": "可选",
       "tabs": {
@@ -1103,6 +1108,9 @@
         "searchPlaceholder": "搜索已安装插件",
         "searchLabel": "搜索已安装插件",
         "operationFailed": "无法更改插件状态",
+        "enablePhaseOff": "插件阶段关闭时无法启用插件。请刷新页面后重试；如果阶段仍未开启，请联系管理员开启下一插件阶段。",
+        "enableKillSwitch": "插件已被 kill switch 关闭，目前无法启用任何插件。停用插件仍可操作；要重新启用，请联系管理员重新开启插件。",
+        "revisionConflictRetry": "保存时插件状态已更改。NoteGen 会自动重试最多 5 次；如果仍然失败，请刷新页面后重试。",
         "noDescription": "插件没有提供说明。",
         "allWorkspaces": "已在所有工作区启用",
         "enablementLabel": "启用范围",

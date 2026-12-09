@@ -350,6 +350,32 @@ export class WebInvokeAdapter implements InvokeAdapter, InvokeStreamAdapter {
         devLog(command, error.code);
         throw error;
       }
+      // E4-OPEN-1 (desain E4 seksi 3.4): a handler error that
+      // explicitly carries a string `.code` property passes through
+      // unchanged, so the broker can map the server envelope code
+      // (the plugin network fetch handler throws coded errors for
+      // exactly this reason). Without this, the E3 pattern (code
+      // only inside the message) is replaced below by a generic
+      // backend_error and the broker mapping table collapses to
+      // RuntimeFailure for every failure. Uncoded handler errors
+      // still become backend_error, as before; no existing handler
+      // throws a coded error, so no other command changes behavior.
+      // Forward-compat invariant (review N3): this passthrough
+      // applies to EVERY command, not only plugin_network_fetch.
+      // A future handler that throws a coded error will pass
+      // through unchanged instead of becoming backend_error, so
+      // a new coded handler must mean its code to be surfaced
+      // to the broker mapping table. If a future command needs
+      // its coded errors hidden, it must map them itself before
+      // throwing, or this branch must be narrowed to a command
+      // allowlist.
+      if (error instanceof Error) {
+        const code = (error as { code?: unknown }).code;
+        if (typeof code === "string") {
+          devLog(command, code);
+          throw error;
+        }
+      }
       devLog(command, "backend_error");
       throw capabilityError(
         "backend_error",

@@ -2,7 +2,7 @@
 // This file is part of the NoteGen web fork, licensed under the GNU General Public License v3.
 // See LICENSE and FORK.md.
 
-// Schema entry point: every table of waves M1 to M10, in dependency order.
+// Schema entry point: every table of waves M1 to M11, in dependency order.
 //
 // drizzle-kit reads this file (see server/drizzle.config.ts). The schema
 // object below is the single registry passed to drizzle(); endpoint
@@ -26,6 +26,7 @@ export * from './m6-wiki.js';
 export * from './m7-memory.js';
 export * from './m9-citations.js';
 export * from './m10-deep-search.js';
+export * from './m11-plugins.js';
 
 import {
   auditEvents,
@@ -63,6 +64,7 @@ import {
   searchJobs,
   searchJobSteps,
 } from './m10-deep-search.js';
+import { pluginControl, pluginHostState, pluginInstalls, pluginStorage } from './m11-plugins.js';
 
 // Listed explicitly, one entry per table, so no helper export (such as
 // the bytea column builder) can leak into the Drizzle schema object.
@@ -117,4 +119,8 @@ export const schema = {
   searchCandidates,
   searchFactCandidates,
   searchEvidence,
+  pluginInstalls,
+  pluginHostState,
+  pluginControl,
+  pluginStorage,
 };
