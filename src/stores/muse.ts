@@ -21,6 +21,15 @@ import {
   type MuseSharedInitResponse,
 } from '@/lib/muse-continuity'
 
+import {
+  validateDeepJobForm,
+  type MuseDeepDepth,
+  type MuseDeepPurpose,
+  type MusePackageImportResponse,
+} from '@/lib/muse-deep'
+import useCanvasStore from '@/stores/canvas'
+import { normalizeCanvasDocument, type CanvasProjectType } from '@/types/canvas'
+
 const MUSE_ACCOUNTS_STORE_FILE = 'muse-accounts.json'
 
 export interface SaveMuseAccountInput {
@@ -58,6 +67,14 @@ interface MuseStoreState extends MuseRegistryState {
     targetFolder: string
     prompt: string
   }) => Promise<MuseJobSnapshot>
+  createDeepJob: (params: {
+    topic: string
+    purpose: MuseDeepPurpose
+    depth: MuseDeepDepth
+    language: string
+    targetFolder: string
+    notes?: string
+  }) => Promise<MuseJobSnapshot>
   generateViaEndpoint: (params: {
     type: MuseOutputType
     title: string
@@ -66,6 +83,7 @@ interface MuseStoreState extends MuseRegistryState {
   }) => Promise<MuseJobImportResponse>
   releaseJobClaim: (jobId: string, note?: string) => Promise<MuseJobSnapshot>
   importJobResult: (jobId: string) => Promise<MuseJobImportResponse>
+  importDeepPackage: (jobId: string) => Promise<MusePackageImportResponse>
   testAccountEndpoint: (baseUrl: string, keyRef?: string) => Promise<MuseEndpointTestResponse>
   refreshKeyStatuses: (accounts?: MuseAccount[]) => Promise<void>
 }
@@ -357,6 +375,53 @@ export const useMuseStore = create<MuseStoreState>((set, get) => ({
     return created
   },
 
+  createDeepJob: async ({ topic, purpose, depth, language, targetFolder, notes }) => {
+    const state = get()
+    const active = state.accounts.find((acc) => acc.id === state.activeAccountId)
+    if (!active) throw new Error('Akun aktif tidak ditemukan')
+
+    const validation = validateDeepJobForm({
+      topic,
+      purpose,
+      depth,
+      language,
+      targetFolder,
+      notes,
+    })
+    if (!validation.valid || !validation.normalized) {
+      throw new Error(validation.error || 'Input Deep Generate tidak valid')
+    }
+
+    const nowIso = new Date().toISOString()
+    const updatedAccounts = state.accounts.map((acc) =>
+      acc.id === active.id ? { ...acc, lastSeenAt: nowIso } : acc
+    )
+
+    const created = await invoke<MuseJobSnapshot>('muse_deep_job_create', {
+      request: {
+        sharedFolder: state.sharedFolder,
+        accountId: active.id,
+        accountLabel: active.label,
+        topic: validation.normalized.topic,
+        purpose: validation.normalized.purpose,
+        depth: validation.normalized.depth,
+        language: validation.normalized.language,
+        targetFolder: validation.normalized.targetFolder,
+        notes: validation.normalized.notes ?? null,
+        accounts: updatedAccounts.map(toSharedAccountSummary),
+      },
+    })
+
+    await persistRegistry({
+      sharedFolder: state.sharedFolder,
+      activeAccountId: state.activeAccountId,
+      accounts: updatedAccounts,
+    })
+    set({ accounts: updatedAccounts })
+    await get().refreshJobs()
+    return created
+  },
+
   generateViaEndpoint: async ({ type, title, targetFolder, prompt }) => {
     const state = get()
     const active = state.accounts.find((acc) => acc.id === state.activeAccountId)
@@ -432,6 +497,47 @@ export const useMuseStore = create<MuseStoreState>((set, get) => ({
         activeAccountLabel: active?.label || state.activeAccountId,
       },
     })
+    await get().refreshJobs()
+    return response
+  },
+
+  importDeepPackage: async (jobId) => {
+    const state = get()
+    const active = state.accounts.find((acc) => acc.id === state.activeAccountId)
+    const response = await invoke<MusePackageImportResponse>('muse_package_import', {
+      request: {
+        sharedFolder: state.sharedFolder,
+        jobId,
+        activeAccountId: active?.id || state.activeAccountId,
+        activeAccountLabel: active?.label || state.activeAccountId,
+      },
+    })
+
+    if (response.canvasItems && response.canvasItems.length > 0) {
+      const validTypes: readonly CanvasProjectType[] = [
+        'blank',
+        'flowchart',
+        'mindmap',
+        'timeline',
+        'quadrant',
+        'kanban',
+        'swot',
+      ]
+      for (const item of response.canvasItems) {
+        try {
+          const doc = normalizeCanvasDocument(item.document)
+          const canvasType: CanvasProjectType = validTypes.includes(
+            item.canvasType as CanvasProjectType
+          )
+            ? (item.canvasType as CanvasProjectType)
+            : 'blank'
+          await useCanvasStore.getState().createProjectFromDocument(doc, item.title, canvasType)
+        } catch (error) {
+          console.error('Failed to register imported Muse canvas project:', error)
+        }
+      }
+    }
+
     await get().refreshJobs()
     return response
   },

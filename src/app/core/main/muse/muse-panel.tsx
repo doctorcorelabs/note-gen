@@ -3,11 +3,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { openPath } from '@tauri-apps/plugin-opener'
+import { useTranslations } from 'next-intl'
 import {
   AlertTriangle,
   ArrowRightLeft,
   Check,
   CheckCircle2,
+  Circle,
   Clock,
   Copy,
   Download,
@@ -16,7 +18,10 @@ import {
   FolderOpen,
   History,
   KeyRound,
+  Layers,
   Loader2,
+  MinusCircle,
+  Package,
   Pencil,
   PlugZap,
   Plus,
@@ -27,6 +32,7 @@ import {
   Unlock,
   Users,
   X,
+  XCircle,
   Zap,
 } from 'lucide-react'
 import {
@@ -43,6 +49,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
 import {
   Select,
   SelectContent,
@@ -65,13 +72,25 @@ import {
   MUSE_POLL_INTERVAL_MS,
   shouldPollSharedJobs,
   type MuseAccount,
+  type MuseDeepStageStatus,
   type MuseJobSnapshot,
   type MuseJobStatus,
   type MuseOutputType,
 } from '@/lib/muse-continuity'
+import {
+  computeDeepStageProgress,
+  DEEP_DEPTHS,
+  DEEP_LANGUAGES,
+  DEEP_PURPOSES,
+  isDeepPackageJob,
+  validateDeepJobForm,
+  type MuseDeepDepth,
+  type MuseDeepPurpose,
+} from '@/lib/muse-deep'
 import { openImportedMuseArticle } from '@/lib/muse-open-article'
 import { useMuseStore } from '@/stores/muse'
 import { MuseAccountDialog } from './muse-account-dialog'
+import { MuseConnectorsSection } from './muse-connectors-section'
 import { MuseHandoffDialog } from './muse-handoff-dialog'
 
 function getStatusBadgeClass(status: MuseJobStatus): string {
@@ -92,7 +111,38 @@ function getStatusBadgeClass(status: MuseJobStatus): string {
   }
 }
 
+function renderStageStatusIcon(status: string) {
+  switch (status.toLowerCase()) {
+    case 'done':
+      return <CheckCircle2 className="size-3 shrink-0 text-emerald-600" />
+    case 'running':
+      return <Loader2 className="size-3 shrink-0 animate-spin text-amber-600" />
+    case 'failed':
+      return <XCircle className="size-3 shrink-0 text-destructive" />
+    case 'skipped':
+      return <MinusCircle className="size-3 shrink-0 text-muted-foreground" />
+    default:
+      return <Circle className="size-3 shrink-0 text-muted-foreground/50" />
+  }
+}
+
+function getStageStatusTextClass(status: string): string {
+  switch (status.toLowerCase()) {
+    case 'done':
+      return 'text-foreground'
+    case 'running':
+      return 'font-medium text-amber-700 dark:text-amber-300'
+    case 'failed':
+      return 'font-medium text-destructive'
+    case 'skipped':
+      return 'text-muted-foreground line-through'
+    default:
+      return 'text-muted-foreground'
+  }
+}
+
 export function MusePanel({ isActive }: { isActive: boolean }) {
+  const tDeep = useTranslations('museDeep')
   const { toast } = useToast()
   const sharedFolder = useMuseStore((state) => state.sharedFolder)
   const activeAccountId = useMuseStore((state) => state.activeAccountId)
@@ -113,12 +163,24 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
   const clearLastHandoff = useMuseStore((state) => state.clearLastHandoff)
   const refreshJobs = useMuseStore((state) => state.refreshJobs)
   const createSharedJob = useMuseStore((state) => state.createSharedJob)
+  const createDeepJob = useMuseStore((state) => state.createDeepJob)
   const generateViaEndpoint = useMuseStore((state) => state.generateViaEndpoint)
   const releaseJobClaim = useMuseStore((state) => state.releaseJobClaim)
   const importJobResult = useMuseStore((state) => state.importJobResult)
+  const importDeepPackage = useMuseStore((state) => state.importDeepPackage)
   const testAccountEndpoint = useMuseStore((state) => state.testAccountEndpoint)
 
-  const [subTab, setSubTab] = useState<'jobs' | 'accounts'>('jobs')
+  const [subTab, setSubTab] = useState<'jobs' | 'connectors' | 'accounts'>('jobs')
+  const [composeMode, setComposeMode] = useState<'deep' | 'quick'>('deep')
+
+  const [deepTopic, setDeepTopic] = useState('')
+  const [deepPurpose, setDeepPurpose] = useState<MuseDeepPurpose>('koas')
+  const [deepDepth, setDeepDepth] = useState<MuseDeepDepth>('standar')
+  const [deepLanguage, setDeepLanguage] = useState('id')
+  const [deepTargetFolder, setDeepTargetFolder] = useState(DEFAULT_MUSE_TARGET_FOLDER)
+  const [deepNotes, setDeepNotes] = useState('')
+  const [submittingDeepJob, setSubmittingDeepJob] = useState(false)
+
   const [outputType, setOutputType] = useState<MuseOutputType>('materi')
   const [title, setTitle] = useState('')
   const [targetFolder, setTargetFolder] = useState(DEFAULT_MUSE_TARGET_FOLDER)
@@ -170,6 +232,50 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
   }, [pollingActive, refreshJobs])
 
   const fastEndpointAvailable = canUseFastEndpoint(activeAccount, outputType)
+
+  const handleCreateDeepJob = async () => {
+    const validation = validateDeepJobForm({
+      topic: deepTopic,
+      purpose: deepPurpose,
+      depth: deepDepth,
+      language: deepLanguage,
+      targetFolder: deepTargetFolder,
+      notes: deepNotes,
+    })
+    if (!validation.valid) {
+      toast({
+        title: tDeep('form.failedTitle'),
+        description: validation.error,
+        variant: 'destructive',
+      })
+      return
+    }
+    setSubmittingDeepJob(true)
+    try {
+      const created = await createDeepJob({
+        topic: deepTopic,
+        purpose: deepPurpose,
+        depth: deepDepth,
+        language: deepLanguage,
+        targetFolder: deepTargetFolder,
+        notes: deepNotes,
+      })
+      setDeepTopic('')
+      setDeepNotes('')
+      toast({
+        title: tDeep('form.createdTitle'),
+        description: tDeep('form.createdDesc', { id: created.id }),
+      })
+    } catch (error) {
+      toast({
+        title: tDeep('form.failedTitle'),
+        description: String(error),
+        variant: 'destructive',
+      })
+    } finally {
+      setSubmittingDeepJob(false)
+    }
+  }
 
   const handleQueueGenerate = async () => {
     if (!title.trim() || !prompt.trim()) {
@@ -243,15 +349,32 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
   const handleImportJob = async (job: MuseJobSnapshot) => {
     setImportingJobId(job.id)
     try {
-      const imported = await importJobResult(job.id)
-      await openImportedMuseArticle(imported.articleRelativePath)
-      toast({
-        title: 'Hasil job berhasil diimpor',
-        description: `${imported.articleRelativePath} (${imported.copiedAssets.length} aset disalin)`,
-      })
+      if (isDeepPackageJob(job)) {
+        const imported = await importDeepPackage(job.id)
+        await openImportedMuseArticle(imported.mainArticleRelativePath)
+        const warningSuffix =
+          imported.warnings.length > 0 ? ` (${imported.warnings.length} catatan canvas)` : ''
+        toast({
+          title: tDeep('jobs.packageImportedTitle'),
+          description: `${tDeep('jobs.packageImportedDesc', {
+            dir: imported.packageRelativeDir,
+            files: imported.importedFiles.length,
+            assets: imported.copiedAssets.length,
+          })}${warningSuffix}`,
+        })
+      } else {
+        const imported = await importJobResult(job.id)
+        await openImportedMuseArticle(imported.articleRelativePath)
+        toast({
+          title: 'Hasil job berhasil diimpor',
+          description: `${imported.articleRelativePath} (${imported.copiedAssets.length} aset disalin)`,
+        })
+      }
     } catch (error) {
       toast({
-        title: 'Gagal mengimpor hasil job',
+        title: isDeepPackageJob(job)
+          ? tDeep('jobs.packageImportFailedTitle')
+          : 'Gagal mengimpor hasil job',
         description: String(error),
         variant: 'destructive',
       })
@@ -469,121 +592,271 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
 
       <Tabs
         value={subTab}
-        onValueChange={(value) => setSubTab(value as 'jobs' | 'accounts')}
+        onValueChange={(value) => setSubTab(value as 'jobs' | 'connectors' | 'accounts')}
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
       >
-        <TabsList className="grid h-8 w-full shrink-0 grid-cols-2">
-          <TabsTrigger value="jobs" className="text-xs">
-            Generate &amp; Job ({jobs.length})
+        <TabsList className="grid h-8 w-full shrink-0 grid-cols-3">
+          <TabsTrigger value="jobs" className="px-1.5 text-[11px]">
+            {tDeep('tabs.jobs')} ({jobs.length})
           </TabsTrigger>
-          <TabsTrigger value="accounts" className="text-xs">
-            <Users className="mr-1 size-3.5" />
-            Akun ({accounts.length})
+          <TabsTrigger value="connectors" className="px-1.5 text-[11px]">
+            <KeyRound className="mr-1 size-3" />
+            {tDeep('tabs.connectors')}
+          </TabsTrigger>
+          <TabsTrigger value="accounts" className="px-1.5 text-[11px]">
+            <Users className="mr-1 size-3" />
+            {tDeep('tabs.accounts')} ({accounts.length})
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="jobs" className="m-0 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
           <div className="shrink-0 space-y-2 rounded-md border bg-background p-2.5">
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label className="text-[11px]">Jenis Output</Label>
-                <Select
-                  value={outputType}
-                  onValueChange={(value) => setOutputType(value as MuseOutputType)}
-                >
-                  <SelectTrigger size="sm" className="w-full text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MUSE_OUTPUT_TYPES.map((item) => (
-                      <SelectItem key={item} value={item}>
-                        {MUSE_OUTPUT_TYPE_LABELS[item]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="muse-target-folder" className="text-[11px]">
-                  Folder Tujuan Workspace
-                </Label>
-                <Input
-                  id="muse-target-folder"
-                  className="h-7 text-xs"
-                  placeholder="Muse Generate"
-                  value={targetFolder}
-                  onChange={(event) => setTargetFolder(event.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="muse-job-title" className="text-[11px]">
-                Judul Artikel Tujuan
-              </Label>
-              <Input
-                id="muse-job-title"
-                className="h-7 text-xs"
-                placeholder="mis. Arsitektur Kontinuitas Muse"
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="muse-job-prompt" className="text-[11px]">
-                Prompt Tugas
-              </Label>
-              <Textarea
-                id="muse-job-prompt"
-                rows={3}
-                className="text-xs"
-                placeholder="Jelaskan materi, struktur, diagram, atau ilustrasi yang diinginkan..."
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="grid grid-cols-2 gap-1 rounded-md bg-muted/50 p-0.5">
               <Button
+                type="button"
                 size="sm"
-                className="h-7 flex-1 text-xs"
-                disabled={submittingJob || runningFastEndpoint}
-                onClick={() => void handleQueueGenerate()}
+                variant={composeMode === 'deep' ? 'default' : 'ghost'}
+                className="h-6 text-[11px]"
+                onClick={() => setComposeMode('deep')}
               >
-                {submittingJob ? (
-                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                ) : (
-                  <Send className="mr-1.5 size-3.5" />
-                )}
-                Generate (Antrean Bersama)
+                <Layers className="mr-1 size-3" />
+                {tDeep('mode.deep')}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={composeMode === 'quick' ? 'default' : 'ghost'}
+                className="h-6 text-[11px]"
+                onClick={() => setComposeMode('quick')}
+              >
+                <Send className="mr-1 size-3" />
+                {tDeep('mode.quick')}
+              </Button>
+            </div>
 
-              {fastEndpointAvailable ? (
+            {composeMode === 'deep' ? (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <Label htmlFor="muse-deep-topic" className="text-[11px]">
+                    {tDeep('form.topic')}
+                  </Label>
+                  <Input
+                    id="muse-deep-topic"
+                    className="h-7 text-xs"
+                    placeholder={tDeep('form.topicPlaceholder')}
+                    value={deepTopic}
+                    onChange={(event) => setDeepTopic(event.target.value)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">{tDeep('form.purpose')}</Label>
+                    <Select
+                      value={deepPurpose}
+                      onValueChange={(value) => setDeepPurpose(value as MuseDeepPurpose)}
+                    >
+                      <SelectTrigger size="sm" className="w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {DEEP_PURPOSES.map((item) => (
+                          <SelectItem key={item} value={item}>
+                            {tDeep(`purposes.${item}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">{tDeep('form.depth')}</Label>
+                    <Select
+                      value={deepDepth}
+                      onValueChange={(value) => setDeepDepth(value as MuseDeepDepth)}
+                    >
+                      <SelectTrigger size="sm" className="w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {DEEP_DEPTHS.map((item) => (
+                          <SelectItem key={item} value={item}>
+                            {tDeep(`depths.${item}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">{tDeep('form.language')}</Label>
+                    <Select value={deepLanguage} onValueChange={setDeepLanguage}>
+                      <SelectTrigger size="sm" className="w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {DEEP_LANGUAGES.map((lang) => (
+                          <SelectItem key={lang.id} value={lang.id}>
+                            {lang.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor="muse-deep-folder" className="text-[11px]">
+                      {tDeep('form.targetFolder')}
+                    </Label>
+                    <Input
+                      id="muse-deep-folder"
+                      className="h-7 text-xs"
+                      placeholder="Muse Generate"
+                      value={deepTargetFolder}
+                      onChange={(event) => setDeepTargetFolder(event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="muse-deep-notes" className="text-[11px]">
+                    {tDeep('form.notes')}
+                  </Label>
+                  <Textarea
+                    id="muse-deep-notes"
+                    rows={2}
+                    className="text-xs"
+                    placeholder={tDeep('form.notesPlaceholder')}
+                    value={deepNotes}
+                    onChange={(event) => setDeepNotes(event.target.value)}
+                  />
+                </div>
+
                 <Button
+                  type="button"
                   size="sm"
-                  variant="secondary"
-                  className="h-7 text-xs"
-                  disabled={submittingJob || runningFastEndpoint}
-                  onClick={() => void handleEndpointGenerate()}
+                  className="h-7 w-full text-xs"
+                  disabled={submittingDeepJob}
+                  onClick={() => void handleCreateDeepJob()}
                 >
-                  {runningFastEndpoint ? (
+                  {submittingDeepJob ? (
                     <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                   ) : (
-                    <Zap className="mr-1.5 size-3.5" />
+                    <Layers className="mr-1.5 size-3.5" />
                   )}
-                  Endpoint Cepat
+                  {tDeep('form.submit')}
                 </Button>
-              ) : null}
-            </div>
 
-            <p className="text-[10px] text-muted-foreground">
-              {outputType === 'gambar'
-                ? 'Output gambar selalu memakai jalur antrean job bersama agar aset dan checkpoint terjaga.'
-                : fastEndpointAvailable
-                  ? `Endpoint cepat aktif (${activeAccount?.endpoint?.model}); hasilnya tetap dicatat sebagai job bersama.`
-                  : 'Job masuk antrean bersama untuk akun aktif dan dapat dilanjutkan akun pengganti setelah handoff.'}
-            </p>
+                <p className="rounded bg-muted/40 px-2 py-1.5 text-[10px] leading-relaxed text-muted-foreground">
+                  {tDeep('form.honestNote')}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Jenis Output</Label>
+                    <Select
+                      value={outputType}
+                      onValueChange={(value) => setOutputType(value as MuseOutputType)}
+                    >
+                      <SelectTrigger size="sm" className="w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MUSE_OUTPUT_TYPES.map((item) => (
+                          <SelectItem key={item} value={item}>
+                            {MUSE_OUTPUT_TYPE_LABELS[item]}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="muse-target-folder" className="text-[11px]">
+                      Folder Tujuan Workspace
+                    </Label>
+                    <Input
+                      id="muse-target-folder"
+                      className="h-7 text-xs"
+                      placeholder="Muse Generate"
+                      value={targetFolder}
+                      onChange={(event) => setTargetFolder(event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="muse-job-title" className="text-[11px]">
+                    Judul Artikel Tujuan
+                  </Label>
+                  <Input
+                    id="muse-job-title"
+                    className="h-7 text-xs"
+                    placeholder="mis. Arsitektur Kontinuitas Muse"
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="muse-job-prompt" className="text-[11px]">
+                    Prompt Tugas
+                  </Label>
+                  <Textarea
+                    id="muse-job-prompt"
+                    rows={3}
+                    className="text-xs"
+                    placeholder="Jelaskan materi, struktur, diagram, atau ilustrasi yang diinginkan..."
+                    value={prompt}
+                    onChange={(event) => setPrompt(event.target.value)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    className="h-7 flex-1 text-xs"
+                    disabled={submittingJob || runningFastEndpoint}
+                    onClick={() => void handleQueueGenerate()}
+                  >
+                    {submittingJob ? (
+                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                    ) : (
+                      <Send className="mr-1.5 size-3.5" />
+                    )}
+                    Generate (Antrean Bersama)
+                  </Button>
+
+                  {fastEndpointAvailable ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-7 text-xs"
+                      disabled={submittingJob || runningFastEndpoint}
+                      onClick={() => void handleEndpointGenerate()}
+                    >
+                      {runningFastEndpoint ? (
+                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                      ) : (
+                        <Zap className="mr-1.5 size-3.5" />
+                      )}
+                      Endpoint Cepat
+                    </Button>
+                  ) : null}
+                </div>
+
+                <p className="text-[10px] text-muted-foreground">
+                  {outputType === 'gambar'
+                    ? 'Output gambar selalu memakai jalur antrean job bersama agar aset dan checkpoint terjaga.'
+                    : fastEndpointAvailable
+                      ? `Endpoint cepat aktif (${activeAccount?.endpoint?.model}); hasilnya tetap dicatat sebagai job bersama.`
+                      : 'Job masuk antrean bersama untuk akun aktif dan dapat dilanjutkan akun pengganti setelah handoff.'}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center justify-between px-0.5">
@@ -624,6 +897,14 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
                 const importReady = canImportJob(job)
                 const releasable = canReleaseJobClaim(job)
                 const historyOpen = expandedHistoryJobId === job.id
+                const isDeep = isDeepPackageJob(job)
+                const stagesList: MuseDeepStageStatus[] = job.stages ?? []
+                const stageProgress = computeDeepStageProgress(stagesList)
+                const displayPercent =
+                  typeof job.progressPercent === 'number'
+                    ? job.progressPercent
+                    : stageProgress.percent
+
                 return (
                   <div
                     key={job.id}
@@ -631,11 +912,30 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">{job.title}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold">{job.title}</span>
+                          {isDeep ? (
+                            <Badge variant="secondary" className="h-4 shrink-0 px-1.5 text-[10px]">
+                              Deep
+                            </Badge>
+                          ) : null}
+                        </div>
                         <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
                           <span className="font-mono">{job.id}</span>
                           <span>|</span>
                           <span>{MUSE_OUTPUT_TYPE_LABELS[job.type] || job.type}</span>
+                          {job.purpose ? (
+                            <>
+                              <span>|</span>
+                              <span>{job.purpose}</span>
+                            </>
+                          ) : null}
+                          {job.depth ? (
+                            <>
+                              <span>|</span>
+                              <span>{job.depth}</span>
+                            </>
+                          ) : null}
                           <span>|</span>
                           <span>Folder: {job.targetFolder || '(root)'}</span>
                         </div>
@@ -644,6 +944,43 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
                         {job.status}
                       </Badge>
                     </div>
+
+                    {stagesList.length > 0 ? (
+                      <div className="space-y-1.5 rounded border bg-muted/20 p-2">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-medium text-foreground">
+                            {tDeep('jobs.stageProgress')}: {stageProgress.doneCount}/
+                            {stageProgress.totalCount} ({displayPercent}%)
+                          </span>
+                          {stageProgress.currentStageLabel ? (
+                            <span className="truncate text-muted-foreground">
+                              {tDeep('jobs.currentStage')}: {stageProgress.currentStageLabel}
+                            </span>
+                          ) : null}
+                        </div>
+                        <Progress value={displayPercent} className="h-1.5" />
+                        <div className="grid grid-cols-1 gap-0.5 pt-0.5">
+                          {stagesList.map((stage) => (
+                            <div
+                              key={stage.id}
+                              className="flex items-center justify-between gap-1.5 text-[10px]"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {renderStageStatusIcon(stage.status)}
+                                <span
+                                  className={`truncate ${getStageStatusTextClass(stage.status)}`}
+                                >
+                                  {stage.label}
+                                </span>
+                              </div>
+                              <span className="shrink-0 font-mono text-[9px] text-muted-foreground">
+                                {stage.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                       <span>
@@ -695,7 +1032,11 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
 
                     {job.importedArticlePath ? (
                       <div className="flex items-center justify-between gap-2 rounded bg-blue-500/10 px-2 py-1 text-[11px] text-blue-700 dark:text-blue-300">
-                        <span className="truncate">Artikel: {job.importedArticlePath}</span>
+                        <span className="truncate">
+                          {job.importedPackageDir
+                            ? `${tDeep('jobs.packageFolder')}: ${job.importedPackageDir}`
+                            : `Artikel: ${job.importedArticlePath}`}
+                        </span>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -740,10 +1081,12 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
                         >
                           {importingJobId === job.id ? (
                             <Loader2 className="mr-1 size-3 animate-spin" />
+                          ) : isDeep ? (
+                            <Package className="mr-1 size-3" />
                           ) : (
                             <Download className="mr-1 size-3" />
                           )}
-                          Impor hasil
+                          {isDeep ? tDeep('jobs.importPackage') : 'Impor hasil'}
                         </Button>
                       ) : null}
 
@@ -791,6 +1134,13 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
               })}
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent
+          value="connectors"
+          className="m-0 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5"
+        >
+          <MuseConnectorsSection />
         </TabsContent>
 
         <TabsContent value="accounts" className="m-0 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">

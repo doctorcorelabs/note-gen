@@ -7779,5 +7779,86 @@
       "description": "练习记录和整理笔记，或调整工作区、对话模型、知识库和同步方式。",
       "action": "打开指南"
     }
+  },
+  "museDeep": {
+    "tabs": {
+      "jobs": "Deep 与任务",
+      "connectors": "连接器",
+      "accounts": "账号"
+    },
+    "mode": {
+      "deep": "Deep Generate",
+      "quick": "常规任务"
+    },
+    "form": {
+      "topic": "主题",
+      "topicPlaceholder": "例如：脓毒症与感染性休克",
+      "purpose": "用途",
+      "depth": "深度",
+      "language": "输出语言",
+      "targetFolder": "工作区目标文件夹",
+      "notes": "补充说明（可选）",
+      "notesPlaceholder": "指定指南、临床重点或子主题...",
+      "submit": "创建 Deep 任务",
+      "honestNote": "任务会进入共享队列，由当前活跃 Muse 账号作为编排器处理，NoteGen 不会自动触发 Muse。",
+      "createdTitle": "Deep 任务已加入队列",
+      "createdDesc": "{id} 正在共享空间等待活跃 Muse 编排器处理。",
+      "failedTitle": "创建 Deep 任务失败"
+    },
+    "purposes": {
+      "koas": "临床实习 (Koas)",
+      "ujian": "考试",
+      "presentasi": "演示汇报",
+      "riset": "科研",
+      "umum": "通用"
+    },
+    "depths": {
+      "cepat": "快速 (5-10 文献)",
+      "standar": "标准 (15-30 文献)",
+      "deep": "深度 (完整多阶段)"
+    },
+    "jobs": {
+      "stageProgress": "阶段进度",
+      "currentStage": "当前阶段",
+      "importPackage": "导入资料包",
+      "packageImportedTitle": "资料包已导入",
+      "packageImportedDesc": "{dir}（{files} 个文件，{assets} 个资源）",
+      "packageImportFailedTitle": "导入资料包失败",
+      "packageFolder": "资料包"
+    },
+    "connectors": {
+      "title": "API Key 连接器",
+      "subtitle": "用于检索、文献、OCR、图谱与参考文献的辅助连接器。密钥仅保存在 Windows 凭据管理器 (service: notegen-muse)，绝不写入配置存储或日志。",
+      "addCustom": "添加自定义",
+      "allCategories": "全部",
+      "keyStored": "已保存密钥",
+      "keyMissing": "未配置密钥",
+      "publicTag": "公开",
+      "keyRequiredTag": "需要密钥",
+      "setKey": "填写密钥",
+      "replaceKey": "更换密钥",
+      "deleteKey": "删除密钥",
+      "test": "测试连接",
+      "edit": "编辑",
+      "delete": "删除",
+      "lastTestOk": "已连接",
+      "lastTestFail": "失败",
+      "dialog": {
+        "keyTitle": "管理连接器密钥",
+        "customAddTitle": "添加自定义连接器",
+        "customEditTitle": "编辑自定义连接器",
+        "label": "名称",
+        "category": "分类",
+        "baseUrl": "Base URL",
+        "resetUrl": "恢复默认地址",
+        "authMode": "认证方式",
+        "testPath": "测试路径（可选）",
+        "apiKey": "API Key（凭据管理器）",
+        "apiKeyPlaceholder": "输入 API Key（仅存于系统凭据管理器）",
+        "apiKeyReplacePlaceholder": "输入新密钥以替换当前密钥",
+        "save": "保存",
+        "cancel": "取消"
+      }
+    }
   }
 }
