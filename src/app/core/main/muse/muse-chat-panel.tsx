@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useTranslations } from 'next-intl'
 import {
   AlertTriangle,
@@ -527,7 +528,7 @@ export function MuseChatPanel() {
 
   const handleCopyReply = async (message: MuseChatMessage) => {
     try {
-      await navigator.clipboard.writeText(message.contentMarkdown)
+      await writeText(message.contentMarkdown)
       setCopiedMessageId(message.messageId)
       window.setTimeout(() => {
         setCopiedMessageId((prev) => (prev === message.messageId ? null : prev))

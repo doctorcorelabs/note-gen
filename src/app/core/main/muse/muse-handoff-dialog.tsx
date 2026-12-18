@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { ArrowRightLeft, Check, Copy, Loader2, Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -86,7 +87,7 @@ export function MuseHandoffDialog({
   const handleCopy = async () => {
     if (!result) return
     try {
-      await navigator.clipboard.writeText(result.resumeInstructions)
+      await writeText(result.resumeInstructions)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     } catch {
