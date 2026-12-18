@@ -35,6 +35,8 @@ mod vector_search;
 mod quick_record;
 mod plugins;
 mod plugin_terminal;
+mod ssh_terminal;
+mod muse_continuity;
 mod remote_skills;
 mod screenshot;
 mod screenshot_cleanup;
@@ -169,6 +171,7 @@ fn main() {
         .manage(RemoteSkillManager::default())
         .manage(PluginManager::default())
         .manage(plugin_terminal::PluginTerminalManager::default())
+        .manage(ssh_terminal::SshTerminalManager::default())
         .manage(WebClipperState::new())
         .manage(LocalMcpState::new())
         .manage(deep_link::PendingPluginInstallRequests::default())
@@ -281,6 +284,21 @@ fn main() {
             plugin_terminal::plugin_terminal_write,
             plugin_terminal::plugin_terminal_resize,
             plugin_terminal::plugin_terminal_close,
+            ssh_terminal::ssh_terminal_open,
+            ssh_terminal::ssh_terminal_write,
+            ssh_terminal::ssh_terminal_resize,
+            ssh_terminal::ssh_terminal_close,
+            muse_continuity::muse_shared_init,
+            muse_continuity::muse_job_create,
+            muse_continuity::muse_job_list,
+            muse_continuity::muse_job_release_claim,
+            muse_continuity::muse_job_import,
+            muse_continuity::muse_handoff_write,
+            muse_continuity::muse_key_set,
+            muse_continuity::muse_key_delete,
+            muse_continuity::muse_key_exists,
+            muse_continuity::muse_endpoint_test,
+            muse_continuity::muse_endpoint_generate,
             plugin_open_or_create_note,
             plugin_read_workspace_note,
             plugins::plugin_read_attachment,

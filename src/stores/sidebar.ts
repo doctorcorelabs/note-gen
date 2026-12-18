@@ -23,7 +23,7 @@ export interface SidebarState {
   initSidebarState: () => Promise<void>
 }
 
-export const BUILT_IN_LEFT_SIDEBAR_TABS = ['files', 'notes', 'canvases', 'outline'] as const
+export const BUILT_IN_LEFT_SIDEBAR_TABS = ['files', 'notes', 'canvases', 'outline', 'ssh', 'muse'] as const
 export type BuiltInLeftSidebarTab = typeof BUILT_IN_LEFT_SIDEBAR_TABS[number]
 
 const builtInLeftSidebarTabs = new Set<string>(BUILT_IN_LEFT_SIDEBAR_TABS)
@@ -101,8 +101,12 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   leftSidebarVisible: initialState.left,
   sidebarSearchFocusRequest: 0,
   requestSidebarSearchFocus: async () => {
-    // The outline has its own heading search; global search belongs to files.
-    const leftSidebarTab = get().leftSidebarTab === 'outline' ? 'files' : get().leftSidebarTab
+    // Outline, SSH, and Muse have their own workflows; global search belongs to files/notes/canvases.
+    const currentTab = get().leftSidebarTab
+    const leftSidebarTab =
+      currentTab === 'files' || currentTab === 'notes' || currentTab === 'canvases'
+        ? currentTab
+        : 'files'
     set((state) => ({
       leftSidebarVisible: true,
       leftSidebarTab,

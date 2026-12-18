@@ -3,9 +3,9 @@
 import { isPluginDisplayVisible } from '@/lib/plugins/display-preferences'
 
 import { usePluginLocalization } from '@/lib/plugins/localization'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Tabs, TabsContent } from "@/components/ui/tabs"
-import { Files, Highlighter, ListTree, Palette } from "lucide-react"
+import { Files, Highlighter, ListTree, Palette, Sparkles, Terminal } from "lucide-react"
 import { FileSidebar } from "./file"
 import { NoteSidebar } from "./mark"
 import { FileActions } from "./file/file-actions"
@@ -30,6 +30,16 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/u
 
 const Outline = dynamic(
   () => import('./editor/markdown/outline').then(module => module.Outline),
+  { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
+)
+
+const SshPanel = dynamic(
+  () => import('./ssh/ssh-panel').then(module => module.SshPanel),
+  { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
+)
+
+const MusePanel = dynamic(
+  () => import('./muse/muse-panel').then(module => module.MusePanel),
   { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
 )
 
@@ -62,8 +72,17 @@ export function LeftSidebar() {
   const allTabs = [
     ...SIDEBAR_TABS.map((tab) => ({ ...tab, id: tab.title, title: t(`navigation.${tab.title === 'notes' ? 'record' : tab.title}`) })),
     ...(outlinePlacement === 'sidebar' ? [{ id: 'outline', title: t('navigation.outline'), icon: ListTree }] : []),
+    { id: 'ssh', title: t('navigation.ssh'), icon: Terminal },
+    { id: 'muse', title: t('navigation.muse'), icon: Sparkles },
     ...pluginTabs,
   ]
+  const [sshVisited, setSshVisited] = useState(leftSidebarTab === 'ssh')
+  const [museVisited, setMuseVisited] = useState(leftSidebarTab === 'muse')
+
+  useEffect(() => {
+    if (leftSidebarTab === 'ssh') setSshVisited(true)
+    if (leftSidebarTab === 'muse') setMuseVisited(true)
+  }, [leftSidebarTab])
   const activeTabAvailable = allTabs.some((tab) => tab.id === leftSidebarTab)
 
   useEffect(() => {
@@ -86,6 +105,10 @@ export function LeftSidebar() {
   const tabs = allTabs
   const activePluginTab = pluginTabs.find((tab) => tab.id === leftSidebarTab)
   const showOutline = leftSidebarTab === 'outline' && outlinePlacement === 'sidebar'
+  const showSsh = leftSidebarTab === 'ssh'
+  const showMuse = leftSidebarTab === 'muse'
+  const hideStandardActions = Boolean(activePluginTab || showOutline || showSsh || showMuse)
+  const hideSidebarSearch = Boolean(showOutline || showSsh || showMuse)
 
   return (
     <div className="w-full h-full flex flex-col">
@@ -104,7 +127,7 @@ export function LeftSidebar() {
               <PluginViewToolbar viewKey={activePluginTab.id} />
             </div>
           ) : null}
-          <div className={cn("grid shrink-0", (activePluginTab || leftSidebarTab === 'outline') && "hidden")}>
+          <div className={cn("grid shrink-0", hideStandardActions && "hidden")}>
             <motion.div
               initial={false}
               animate={leftSidebarTab === "files"
@@ -171,8 +194,18 @@ export function LeftSidebar() {
             )}
           </TabsContent>
         ) : null}
-        <div className={cn('flex min-h-0 flex-1 flex-col', showOutline && 'hidden')}>
-        <SidebarSearch activeTab={isBuiltInLeftSidebarTab(leftSidebarTab) && leftSidebarTab !== 'outline' ? leftSidebarTab : 'files'}>
+        {sshVisited ? (
+          <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', !showSsh && 'hidden')}>
+            <SshPanel isActive={showSsh} />
+          </div>
+        ) : null}
+        {museVisited ? (
+          <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', !showMuse && 'hidden')}>
+            <MusePanel isActive={showMuse} />
+          </div>
+        ) : null}
+        <div className={cn('flex min-h-0 flex-1 flex-col', hideSidebarSearch && 'hidden')}>
+        <SidebarSearch activeTab={isBuiltInLeftSidebarTab(leftSidebarTab) && (leftSidebarTab === 'files' || leftSidebarTab === 'notes' || leftSidebarTab === 'canvases') ? leftSidebarTab : 'files'}>
           <div className="relative min-h-0 flex-1">
             <TabsContent
               forceMount
