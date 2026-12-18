@@ -7860,5 +7860,107 @@
         "cancel": "Cancel"
       }
     }
+  },
+  "museChat": {
+    "title": "Muse Chat",
+    "header": {
+      "activeAccount": "Active: {account}",
+      "switchAccount": "Switch account",
+      "queueIdle": "Queue idle",
+      "queuePending": "{count} queued",
+      "queueRunning": "{count} active",
+      "pollingBadge": "Polling 5s",
+      "refresh": "Refresh",
+      "history": "Chats",
+      "newChat": "New chat",
+      "deleteChat": "Delete chat",
+      "switchToBuiltin": "Switch to built-in Chat",
+      "switchToMuse": "Switch to Muse Chat"
+    },
+    "history": {
+      "empty": "No conversations yet.",
+      "messagesCount": "{count} messages",
+      "deleteTitle": "Delete conversation?",
+      "deleteDescription": "This moves \"{title}\" to chats/.trash in the shared folder. Deletion is blocked if a Muse job for this chat still has an active lease.",
+      "cancel": "Cancel",
+      "confirmDelete": "Move to trash",
+      "deletedTitle": "Conversation moved to trash",
+      "deleteFailedTitle": "Cannot delete conversation"
+    },
+    "empty": {
+      "title": "Ask Muse from NoteGen",
+      "description": "Messages enter the shared folder queue for your active Muse account. NoteGen does not trigger Muse automatically; instruct Muse via chat or WhatsApp to process queued requests.",
+      "quickStartLabel": "Quick start"
+    },
+    "quickStart": {
+      "writeNotes": "Help write structured notes",
+      "writeNotesPrompt": "Help me write structured notes about ",
+      "summarizeArticle": "Summarize this article",
+      "summarizeArticlePrompt": "Summarize the active article into key takeaways and actionable points.",
+      "deepGenerate": "Deep Generate from this topic",
+      "deepGeneratePrompt": "Create a comprehensive Deep Generate study package for "
+    },
+    "mode": {
+      "ask": "Ask Muse",
+      "deep": "Deep Generate",
+      "askPlaceholder": "Ask Muse... (Enter to send, Shift+Enter for new line)",
+      "deepPlaceholder": "Enter a topic for Deep Generate... (Enter to queue, Shift+Enter for new line)",
+      "send": "Send",
+      "queueDeep": "Queue Deep"
+    },
+    "context": {
+      "article": "Article: {name}",
+      "selection": "Selection ({lines})",
+      "workspace": "Workspace: {name}",
+      "removeChip": "Remove context",
+      "restoreContext": "Re-attach context",
+      "sentArticle": "Article: {path}",
+      "sentSelection": "With selection"
+    },
+    "status": {
+      "queued": "Message queued. Ask Muse via chat or WhatsApp to process this request.",
+      "claimed": "Claimed by {account}",
+      "running": "Working by {account}",
+      "claimedSince": "Working by {account} since {time}",
+      "leaseExpired": "Lease expired (can be taken over)",
+      "readyToResume": "Ready to resume by the next Muse account.",
+      "done": "Reply ready, importing...",
+      "imported": "Reply imported",
+      "failed": "Failed: {message}",
+      "failedFallback": "Job failed without details."
+    },
+    "bubble": {
+      "you": "You",
+      "muse": "Muse",
+      "expand": "Expand full reply",
+      "collapse": "Collapse reply",
+      "saveActive": "Save to active article",
+      "createArticle": "New article",
+      "copy": "Copy",
+      "copied": "Copied",
+      "toDeep": "Deep Generate"
+    },
+    "toast": {
+      "sentTitle": "Message queued for Muse",
+      "sentDesc": "Job {id} entered the shared queue. Ask Muse via chat or WhatsApp to reply.",
+      "sendFailedTitle": "Failed to send message",
+      "deepCreatedTitle": "Deep Generate job queued",
+      "deepCreatedDesc": "Job {id} is waiting in the shared queue for the active Muse orchestrator.",
+      "deepFailedTitle": "Failed to create Deep Generate job",
+      "replyImportedTitle": "Muse reply arrived",
+      "replyImportedDesc": "{count} new reply imported into this chat.",
+      "noActiveArticleTitle": "No active article open",
+      "noActiveArticleDesc": "Open a markdown file in the editor before saving a reply to it.",
+      "savedActiveTitle": "Saved to active article",
+      "savedActiveDesc": "Updated {path}.",
+      "saveActiveFailedTitle": "Failed to update active article",
+      "createdArticleTitle": "Created new article",
+      "createdArticleDesc": "Saved to {path}.",
+      "createArticleFailedTitle": "Failed to create article",
+      "copiedTitle": "Reply copied to clipboard",
+      "copyFailedTitle": "Failed to copy reply",
+      "importWarningTitle": "Reply import warning"
+    },
+    "honestFooter": "Shared queue: {folder}. Status polls every 5s while this panel is open."
   }
 }
