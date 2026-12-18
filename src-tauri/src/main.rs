@@ -37,6 +37,7 @@ mod plugins;
 mod plugin_terminal;
 mod ssh_terminal;
 mod muse_continuity;
+mod muse_deep;
 mod remote_skills;
 mod screenshot;
 mod screenshot_cleanup;
@@ -299,6 +300,9 @@ fn main() {
             muse_continuity::muse_key_exists,
             muse_continuity::muse_endpoint_test,
             muse_continuity::muse_endpoint_generate,
+            muse_deep::muse_deep_job_create,
+            muse_deep::muse_package_import,
+            muse_deep::muse_connector_test,
             plugin_open_or_create_note,
             plugin_read_workspace_note,
             plugins::plugin_read_attachment,

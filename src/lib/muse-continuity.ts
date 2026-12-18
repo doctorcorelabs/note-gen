@@ -11,13 +11,15 @@ export const MUSE_OUTPUT_TYPES = [
 ] as const
 
 export type MuseOutputType = (typeof MUSE_OUTPUT_TYPES)[number]
+export type MuseJobType = MuseOutputType | 'deep'
 
-export const MUSE_OUTPUT_TYPE_LABELS: Record<MuseOutputType, string> = {
+export const MUSE_OUTPUT_TYPE_LABELS: Record<MuseJobType, string> = {
   materi: 'Materi',
   gambar: 'Gambar',
   flow: 'Flowchart',
   diagram: 'Diagram',
   visualisasi: 'Visualisasi',
+  deep: 'Deep Generate',
 }
 
 export type MuseJobStatus =
@@ -76,11 +78,23 @@ export interface MuseStatusHistoryEntry {
   note: string
 }
 
+export type MuseDeepStageState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+
+export interface MuseDeepStageStatus {
+  id: string
+  label: string
+  status: MuseDeepStageState | string
+  startedAt?: string | null
+  finishedAt?: string | null
+  note?: string | null
+  checkpointFile?: string | null
+}
+
 export interface MuseJobSnapshot {
   id: string
   createdAt: string
   requestedByAccountId: string
-  type: MuseOutputType
+  type: MuseJobType
   title: string
   targetFolder: string
   prompt: string
@@ -100,6 +114,15 @@ export interface MuseJobSnapshot {
   importedArticlePath: string | null
   jobDir: string
   history: MuseStatusHistoryEntry[]
+  topic?: string
+  purpose?: string
+  depth?: string
+  language?: string
+  stages?: MuseDeepStageStatus[]
+  currentStage?: string | null
+  progressPercent?: number
+  hasPackageManifest?: boolean
+  importedPackageDir?: string | null
 }
 
 export interface MuseSharedInitResponse {
@@ -108,6 +131,7 @@ export interface MuseSharedInitResponse {
   statePath: string
   accountsPath: string
   createdProtocol: boolean
+  updatedProtocol?: boolean
   createdState: boolean
 }
 

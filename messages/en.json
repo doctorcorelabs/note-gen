@@ -7779,5 +7779,86 @@
       "description": "Practice capturing and organizing notes, or adjust your workspace, chat model, knowledge base, and sync settings.",
       "action": "Open guide"
     }
+  },
+  "museDeep": {
+    "tabs": {
+      "jobs": "Deep & Jobs",
+      "connectors": "Connectors",
+      "accounts": "Accounts"
+    },
+    "mode": {
+      "deep": "Deep Generate",
+      "quick": "Standard Job"
+    },
+    "form": {
+      "topic": "Topic",
+      "topicPlaceholder": "e.g. Sepsis and Septic Shock",
+      "purpose": "Purpose",
+      "depth": "Depth",
+      "language": "Output Language",
+      "targetFolder": "Workspace Target Folder",
+      "notes": "Additional Notes (optional)",
+      "notesPlaceholder": "Specific guidelines, clinical focus, or subtopics...",
+      "submit": "Create deep job",
+      "honestNote": "Jobs enter the shared queue and are executed by the active Muse account as orchestrator. NoteGen does not trigger Muse automatically.",
+      "createdTitle": "Deep job queued",
+      "createdDesc": "{id} is waiting in the shared queue for the active Muse orchestrator.",
+      "failedTitle": "Failed to create deep job"
+    },
+    "purposes": {
+      "koas": "Clinical Rotation (Koas)",
+      "ujian": "Exam",
+      "presentasi": "Presentation",
+      "riset": "Research",
+      "umum": "General"
+    },
+    "depths": {
+      "cepat": "Fast (5-10 sources)",
+      "standar": "Standard (15-30 sources)",
+      "deep": "Deep (full multi-stage)"
+    },
+    "jobs": {
+      "stageProgress": "Stage progress",
+      "currentStage": "Active stage",
+      "importPackage": "Import package",
+      "packageImportedTitle": "Deep package imported",
+      "packageImportedDesc": "{dir} ({files} files, {assets} assets)",
+      "packageImportFailedTitle": "Failed to import deep package",
+      "packageFolder": "Package"
+    },
+    "connectors": {
+      "title": "API Key Connectors",
+      "subtitle": "Optional helper connectors for search, literature, OCR, figures, and references. Secrets are stored only in Windows Credential Manager (service: notegen-muse), never in store JSON or logs.",
+      "addCustom": "Add custom",
+      "allCategories": "All",
+      "keyStored": "Key saved",
+      "keyMissing": "No key",
+      "publicTag": "Public",
+      "keyRequiredTag": "Key required",
+      "setKey": "Set key",
+      "replaceKey": "Replace key",
+      "deleteKey": "Delete key",
+      "test": "Test",
+      "edit": "Edit",
+      "delete": "Delete",
+      "lastTestOk": "Connected",
+      "lastTestFail": "Failed",
+      "dialog": {
+        "keyTitle": "Manage Connector Key",
+        "customAddTitle": "Add Custom Connector",
+        "customEditTitle": "Edit Custom Connector",
+        "label": "Label",
+        "category": "Category",
+        "baseUrl": "Base URL",
+        "resetUrl": "Reset default URL",
+        "authMode": "Auth Header Mode",
+        "testPath": "Test Path (optional)",
+        "apiKey": "API Key (Credential Manager)",
+        "apiKeyPlaceholder": "Paste API key (stored securely in Credential Manager)",
+        "apiKeyReplacePlaceholder": "Enter new key to replace existing key",
+        "save": "Save",
+        "cancel": "Cancel"
+      }
+    }
   }
 }

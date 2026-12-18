@@ -36,6 +36,8 @@ mod plugin_terminal;
 mod ssh_terminal;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod muse_continuity;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod muse_deep;
 mod remote_skills;
 #[cfg(not(target_os = "ios"))]
 mod self_hosted_crypto;
@@ -249,6 +251,12 @@ pub fn run() {
             muse_continuity::muse_endpoint_test,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             muse_continuity::muse_endpoint_generate,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_deep::muse_deep_job_create,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_deep::muse_package_import,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_deep::muse_connector_test,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_list_installed,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
