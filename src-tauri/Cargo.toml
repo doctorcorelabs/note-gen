@@ -12,6 +12,13 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+incremental = true
+
 [patch.crates-io]
 # Upstream enables every image codec; keep clipboard formats used by NoteGen.
 tauri-plugin-clipboard = { path = "vendor/tauri-plugin-clipboard" }
