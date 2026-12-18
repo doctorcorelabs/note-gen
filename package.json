@@ -91,6 +91,8 @@
     "@tiptap/suggestion": "^3.19.0",
     "@tiptap/y-tiptap": "3.0.2",
     "@types/lodash-es": "^4.17.12",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.11.2",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",

@@ -32,6 +32,10 @@ mod printing;
 mod plugins;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod plugin_terminal;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod ssh_terminal;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod muse_continuity;
 mod remote_skills;
 #[cfg(not(target_os = "ios"))]
 mod self_hosted_crypto;
@@ -135,7 +139,10 @@ pub fn run() {
         .manage(PluginManager::default());
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.manage(SkillProcessManager::default()).manage(plugin_terminal::PluginTerminalManager::default());
+    let builder = builder
+        .manage(SkillProcessManager::default())
+        .manage(plugin_terminal::PluginTerminalManager::default())
+        .manage(ssh_terminal::SshTerminalManager::default());
 
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android_cloud_folder::init());
@@ -212,6 +219,36 @@ pub fn run() {
             plugin_terminal::plugin_terminal_resize,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_terminal::plugin_terminal_close,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            ssh_terminal::ssh_terminal_open,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            ssh_terminal::ssh_terminal_write,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            ssh_terminal::ssh_terminal_resize,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            ssh_terminal::ssh_terminal_close,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_shared_init,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_job_create,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_job_list,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_job_release_claim,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_job_import,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_handoff_write,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_key_set,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_key_delete,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_key_exists,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_endpoint_test,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            muse_continuity::muse_endpoint_generate,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_list_installed,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

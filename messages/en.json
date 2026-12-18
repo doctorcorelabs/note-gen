@@ -6081,6 +6081,8 @@
     "setting": "Settings",
     "files": "Notes",
     "outline": "Outline",
+    "ssh": "SSH",
+    "muse": "Muse",
     "showLeftSidebar": "Show Left Sidebar",
     "hideLeftSidebar": "Hide Left Sidebar",
     "showCenterPanel": "Show Editor",
