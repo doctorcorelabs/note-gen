@@ -11,7 +11,7 @@ export const MUSE_OUTPUT_TYPES = [
 ] as const
 
 export type MuseOutputType = (typeof MUSE_OUTPUT_TYPES)[number]
-export type MuseJobType = MuseOutputType | 'deep'
+export type MuseJobType = MuseOutputType | 'deep' | 'chat'
 
 export const MUSE_OUTPUT_TYPE_LABELS: Record<MuseJobType, string> = {
   materi: 'Materi',
@@ -20,6 +20,7 @@ export const MUSE_OUTPUT_TYPE_LABELS: Record<MuseJobType, string> = {
   diagram: 'Diagram',
   visualisasi: 'Visualisasi',
   deep: 'Deep Generate',
+  chat: 'Chat',
 }
 
 export type MuseJobStatus =
@@ -123,6 +124,13 @@ export interface MuseJobSnapshot {
   progressPercent?: number
   hasPackageManifest?: boolean
   importedPackageDir?: string | null
+  chatId?: string
+  messageId?: string
+  context?: {
+    articlePath?: string
+    selectionText?: string
+    workspaceFolder?: string
+  }
 }
 
 export interface MuseSharedInitResponse {
@@ -490,6 +498,7 @@ export function parseMuseResultJson(raw: string): {
 
 export function canImportJob(job: MuseJobSnapshot): boolean {
   if (job.status === 'imported') return false
+  if (job.type === 'chat') return false
   return job.status === 'done' || (job.hasResult && job.resultStatus === 'done')
 }
 

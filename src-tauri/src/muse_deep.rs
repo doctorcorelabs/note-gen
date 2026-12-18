@@ -419,6 +419,9 @@ pub fn create_deep_job_in_shared(
         depth: Some(valid_depth.to_string()),
         language: Some(valid_language.clone()),
         stages: Some(stage_ids),
+        chat_id: None,
+        message_id: None,
+        context: None,
     };
     let job_bytes = serde_json::to_vec_pretty(&job_request)
         .map_err(|error| format!("Gagal menyusun job.json deep: {error}"))?;

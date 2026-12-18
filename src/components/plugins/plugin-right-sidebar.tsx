@@ -7,10 +7,12 @@ import { useEffect } from 'react'
 import { MessageSquare } from 'lucide-react'
 import { PluginIcon } from './plugin-icon'
 import Chat from '@/app/core/main/chat'
+import { MuseChatPanel } from '@/app/core/main/muse/muse-chat-panel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PluginViewSurface } from '@/components/plugins/plugin-view-surface'
 import { usePluginUiStore } from '@/lib/plugins/ui-registry'
 import { isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
+import { useMuseChatStore } from '@/stores/muse-chat'
 import { usePluginStore } from '@/stores/plugins'
 import { useLocale, useTranslations } from 'next-intl'
 import { resolvePluginViewTitle } from '@/app/core/setting/plugins/plugin-display'
@@ -18,6 +20,9 @@ import { resolvePluginViewTitle } from '@/app/core/setting/plugins/plugin-displa
 export function PluginRightSidebar() {
   const locale = useLocale()
   const t = useTranslations('settings.plugins.ui')
+  const museChatbarEnabled = useMuseChatStore((state) => state.museChatbarEnabled)
+  const preferenceLoaded = useMuseChatStore((state) => state.preferenceLoaded)
+  const loadChatbarPreference = useMuseChatStore((state) => state.loadChatbarPreference)
   const displaySettings = usePluginStore(state => state.deviceSettings)
   const installed = usePluginStore((state) => state.installed)
   usePluginLocalization(installed, locale)
@@ -25,6 +30,11 @@ export function PluginRightSidebar() {
   const workspaceStates = usePluginStore((state) => state.workspaceStates)
   const active = usePluginUiStore((state) => state.activeRightView)
   const setActive = usePluginUiStore((state) => state.setActiveRightView)
+  useEffect(() => {
+    if (!preferenceLoaded) {
+      void loadChatbarPreference()
+    }
+  }, [preferenceLoaded, loadChatbarPreference])
   const contributions = installed.flatMap((plugin) => {
     const state = workspaceId ? workspaceStates[workspaceId]?.[plugin.manifest.id] : undefined
     const enabled = isPluginEnabledInWorkspace(plugin, state)
@@ -33,7 +43,8 @@ export function PluginRightSidebar() {
   useEffect(() => {
     if (active && !contributions.some(item => item.key === active)) setActive(null)
   }, [active, contributions, setActive])
-  if (contributions.length === 0) return <Chat />
+  const chatSurface = museChatbarEnabled ? <MuseChatPanel /> : <Chat />
+  if (contributions.length === 0) return chatSurface
   const selected = contributions.find((item) => item.key === active)
   return (
     <Tabs value={selected?.key ?? '@chat'} onValueChange={key => setActive(key === '@chat' ? null : key)} className="h-full min-h-0 min-w-0 gap-0">
@@ -48,7 +59,7 @@ export function PluginRightSidebar() {
           ))}
         </TabsList>
       </div>
-      <TabsContent forceMount value="@chat" className="min-h-0 overflow-hidden data-[state=inactive]:hidden"><Chat /></TabsContent>
+      <TabsContent forceMount value="@chat" className="min-h-0 overflow-hidden data-[state=inactive]:hidden">{chatSurface}</TabsContent>
       {selected ? <TabsContent key={selected.key} value={selected.key} className="min-h-0 overflow-hidden"><PluginViewSurface viewKey={selected.key} /></TabsContent> : null}
     </Tabs>
   )

@@ -38,6 +38,7 @@ mod plugin_terminal;
 mod ssh_terminal;
 mod muse_continuity;
 mod muse_deep;
+mod muse_chat;
 mod remote_skills;
 mod screenshot;
 mod screenshot_cleanup;
@@ -303,6 +304,12 @@ fn main() {
             muse_deep::muse_deep_job_create,
             muse_deep::muse_package_import,
             muse_deep::muse_connector_test,
+            muse_chat::muse_chat_list,
+            muse_chat::muse_chat_create,
+            muse_chat::muse_chat_send,
+            muse_chat::muse_chat_poll,
+            muse_chat::muse_chat_delete,
+            muse_chat::muse_chat_save_article,
             plugin_open_or_create_note,
             plugin_read_workspace_note,
             plugins::plugin_read_attachment,

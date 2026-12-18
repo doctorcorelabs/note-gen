@@ -7860,5 +7860,107 @@
         "cancel": "取消"
       }
     }
+  },
+  "museChat": {
+    "title": "Muse 对话",
+    "header": {
+      "activeAccount": "当前账号: {account}",
+      "switchAccount": "切换账号",
+      "queueIdle": "队列空闲",
+      "queuePending": "{count} 条等待",
+      "queueRunning": "{count} 条处理中",
+      "pollingBadge": "5秒轮询",
+      "refresh": "刷新",
+      "history": "对话列表",
+      "newChat": "新对话",
+      "deleteChat": "删除对话",
+      "switchToBuiltin": "切换到内置对话",
+      "switchToMuse": "切换到 Muse 对话"
+    },
+    "history": {
+      "empty": "暂无历史对话。",
+      "messagesCount": "{count} 条消息",
+      "deleteTitle": "删除当前对话？",
+      "deleteDescription": "此操作会将“{title}”移动到共享目录的 chats/.trash。若该对话仍有活跃租约的 Muse 任务，删除将被拒绝。",
+      "cancel": "取消",
+      "confirmDelete": "移至回收站",
+      "deletedTitle": "对话已移至回收站",
+      "deleteFailedTitle": "无法删除对话"
+    },
+    "empty": {
+      "title": "在 NoteGen 中向 Muse 提问",
+      "description": "消息会进入共享文件夹队列，由当前活跃的 Muse 账号处理。NoteGen 不会自动触发 Muse，请通过聊天或 WhatsApp 通知 Muse 处理队列中的请求。",
+      "quickStartLabel": "快速开始"
+    },
+    "quickStart": {
+      "writeNotes": "协助撰写结构化笔记",
+      "writeNotesPrompt": "请帮我整理一份结构化笔记，主题是：",
+      "summarizeArticle": "总结当前文章",
+      "summarizeArticlePrompt": "请将当前打开的文章总结为核心要点和可执行清单。",
+      "deepGenerate": "从此主题发起 Deep Generate",
+      "deepGeneratePrompt": "请围绕以下主题生成完整的 Deep Generate 资料包："
+    },
+    "mode": {
+      "ask": "询问 Muse",
+      "deep": "Deep Generate",
+      "askPlaceholder": "向 Muse 提问...（Enter 发送，Shift+Enter 换行）",
+      "deepPlaceholder": "输入 Deep Generate 主题...（Enter 加入队列，Shift+Enter 换行）",
+      "send": "发送",
+      "queueDeep": "创建 Deep"
+    },
+    "context": {
+      "article": "文章: {name}",
+      "selection": "选中文本 ({lines})",
+      "workspace": "工作区: {name}",
+      "removeChip": "移除上下文",
+      "restoreContext": "恢复上下文",
+      "sentArticle": "文章: {path}",
+      "sentSelection": "含选中文本"
+    },
+    "status": {
+      "queued": "消息已进入队列，请通过聊天或 WhatsApp 指示 Muse 处理。",
+      "claimed": "已由 {account} 认领",
+      "running": "由 {account} 处理中",
+      "claimedSince": "由 {account} 处理中（开始于 {time}）",
+      "leaseExpired": "租约已过期（可由其他账号接管）",
+      "readyToResume": "等待下一个 Muse 账号接续处理。",
+      "done": "回复已就绪，正在导入...",
+      "imported": "回复已导入",
+      "failed": "失败: {message}",
+      "failedFallback": "任务执行失败，无详细信息。"
+    },
+    "bubble": {
+      "you": "你",
+      "muse": "Muse",
+      "expand": "展开完整回复",
+      "collapse": "折叠回复",
+      "saveActive": "写入当前文章",
+      "createArticle": "新建文章",
+      "copy": "复制",
+      "copied": "已复制",
+      "toDeep": "转为 Deep Generate"
+    },
+    "toast": {
+      "sentTitle": "消息已加入 Muse 队列",
+      "sentDesc": "任务 {id} 已进入共享队列，请通过聊天或 WhatsApp 指示 Muse 回复。",
+      "sendFailedTitle": "发送消息失败",
+      "deepCreatedTitle": "Deep Generate 任务已加入队列",
+      "deepCreatedDesc": "任务 {id} 正在共享空间等待活跃 Muse 编排器处理。",
+      "deepFailedTitle": "创建 Deep Generate 任务失败",
+      "replyImportedTitle": "收到 Muse 回复",
+      "replyImportedDesc": "已导入 {count} 条新回复到当前对话。",
+      "noActiveArticleTitle": "未打开活动文章",
+      "noActiveArticleDesc": "请先在编辑器中打开一篇 Markdown 文章再写入回复。",
+      "savedActiveTitle": "已写入当前文章",
+      "savedActiveDesc": "已更新 {path}。",
+      "saveActiveFailedTitle": "更新当前文章失败",
+      "createdArticleTitle": "已创建新文章",
+      "createdArticleDesc": "已保存到 {path}。",
+      "createArticleFailedTitle": "创建文章失败",
+      "copiedTitle": "回复已复制到剪贴板",
+      "copyFailedTitle": "复制回复失败",
+      "importWarningTitle": "回复导入警告"
+    },
+    "honestFooter": "共享队列: {folder}。右侧面板打开时每 5 秒轮询状态。"
   }
 }

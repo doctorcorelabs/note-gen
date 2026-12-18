@@ -1,14 +1,18 @@
 'use client'
 
-import { MessageSquareDashed, MessageSquarePlus } from 'lucide-react'
+import { MessageSquareDashed, MessageSquarePlus, Sparkles } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { TooltipButton } from '@/components/tooltip-button'
 import useChatStore from '@/stores/chat'
+import { useMuseChatStore } from '@/stores/muse-chat'
 import { ConversationHistory } from './conversation-history'
 import { ScheduleMenu, useVisibleConversation } from './conversation-schedule'
 
 export function ChatHeader() {
   const t = useTranslations('record.chat.input')
+  const tMuseChat = useTranslations('museChat.header')
+  const museChatbarEnabled = useMuseChatStore(state => state.museChatbarEnabled)
+  const setMuseChatbarEnabled = useMuseChatStore(state => state.setMuseChatbarEnabled)
   const startNewConversation = useChatStore(state => state.startNewConversation)
   const startTemporaryConversation = useChatStore(state => state.startTemporaryConversation)
   const temporary = useChatStore(state => state.isTemporaryConversation)
@@ -22,6 +26,14 @@ export function ChatHeader() {
         <ScheduleMenu />
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        {!museChatbarEnabled ? (
+          <TooltipButton
+            icon={<Sparkles />}
+            tooltipText={tMuseChat('switchToMuse')}
+            side="bottom"
+            onClick={() => void setMuseChatbarEnabled(true)}
+          />
+        ) : null}
         <TooltipButton
           icon={<MessageSquareDashed />}
           tooltipText={t('temporaryChat')}
