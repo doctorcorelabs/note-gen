@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { useTranslations } from 'next-intl'
@@ -508,7 +509,7 @@ export function MusePanel({ isActive }: { isActive: boolean }) {
   const handleCopyHandoffBanner = async () => {
     if (!lastHandoff) return
     try {
-      await navigator.clipboard.writeText(lastHandoff.resumeInstructions)
+      await writeText(lastHandoff.resumeInstructions)
       setCopiedBanner(true)
       window.setTimeout(() => setCopiedBanner(false), 2000)
     } catch {
